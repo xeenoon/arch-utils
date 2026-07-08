@@ -5,6 +5,7 @@ toggle/capture CLI paths never pay the GTK import cost."""
 import socket
 import subprocess
 import threading
+import time
 from pathlib import Path
 from typing import Optional
 
@@ -27,7 +28,6 @@ from clipboard_popup import (  # noqa: E402
     POPUP_VERTICAL_FRACTION,
     POPUP_WIDTH,
     POSITION_FALLBACK_MS,
-    SEARCH_DEBOUNCE_MS,
     ClipboardBackend,
     ClipEntry,
     HistoryStore,
@@ -41,6 +41,9 @@ from clipboard_popup import (  # noqa: E402
     visibility_path,
 )
 
+APPEAR_ANIMATION_MS = 130
+APPEAR_SLIDE_PX = 10
+
 
 class EntryButton(Gtk.Button):
     def __init__(self, entry: ClipEntry, store: HistoryStore, on_activate) -> None:
@@ -48,6 +51,7 @@ class EntryButton(Gtk.Button):
         self.entry = entry
         self.store = store
         self.on_activate = on_activate
+        self.search_text = (entry.text or "").lower()
         self.set_relief(Gtk.ReliefStyle.NONE)
         self.get_style_context().add_class("entry-button")
         # Buttons must select scroll events or the wheel dies over them
@@ -113,7 +117,6 @@ class PopupWindow(Gtk.Window):
         self.store = store
         self.backend = backend
         self.search_term = ""
-        self.search_timer = 0
         self.logical_visible = False
         self.popup_width = POPUP_WIDTH
         self.popup_height = POPUP_DEFAULT_HEIGHT
@@ -121,8 +124,9 @@ class PopupWindow(Gtk.Window):
         self.awaiting_position = False
         self.target_window: Optional[tuple[int, str]] = None
         self.built_version = -1
-        self.built_search: Optional[str] = None
         self.entry_buttons: list[EntryButton] = []
+        self.empty_label: Optional[Gtk.Label] = None
+        self.appear_tick_id = 0
 
         self.set_decorated(False)
         self.set_app_paintable(True)
@@ -132,12 +136,19 @@ class PopupWindow(Gtk.Window):
             Gdk.EventMask.BUTTON_PRESS_MASK
             | Gdk.EventMask.POINTER_MOTION_MASK
             | Gdk.EventMask.ENTER_NOTIFY_MASK
+            | Gdk.EventMask.LEAVE_NOTIFY_MASK
+            | Gdk.EventMask.SCROLL_MASK
+            | Gdk.EventMask.SMOOTH_SCROLL_MASK
         )
         self.connect("key-press-event", self._on_key_press)
         self.connect("map-event", self._on_map)
         self.connect("enter-notify-event", self._on_pointer_event)
         self.connect("motion-notify-event", self._on_pointer_event)
         self.connect("button-press-event", self._on_button_press)
+        self.connect("scroll-event", self._on_window_scroll)
+        self.connect("focus-in-event", lambda *_: log("keyboard focus in") or False)
+        self.connect("focus-out-event", lambda *_: log("keyboard focus out") or False)
+        self.connect("leave-notify-event", lambda *_: log("pointer left surface") or False)
 
         # The surface spans the whole focused output as a transparent overlay.
         # That is what makes the cursor position knowable on Wayland (the
@@ -145,7 +156,9 @@ class PopupWindow(Gtk.Window):
         # close the popup.
         GtkLayerShell.init_for_window(self)
         GtkLayerShell.set_namespace(self, "clipboard-popup")
-        GtkLayerShell.set_layer(self, GtkLayerShell.Layer.TOP)
+        # OVERLAY rather than TOP: sway draws fullscreen windows above the
+        # TOP layer, which would silently steal the popup's pointer input.
+        GtkLayerShell.set_layer(self, GtkLayerShell.Layer.OVERLAY)
         GtkLayerShell.set_keyboard_mode(self, GtkLayerShell.KeyboardMode.EXCLUSIVE)
         for edge in (
             GtkLayerShell.Edge.LEFT,
@@ -178,7 +191,7 @@ class PopupWindow(Gtk.Window):
 
         self.search = Gtk.SearchEntry()
         self.search.set_placeholder_text("Search clipboard")
-        self.search.connect("search-changed", self._queue_search)
+        self.search.connect("search-changed", self._on_search_changed)
         self.search.connect("key-press-event", self._on_key_press)
         outer.pack_end(self.search, False, False, 0)
 
@@ -280,6 +293,23 @@ class PopupWindow(Gtk.Window):
             self._place_frame(int(event.x_root), int(event.y_root))
         return False
 
+    def _on_window_scroll(self, _widget, event):
+        # Wheel events that miss the list (frame border, search box, the
+        # transparent overlay) still scroll it, so scrolling never depends
+        # on which exact pixel the cursor sits on.
+        adjustment = self.scroller.get_vadjustment()
+        step = adjustment.get_step_increment() or 40.0
+        delta = 0.0
+        if event.direction == Gdk.ScrollDirection.SMOOTH:
+            delta = event.delta_y * step
+        elif event.direction == Gdk.ScrollDirection.UP:
+            delta = -step
+        elif event.direction == Gdk.ScrollDirection.DOWN:
+            delta = step
+        if delta:
+            adjustment.set_value(adjustment.get_value() + delta)
+        return True
+
     def _on_button_press(self, _widget, event):
         if self.frame_pos is None:
             return False
@@ -291,54 +321,80 @@ class PopupWindow(Gtk.Window):
         if not inside:
             self.hide_popup("click outside")
             return True
+        # Fallback activation: GTK can mis-route the first press on a freshly
+        # realized widget tree, in which case the press bubbles up here
+        # unhandled. Hit-test it against the entries so one click always works.
+        for button in self.entry_buttons:
+            if not button.get_visible():
+                continue
+            coords = button.translate_coordinates(self, 0, 0)
+            if coords is None:
+                continue
+            bx, by = coords
+            alloc = button.get_allocation()
+            if bx <= event.x_root <= bx + alloc.width and by <= event.y_root <= by + alloc.height:
+                log("fallback click activation")
+                self._activate_entry(button.entry)
+                return True
         return False
 
-    def _queue_search(self, *_args) -> None:
-        if self.search_timer:
-            GLib.source_remove(self.search_timer)
-        self.search_timer = GLib.timeout_add(SEARCH_DEBOUNCE_MS, self._apply_search)
-
-    def _apply_search(self) -> bool:
-        self.search_timer = 0
+    def _on_search_changed(self, *_args) -> None:
+        # No debounce: filtering only flips visibility on already-built
+        # widgets, so it is cheap enough to run on every keystroke.
         self.search_term = self.search.get_text().strip().lower()
-        self.refresh()
-        return False
+        self._apply_filter()
+        self.scroller.get_vadjustment().set_value(0)
 
     def refresh(self) -> None:
-        # Rebuilding loads every image preview from disk; skip it when
-        # neither the history nor the search term changed since last build.
-        if self.built_version == self.store.version and self.built_search == self.search_term:
+        # Widgets are built once per history version (image previews come
+        # from disk); searching never rebuilds, it only toggles visibility.
+        if self.built_version == self.store.version:
             for button in self.entry_buttons:
                 button.refresh_meta()
+            self._apply_filter()
             return
 
+        started = time.monotonic()
         for child in self.list_box.get_children():
             self.list_box.remove(child)
         self.entry_buttons = []
 
-        entries = self.store.all()
-        if self.search_term:
-            entries = [
-                entry for entry in entries
-                if entry.kind != "image" and self.search_term in (entry.text or "").lower()
-            ]
-
-        for entry in entries:
+        for entry in self.store.all():
             button = EntryButton(entry, self.store, self._activate_entry)
             self.entry_buttons.append(button)
             self.list_box.pack_start(button, False, False, 0)
 
-        if not entries:
-            empty = Gtk.Label(xalign=0.5, yalign=0.5)
-            empty.get_style_context().add_class("empty-state")
-            empty.set_text("No clipboard items")
-            empty.set_margin_top(48)
-            empty.set_margin_bottom(48)
-            self.list_box.pack_start(empty, True, True, 0)
+        self.empty_label = Gtk.Label(xalign=0.5, yalign=0.5)
+        self.empty_label.get_style_context().add_class("empty-state")
+        self.empty_label.set_text("No clipboard items")
+        self.empty_label.set_margin_top(48)
+        self.empty_label.set_margin_bottom(48)
+        self.list_box.pack_start(self.empty_label, True, True, 0)
 
         self.list_box.show_all()
         self.built_version = self.store.version
-        self.built_search = self.search_term
+        log(f"rebuilt {len(self.entry_buttons)} entries in {(time.monotonic() - started) * 1000:.1f}ms")
+        self._apply_filter()
+
+    def _apply_filter(self) -> None:
+        started = time.monotonic()
+        term = self.search_term
+        visible = 0
+        for button in self.entry_buttons:
+            if term:
+                match = button.entry.kind != "image" and term in button.search_text
+            else:
+                match = True
+            button.set_no_show_all(not match)
+            button.set_visible(match)
+            visible += match
+
+        if self.empty_label is not None:
+            show_empty = visible == 0
+            self.empty_label.set_no_show_all(not show_empty)
+            self.empty_label.set_visible(show_empty)
+        if term:
+            log(f"filter '{term}' matched {visible} in {(time.monotonic() - started) * 1000:.2f}ms")
 
     def _activate_entry(self, entry: ClipEntry) -> None:
         log(f"entry activated kind={entry.kind} sha={entry.sha256[:12]}")
@@ -390,14 +446,38 @@ class PopupWindow(Gtk.Window):
         target_y = max(0, min(target_y, total_h - height))
 
         self.frame_pos = (target_x, target_y)
-        self.canvas.move(self.frame, target_x, target_y)
-        self.frame.set_opacity(1)
+        self._animate_in(target_x, target_y)
         GLib.timeout_add(30, self._nudge_pointer_hard, True)
         log(
             "position "
             f"pointer={x},{y} overlay={total_w}x{total_h} "
             f"size={width}x{height} target={target_x},{target_y}"
         )
+
+    def _animate_in(self, x: int, y: int) -> None:
+        # Frame-clock driven fade + short ease-out drift into place. Runs for
+        # ~8 frames and never blocks input; the frame's logical position
+        # (frame_pos) is final from the start so clicks land correctly.
+        if self.appear_tick_id:
+            self.frame.remove_tick_callback(self.appear_tick_id)
+            self.appear_tick_id = 0
+        duration = APPEAR_ANIMATION_MS / 1000.0
+        start_time: list[float] = []
+
+        def tick(_widget, clock) -> bool:
+            now = clock.get_frame_time() / 1_000_000.0
+            if not start_time:
+                start_time.append(now)
+            progress = min(1.0, (now - start_time[0]) / duration)
+            ease = 1.0 - (1.0 - progress) ** 3
+            self.canvas.move(self.frame, x, y + round(APPEAR_SLIDE_PX * (1.0 - ease)))
+            self.frame.set_opacity(ease)
+            if progress >= 1.0:
+                self.appear_tick_id = 0
+                return False
+            return True
+
+        self.appear_tick_id = self.frame.add_tick_callback(tick)
 
     def _fallback_position(self) -> bool:
         if self.awaiting_position and self.logical_visible:
@@ -407,6 +487,9 @@ class PopupWindow(Gtk.Window):
         return False
 
     def hide_popup(self, reason: str = "requested") -> None:
+        if self.appear_tick_id:
+            self.frame.remove_tick_callback(self.appear_tick_id)
+            self.appear_tick_id = 0
         self.hide()
         self.logical_visible = False
         self.awaiting_position = False
@@ -416,7 +499,10 @@ class PopupWindow(Gtk.Window):
     def show_popup(self) -> None:
         log("popup show requested")
         self.target_window = focused_window_info()
+        if self.search.get_text():
+            self.search.set_text("")
         self.refresh()
+        self.scroller.get_vadjustment().set_value(0)
         self.frame_pos = None
         self.awaiting_position = True
         self.frame.set_opacity(0)
@@ -428,6 +514,15 @@ class PopupWindow(Gtk.Window):
         log("popup shown")
         GLib.idle_add(self.search.grab_focus)
         GLib.timeout_add(POSITION_FALLBACK_MS, self._fallback_position)
+        GLib.timeout_add(250, self._log_focus_state)
+
+    def _log_focus_state(self) -> bool:
+        log(
+            "focus probe: "
+            f"toplevel={self.has_toplevel_focus()} search={self.search.is_focus()} "
+            f"visible={self.logical_visible}"
+        )
+        return False
 
     def toggle(self) -> None:
         log(f"popup toggle visible={self.logical_visible}")
@@ -492,6 +587,9 @@ class ClipboardApp:
         self.watch_process = self.backend.start_watch()
         self.backend.capture_current(self.store)
         visibility_path().write_text("hidden")
+        # Pre-build the entry widgets so the first open reuses a warm,
+        # already-constructed tree just like every later open.
+        GLib.idle_add(self.window.refresh)
         log("daemon entering gtk main")
         Gtk.main()
 
