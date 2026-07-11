@@ -27,8 +27,7 @@ self-hosted Forgejo server (see `~/repos/git-server`) and:
    required workflow — work on a `wip/*` branch, commit, push, then open a PR with
    `open-pr`, whose description must list **all changes plus proof they work**.
    These injected docs are kept out of commits so they never land in the PR,
-4. creates a repo-local ignored `skills/` directory with sandbox-specific helper skills,
-5. ssh's you into the repo directory with a **claude / codex / shell** chooser.
+4. ssh's you into the repo directory with a **claude / codex / shell** chooser.
 
 The agent opens a pull request against `main`; you review and merge it on the
 Forgejo web UI. Adding a dedicated bot account per agent is a later step
@@ -69,24 +68,14 @@ Create or reuse the default sandbox and enter it:
 ./sandbox
 ```
 
-By default the sandbox starts with full network access enabled. That means host
-networking plus extra network capabilities for tools like `ping`.
-
-Disable full network access for a launch:
-
-```bash
-SANDBOX_FULL_NETWORK=0 ./sandbox
-```
-
-You can also override the Podman network mode directly:
+To put the sandbox directly on the host network stack instead of Podman NAT:
 
 ```bash
 SANDBOX_NETWORK=host ./sandbox
 ```
 
-With full network access enabled, the sandbox shares the host's
-wifi/ethernet namespace by default and still listens on the per-instance ports
-printed by the launcher.
+In `host` mode the sandbox shares the host's wifi/ethernet namespace, while
+still listening on the per-instance ports printed by the launcher.
 
 Create or reuse a named sandbox and enter it:
 
