@@ -2,4 +2,3 @@
 .secrets
 *.token
 data/
-/skills/
