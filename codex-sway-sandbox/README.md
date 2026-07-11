@@ -25,9 +25,13 @@ self-hosted Forgejo server (see `~/repos/git-server`) and:
 2. clones the repo into it, with `origin` authenticated and reachable from inside
    the container (so the agent can `git push` and open PRs),
 3. injects **`AGENTS.md`** (prepended if one already exists) describing the
-   required workflow — work on a `wip/*` branch, commit, push, then open a PR with
-   `open-pr`, whose description must list **all changes plus proof they work**.
-   These injected docs are kept out of commits so they never land in the PR,
+   required workflow — start each task with `new-task <short-description>`
+   (fetches `origin` and fast-forwards local `main` before branching, so a PR
+   merged on Forgejo since the sandbox was created, or since the last task in
+   it, is actually picked up instead of branching off a stale `main`), work,
+   commit, push, then open a PR with `open-pr`, whose description must list
+   **all changes plus proof they work**. These injected docs are kept out of
+   commits so they never land in the PR,
 4. ssh's you into the repo directory with a **claude / codex / shell** chooser.
 
 The agent opens a pull request against `main`; you review and merge it on the
