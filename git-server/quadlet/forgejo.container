@@ -1,0 +1,40 @@
+[Unit]
+Description=Forgejo git server
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+ContainerName=forgejo
+Image=codeberg.org/forgejo/forgejo:11
+AutoUpdate=registry
+
+# Data lives in a named podman volume -> `podman volume export forgejo-data`
+# is all you carry to a real server later.
+Volume=forgejo-data:/data
+
+PublishPort=3000:3000
+PublishPort=2222:2222
+
+# --- Headless config (no web installer) via FORGEJO__section__KEY env vars ---
+Environment=USER_UID=1000
+Environment=USER_GID=1000
+Environment=FORGEJO__security__INSTALL_LOCK=true
+Environment=FORGEJO__database__DB_TYPE=sqlite3
+Environment=FORGEJO__server__DOMAIN=localhost
+Environment=FORGEJO__server__HTTP_PORT=3000
+Environment=FORGEJO__server__ROOT_URL=http://localhost:3000/
+Environment=FORGEJO__server__START_SSH_SERVER=true
+Environment=FORGEJO__server__SSH_DOMAIN=localhost
+# Rootless: container process is unprivileged, so listen on a high port inside too.
+Environment=FORGEJO__server__SSH_PORT=2222
+Environment=FORGEJO__server__SSH_LISTEN_PORT=2222
+Environment=FORGEJO__service__DISABLE_REGISTRATION=true
+Environment=FORGEJO__repository__DEFAULT_BRANCH=main
+
+[Service]
+Restart=always
+TimeoutStartSec=300
+
+[Install]
+# Enables start at boot (combined with `loginctl enable-linger`).
+WantedBy=default.target
