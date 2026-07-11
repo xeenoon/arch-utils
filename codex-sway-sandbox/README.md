@@ -5,6 +5,7 @@ This gives you a reusable `sway` desktop sandbox inside Podman with:
 - one headless `sway` output
 - browser access through `noVNC`
 - SSH or local exec access to the sandbox shell
+- one-way clipboard export from sandbox to host
 - your `~/desktop-manager` deployed into each instance by default
 - your host explicit Arch packages installed into the image at build time
 - host-mounted `codex` and `claude` CLIs
@@ -105,6 +106,10 @@ List known instances:
 
 After `./sandbox` or `./scripts/start <name>`, open the `browser=` URL printed by
 the launcher.
+
+When a sandbox starts, the host launches a clipboard bridge for that instance.
+It mirrors text copied inside the sandbox out to your host clipboard, but never
+imports your host clipboard into the sandbox.
 
 ## Notes
 

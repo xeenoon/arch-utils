@@ -12,8 +12,13 @@ if [[ "$NAME" == "all" ]]; then
     [[ -n "$container" ]] || continue
     podman_cmd rm -f "$container" >/dev/null 2>&1 || true
   done < <(podman_cmd ps -a --filter label=io.ccw100.sway-sandbox=1 --format '{{.Names}}')
+  find "$ROOT_DIR/instances" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null \
+    | while IFS= read -r instance; do
+        "$SCRIPT_DIR/clipboard" stop "$instance"
+      done
   exit 0
 fi
 
 load_instance_env "$NAME"
+"$SCRIPT_DIR/clipboard" stop "$NAME"
 podman_cmd rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true

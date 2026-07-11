@@ -44,6 +44,7 @@ RUN mapfile -t packages < <( \
  && if compgen -G "/tmp/foreign-packages/*.pkg.tar.zst" >/dev/null; then \
       pacman -U --noconfirm /tmp/foreign-packages/*.pkg.tar.zst; \
     fi \
+ && if [[ -x /usr/bin/ping ]]; then setcap cap_net_raw=ep /usr/bin/ping; fi \
  && setcap -r /usr/bin/sway \
  && if [[ "$EXTERNAL_PKG_CACHE" != 1 ]]; then rm -rf /var/cache/pacman/pkg/*; fi \
  && rm -rf /var/lib/pacman/sync/*

@@ -39,8 +39,25 @@ podman_cmd() {
     "$@"
 }
 
+full_network_enabled() {
+  case "${SANDBOX_FULL_NETWORK:-1}" in
+    0|false|False|FALSE|no|No|NO|off|Off|OFF)
+      return 1
+      ;;
+  esac
+  return 0
+}
+
 sandbox_network_mode() {
-  printf '%s\n' "${SANDBOX_NETWORK:-}"
+  if [[ -n "${SANDBOX_NETWORK:-}" ]]; then
+    printf '%s\n' "$SANDBOX_NETWORK"
+    return
+  fi
+  if full_network_enabled; then
+    printf '%s\n' host
+    return
+  fi
+  printf '%s\n' ''
 }
 
 container_forge_url() {
