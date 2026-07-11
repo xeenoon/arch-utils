@@ -6,6 +6,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/common.sh"
 
 NAME="${1:-default}"
+shift || true
+# Any remaining args are run as a remote command (used by `scripts/open` to land
+# in the repo with the agent chooser). With no args this is a plain login shell.
 
 load_instance_env "$NAME"
 
@@ -17,10 +20,16 @@ fi
 KNOWN_HOSTS="$(instance_meta_dir "$NAME")/known_hosts"
 CLIENT_KEY="$(instance_dir "$NAME")/ssh/client_ed25519"
 
-exec ssh \
-  -i "$CLIENT_KEY" \
-  -o IdentitiesOnly=yes \
-  -o StrictHostKeyChecking=accept-new \
-  -o UserKnownHostsFile="$KNOWN_HOSTS" \
-  -p "$SSH_PORT" \
-  sandbox@127.0.0.1
+ssh_opts=(
+  -i "$CLIENT_KEY"
+  -o IdentitiesOnly=yes
+  -o StrictHostKeyChecking=accept-new
+  -o UserKnownHostsFile="$KNOWN_HOSTS"
+  -p "$SSH_PORT"
+)
+
+if [[ $# -gt 0 ]]; then
+  exec ssh -tt "${ssh_opts[@]}" sandbox@127.0.0.1 "$@"
+fi
+
+exec ssh "${ssh_opts[@]}" sandbox@127.0.0.1

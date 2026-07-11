@@ -11,6 +11,28 @@ This gives you a reusable `sway` desktop sandbox inside Podman with:
 - VNC on port `5900`
 - browser access through `noVNC` on port `6080`
 
+## Open an agent on a repo
+
+```bash
+./sandbox ~/repos/desktop-manager
+```
+
+When the argument is a directory, `sandbox` treats it as a git repo hosted on the
+self-hosted Forgejo server (see `~/repos/git-server`) and:
+
+1. spins up a **fresh** sandbox instance,
+2. clones the repo into it, with `origin` authenticated and reachable from inside
+   the container (so the agent can `git push` and open PRs),
+3. injects **`AGENTS.md`** (prepended if one already exists) describing the
+   required workflow — work on a `wip/*` branch, commit, push, then open a PR with
+   `open-pr`, whose description must list **all changes plus proof they work**.
+   These injected docs are kept out of commits so they never land in the PR,
+4. ssh's you into the repo directory with a **claude / codex / shell** chooser.
+
+The agent opens a pull request against `main`; you review and merge it on the
+Forgejo web UI. Adding a dedicated bot account per agent is a later step
+(`~/repos/git-server/scripts/new-agent.sh`).
+
 ## Layout
 
 - `Containerfile`: image build

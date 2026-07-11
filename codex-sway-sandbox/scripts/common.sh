@@ -5,6 +5,12 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE_NAME="${IMAGE_NAME:-localhost/codex-sway-sandbox:latest}"
 HOST_HOME="${HOST_HOME:-/home/ccw100}"
 DESKTOP_MANAGER_DIR="${DESKTOP_MANAGER_DIR:-$HOST_HOME/repos/desktop-manager}"
+# Self-hosted Forgejo git server (see ~/repos/git-server). Used by `scripts/open`
+# to clone a repo into a sandbox and let the agent push/open PRs.
+GIT_SERVER_SECRETS="${GIT_SERVER_SECRETS:-$HOST_HOME/repos/git-server/.secrets}"
+FORGE_HOST_URL="${FORGE_HOST_URL:-http://localhost:3000}"                       # reachable from the host
+FORGE_CONTAINER_URL="${FORGE_CONTAINER_URL:-http://host.containers.internal:3000}" # reachable from inside the sandbox
+FORGE_OWNER="${FORGE_OWNER:-xeenoon}"
 GENERATED_DIR="$ROOT_DIR/generated"
 HOST_EXPLICIT_PACKAGES_FILE="$GENERATED_DIR/host-explicit-packages.txt"
 DESKTOP_MANAGER_PACKAGES_FILE="$GENERATED_DIR/desktop-manager-packages.txt"
@@ -79,8 +85,8 @@ sync_build_context() {
 
   rm -f "$FOREIGN_PACKAGES_DIR"/*.pkg.tar.zst
   local_packages=(
-    "$HOST_HOME/jlink/jlink-software-and-documentation-65:9.40-1-x86_64.pkg.tar.zst"
-    "$HOST_HOME/libudev0-shim/libudev0-shim-2-2-x86_64.pkg.tar.zst"
+    "$HOST_HOME/repos/vendor/jlink/jlink-software-and-documentation-65:9.40-1-x86_64.pkg.tar.zst"
+    "$HOST_HOME/repos/vendor/libudev0-shim/libudev0-shim-2-2-x86_64.pkg.tar.zst"
     "$HOST_HOME/programs/poweralertd/poweralertd-0.3.0-1-x86_64.pkg.tar.zst"
   )
   for package in "${local_packages[@]}"; do

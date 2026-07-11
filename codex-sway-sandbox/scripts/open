@@ -1,0 +1,207 @@
+#!/usr/bin/env bash
+# `sandbox <dir>`: open an agent on a git repository.
+#
+# Creates a fresh sandbox instance, clones the repo (from the git server) into
+# it, injects AGENTS.md with the branch/commit/push/PR workflow, drops an
+# `open-pr` helper, then ssh's you in landing in the repo with a claude/codex
+# chooser. The clone's `origin` is authenticated and reachable from inside the
+# sandbox, so the agent can push a wip branch and open a PR for your review.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+source "$SCRIPT_DIR/common.sh"
+
+HOST_REPO="${1:?usage: sandbox <dir>}"
+HOST_REPO="$(cd "$HOST_REPO" && pwd)" || { echo "no such directory: $1" >&2; exit 1; }
+
+if ! git -C "$HOST_REPO" rev-parse --git-dir >/dev/null 2>&1; then
+  echo "not a git repository: $HOST_REPO" >&2
+  exit 1
+fi
+
+# --- Resolve which repo on the git server this is -----------------------------
+origin="$(git -C "$HOST_REPO" remote get-url origin 2>/dev/null || true)"
+if [[ "$origin" == *"://"*"/"* ]] && [[ "$origin" == *:3000/* || "$origin" == *"$FORGE_OWNER"/* ]]; then
+  path="${origin#*://}"; path="${path#*@}"; path="${path#*/}"; path="${path%.git}"
+  owner="${path%%/*}"; reponame="${path##*/}"
+else
+  owner="$FORGE_OWNER"; reponame="$(basename "$HOST_REPO")"
+fi
+
+# --- Token + confirm the repo is actually on the server -----------------------
+if [[ ! -f "$GIT_SERVER_SECRETS" ]]; then
+  echo "git server secrets not found at $GIT_SERVER_SECRETS" >&2
+  exit 1
+fi
+# shellcheck disable=SC1090
+source "$GIT_SERVER_SECRETS"
+TOKEN="${FORGE_TOKEN:?FORGE_TOKEN missing from $GIT_SERVER_SECRETS}"
+
+if ! curl -sf -H "Authorization: token $TOKEN" \
+     "$FORGE_HOST_URL/api/v1/repos/$owner/$reponame" >/dev/null; then
+  echo "'$owner/$reponame' is not on the git server ($FORGE_HOST_URL)." >&2
+  echo "Import it first (see ~/repos/git-server/scripts/import-repos.sh)." >&2
+  exit 1
+fi
+
+# --- Fresh instance -----------------------------------------------------------
+name="$reponame-$(openssl rand -hex 2 2>/dev/null || printf '%04x' $RANDOM)"
+ensure_instance_layout "$name"
+ws="$(instance_dir "$name")/workspace"
+dest="$ws/$reponame"
+agent_dir="$ws/.agent"
+
+host_hostport="${FORGE_HOST_URL#*://}"
+cont_hostport="${FORGE_CONTAINER_URL#*://}"
+clone_url="http://${FORGE_OWNER}:${TOKEN}@${host_hostport}/${owner}/${reponame}.git"
+container_origin="http://${FORGE_OWNER}:${TOKEN}@${cont_hostport}/${owner}/${reponame}.git"
+
+echo "==> creating sandbox '$name' for $owner/$reponame"
+git clone -q "$clone_url" "$dest"
+git -C "$dest" remote set-url origin "$container_origin"   # reachable from inside the sandbox
+
+# --- Inject the agent docs (kept OUT of commits so they never reach the PR) ---
+inject_doc() {
+  local rel="$1" content="$2" file="$dest/$1"
+  if [[ -f "$file" ]]; then
+    { printf '%s\n\n---\n\n' "$content"; cat "$file"; } > "$file.tmp" && mv "$file.tmp" "$file"
+  else
+    printf '%s\n' "$content" > "$file"
+  fi
+  if git -C "$dest" ls-files --error-unmatch "$rel" >/dev/null 2>&1; then
+    git -C "$dest" update-index --skip-worktree "$rel"   # tracked: hide our prepend
+  else
+    grep -qxF "/$rel" "$dest/.git/info/exclude" 2>/dev/null || echo "/$rel" >> "$dest/.git/info/exclude"
+  fi
+}
+
+read -r -d '' AGENTS_DOC <<EOF || true
+# Agent workflow (sandbox)
+
+You are working in an **isolated, throwaway sandbox clone** of the \`$reponame\`
+repository. \`origin\` points at the team's self-hosted git server (Forgejo) and is
+already authenticated. Your job is to make a change and open a **pull request** for
+review — never commit to \`main\` directly.
+
+## Steps for every task
+1. **Branch off main:** \`git checkout -b wip/<short-description>\`
+2. **Work:** make focused changes for the task.
+3. **Verify:** actually build/run/test the change and capture the command(s) and
+   their output — you must put this proof in the PR.
+4. **Commit** in clear, logical steps.
+5. **Push:** \`git push -u origin wip/<short-description>\`
+6. **Open the PR** into \`main\` with the provided helper (PR body on stdin):
+
+   \`\`\`
+   open-pr wip/<short-description> "Concise title" <<'BODY'
+   ## Changes
+   - <file>: what changed and why
+   ## Proof it works
+   - <exact command you ran>  ->  <its actual output / result>
+   BODY
+   \`\`\`
+   It prints the PR URL.
+
+## The PR description is mandatory and MUST contain
+- **All changes:** a complete, file-by-file list of what you changed and why.
+- **Proof it works:** the exact commands you ran to verify the change and their
+  real output (build logs, test results, a run of the program). A reviewer must be
+  able to trust the change **without re-running it**. No proof = not ready.
+
+## Rules
+- Never commit on or push to \`main\`. All work goes through a \`wip/*\` branch + PR.
+- Do not modify or commit \`AGENTS.md\` or \`CLAUDE.md\` (these sandbox instructions).
+EOF
+
+read -r -d '' CLAUDE_DOC <<EOF || true
+# Sandbox
+
+This repo is checked out in an autonomous agent sandbox. **Follow the workflow in
+@AGENTS.md** — branch, commit, push, and open a pull request via \`open-pr\`, with a
+PR description that lists all changes and proves they work.
+EOF
+
+inject_doc AGENTS.md "$AGENTS_DOC"
+inject_doc CLAUDE.md "$CLAUDE_DOC"
+
+# --- Agent tooling in the workspace (config + open-pr + chooser) --------------
+mkdir -p "$agent_dir/bin"
+cat > "$agent_dir/config" <<EOF
+FORGE_URL=$FORGE_CONTAINER_URL
+FORGE_OWNER=$owner
+FORGE_REPO=$reponame
+FORGE_TOKEN=$TOKEN
+REPO_DIR=/workspace/$reponame
+EOF
+chmod 600 "$agent_dir/config"
+
+cat > "$agent_dir/bin/open-pr" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source /workspace/.agent/config
+BRANCH="${1:?usage: open-pr <branch> <title>   (PR body on stdin)}"
+TITLE="${2:?usage: open-pr <branch> <title>   (PR body on stdin)}"
+BODY="$(cat)"
+FORGE_URL="$FORGE_URL" FORGE_OWNER="$FORGE_OWNER" FORGE_REPO="$FORGE_REPO" \
+FORGE_TOKEN="$FORGE_TOKEN" PR_BRANCH="$BRANCH" PR_TITLE="$TITLE" PR_BODY="$BODY" \
+python3 - <<'PY'
+import os, json, sys, urllib.request, urllib.error
+e = os.environ
+url = f"{e['FORGE_URL']}/api/v1/repos/{e['FORGE_OWNER']}/{e['FORGE_REPO']}/pulls"
+data = json.dumps({"head": e["PR_BRANCH"], "base": "main",
+                   "title": e["PR_TITLE"], "body": e["PR_BODY"]}).encode()
+req = urllib.request.Request(url, data=data, headers={
+    "Authorization": f"token {e['FORGE_TOKEN']}", "Content-Type": "application/json"})
+try:
+    print(json.load(urllib.request.urlopen(req))["html_url"])
+except urllib.error.HTTPError as ex:
+    sys.exit(f"PR failed ({ex.code}): {ex.read().decode()}")
+PY
+EOF
+chmod +x "$agent_dir/bin/open-pr"
+
+cat > "$agent_dir/enter" <<'EOF'
+#!/usr/bin/env bash
+source /workspace/.agent/config
+export PATH="/workspace/.agent/bin:$PATH"
+cd "$REPO_DIR" 2>/dev/null || { echo "repo dir missing: $REPO_DIR"; exec bash -l; }
+cat <<BANNER
+
+  sandbox ready: $FORGE_REPO  ($REPO_DIR)
+  workflow is in AGENTS.md  ->  wip/* branch, commit, push, then: open-pr
+
+BANNER
+PS3='  pick an agent [1-3]: '
+select c in claude codex shell; do
+  case "$c" in
+    claude) claude; break ;;
+    codex)  codex;  break ;;
+    shell)  break ;;
+    *) echo "  invalid choice" ;;
+  esac
+done
+echo
+echo "  shell in $REPO_DIR  (agent instructions: AGENTS.md)"
+exec bash -l
+EOF
+chmod +x "$agent_dir/enter"
+
+# --- Start the sandbox and drop the user in -----------------------------------
+SANDBOX_PROFILE="${SANDBOX_PROFILE:-minimal}" "$SCRIPT_DIR/start" "$name"
+
+# Wait for sshd inside the container to accept connections.
+load_instance_env "$name"
+for _ in $(seq 1 150); do
+  if (exec 3<>"/dev/tcp/127.0.0.1/$SSH_PORT") 2>/dev/null; then exec 3>&- 3<&-; break; fi
+  sleep 0.2
+done
+
+# SANDBOX_NO_SSH=1 provisions + starts the instance but skips the interactive
+# ssh (prints the instance name) — handy for scripting/testing.
+if [[ -n "${SANDBOX_NO_SSH:-}" ]]; then
+  echo "instance=$name"
+  exit 0
+fi
+
+exec "$SCRIPT_DIR/ssh" "$name" "${SANDBOX_ENTRY_CMD:-/workspace/.agent/enter}"
