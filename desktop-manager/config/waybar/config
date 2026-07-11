@@ -1,0 +1,124 @@
+[
+{
+  "id": "mainbar",
+  "ipc": true,
+  "layer": "overlay",
+  "position": "top",
+  "exclusive": false,
+  "passthrough": false,
+  "height": 30,
+  "spacing": 0,
+
+  "modules-left": [],
+  "modules-center": ["sway/workspaces", "custom/add-workspace", "custom/focused-window", "group/tray"],
+
+  "group/tray": {
+    "orientation": "inherit",
+    "modules": ["custom/launcher", "custom/bluetooth", "custom/wifi", "custom/volume", "custom/brightness", "custom/battery", "custom/power"]
+  },
+  "modules-right": [],
+
+  "sway/workspaces": {
+    "disable-scroll": true,
+    "all-outputs": true
+  },
+
+  "custom/add-workspace": {
+    "format": "+",
+    "on-click": "python3 __REPO_DIR__/new_workspace.py",
+    "tooltip": false
+  },
+
+  "custom/focused-window": {
+    "exec": "python3 __REPO_DIR__/focused_window_stream.py",
+    "max-length": 24,
+    "restart-interval": 3,
+    "tooltip": false
+  },
+
+  "custom/battery": {
+    "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-battery.json",
+    "return-type": "json",
+    "interval": "once",
+    "signal": 9,
+    "format": "{}",
+    "on-click": "__REPO_DIR__/popupctl toggle battery",
+    "tooltip": false
+  },
+
+  "custom/launcher": {
+    "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-launcher.json",
+    "return-type": "json",
+    "interval": "once",
+    "signal": 9,
+    "format": "{}",
+    "on-click": "__REPO_DIR__/popupctl toggle launcher",
+    "tooltip": false
+  },
+  "custom/bluetooth": {
+    "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-bluetooth.json",
+    "return-type": "json",
+    "interval": "once",
+    "signal": 9,
+    "format": "{}",
+    "on-click": "__REPO_DIR__/popupctl toggle bluetooth",
+    "tooltip": false
+  },
+  "custom/wifi": {
+    "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-wifi.json",
+    "return-type": "json",
+    "interval": "once",
+    "signal": 9,
+    "format": "{}",
+    "on-click": "__REPO_DIR__/popupctl toggle wifi",
+    "tooltip": false
+  },
+  "custom/volume": {
+    "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-volume.json",
+    "return-type": "json",
+    "interval": "once",
+    "signal": 9,
+    "format": "{}",
+    "on-click": "__REPO_DIR__/popupctl toggle volume",
+    "tooltip": false
+  },
+  "custom/brightness": {
+    "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-brightness.json",
+    "return-type": "json",
+    "interval": "once",
+    "signal": 9,
+    "format": "{}",
+    "on-click": "__REPO_DIR__/popupctl toggle brightness",
+    "tooltip": false
+  },
+  "custom/power": {
+    "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-power.json",
+    "return-type": "json",
+    "interval": "once",
+    "signal": 9,
+    "format": "{}",
+    "on-click": "__REPO_DIR__/popupctl toggle power",
+    "tooltip": false
+  }
+},
+{
+  "id": "bottombar",
+  "name": "bottombar",
+  "ipc": true,
+  "layer": "overlay",
+  "position": "bottom",
+  "exclusive": false,
+  "passthrough": false,
+  "height": 30,
+  "spacing": 0,
+
+  "modules-left": [],
+  "modules-center": [],
+  "modules-right": ["clock"],
+
+  "clock": {
+    "format": "{:%a  %Y-%m-%d  %H:%M}",
+    "tooltip": false
+  }
+}
+]

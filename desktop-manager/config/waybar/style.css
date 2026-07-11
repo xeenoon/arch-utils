@@ -1,0 +1,174 @@
+* {
+  border-radius: 0;
+  font-family: "Symbols Nerd Font", "Symbols Nerd Font Mono", "Adwaita Mono", "Noto Color Emoji";
+  font-size: 11pt;
+  min-height: 0;
+}
+
+window#waybar {
+  background: transparent;
+  color: #DADAE8;
+}
+
+tooltip {
+  background: #BAC2DE;
+  border-width: 30px;
+  border-style: solid;
+  border-color: #BAC2DE;
+}
+
+#workspaces {
+  border-radius: 15px 0px 0px 15px;
+  padding-left: 8px;
+}
+
+#workspaces button {
+  padding-left: 10px;
+  padding-right: 10px;
+  min-width: 0;
+  color: #f2cdcd;
+}
+
+#workspaces button.focused {
+  color: #96cdfb;
+}
+
+#workspaces button.urgent {
+  color: #89dceb;
+}
+
+#workspaces button:hover {
+  color: #96cdfb;
+  background: transparent;
+}
+
+#clock, #custom-mail,
+#pulseaudio, #custom-mpd, #workspaces, #idle_inhibitor,
+#window, #custom-focused-window, #tray {
+  padding: 2px 7px;
+  background: #494D64;
+  margin-top: 8px;
+  margin-bottom: 0;
+}
+
+/* tray group: the group box paints the continuous strip; the modules
+   inside are transparent pills. popupd flips the "active" class via
+   the module JSON feed (no stylesheet reload, no geometry change) and
+   the pill fill appears INSIDE the strip — no holes to the desktop. */
+#tray {
+  padding: 0 2px;
+  /* rightmost element of the top strip now the clock is gone: round its
+     right corners to match the workspaces strip's left (symmetric bezel). */
+  border-radius: 0px 15px 15px 0px;
+}
+
+#custom-launcher, #custom-bluetooth, #custom-wifi,
+#custom-volume, #custom-brightness, #custom-battery, #custom-power {
+  padding: 0 7px;
+  margin: 3px 1px;
+  background: transparent;
+  border-radius: 7px;
+}
+
+#custom-launcher.active, #custom-bluetooth.active, #custom-wifi.active,
+#custom-volume.active, #custom-brightness.active, #custom-battery.active,
+#custom-power.active {
+  background: #343748;
+}
+
+#custom-wifi.weak {
+  color: #f9b572;
+}
+
+#custom-launcher {
+  color: #d9e0ee;
+  padding-right: 4px;
+}
+
+#custom-bluetooth {
+  color: #96cdfb;
+}
+
+#custom-volume {
+  color: #94E2D5;
+}
+
+#custom-brightness {
+  color: #f9e2af;
+}
+
+#custom-wifi {
+  color: #a6e3a1;
+}
+
+#custom-wifi.disconnected {
+  color: #f38ba8;
+}
+
+#pulseaudio { color: #94E2D5; }
+#custom-mail { color: #94E2D5; }
+#custom-mpd { color: #96cdfb; }
+#idle_inhibitor { color:#7a887a; }
+#window,
+#custom-focused-window {
+  color: #DADAE8;
+  min-width: 130px;
+  padding-left: 12px;
+  padding-right: 12px;
+}
+
+#window label,
+#custom-focused-window label {
+  min-width: 130px;
+}
+
+#custom-power {
+  color: #f38ba8;
+}
+
+#custom-battery {
+  color: #a6e3a1;
+}
+
+#custom-battery.medium {
+  color: #f9b572;
+}
+
+#custom-battery.low {
+  color: #f38ba8;
+}
+
+#idle_inhibitor {
+  color: #96cdfb;
+}
+
+#clock {
+  color: #96cdfb;
+  border-radius: 0px 15px 15px 0px;
+  padding-right: 12px;
+}
+
+/* '+' button: extends the workspace strip. Click -> lowest free workspace. */
+#custom-add-workspace {
+  background: #494D64;
+  color: #a6e3a1;
+  margin-top: 8px;
+  margin-bottom: 0;
+  padding: 0 10px;
+  font-weight: bold;
+}
+
+#custom-add-workspace:hover {
+  color: #96cdfb;
+}
+
+/* bottom bar: the date sits flush into the bottom-right corner with only its
+   inner (top-left) corner beveled; the right/bottom corner stays square so it
+   fits smooth against the screen edge. Mod-hold reveals it like the top bar. */
+window#waybar.bottombar #clock,
+window#waybar.bottom #clock {
+  border-radius: 15px 0px 0px 0px;
+  margin-top: 0;
+  margin-bottom: 0;
+  padding: 4px 14px;
+}

@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Session Proof</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font: 16px/1.45 system-ui, sans-serif;
+      --accent: #69a7ff;
+      --surface: #172033;
+      --page: #0d1422;
+    }
+    :root[data-mode="incognito"] {
+      --accent: #c39bff;
+      --surface: #28213a;
+      --page: #171221;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: radial-gradient(circle at top right, color-mix(in srgb, var(--accent) 22%, transparent), transparent 35%), var(--page);
+      color: #f5f7ff;
+    }
+    main { width: min(760px, calc(100% - 32px)); margin: 24px auto 80px; }
+    header, form, .state {
+      background: color-mix(in srgb, var(--surface) 92%, transparent);
+      border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+      border-radius: 18px;
+      box-shadow: 0 16px 50px #0007;
+      padding: 22px;
+      margin-bottom: 18px;
+    }
+    h1 { margin: 0 0 5px; font-size: 28px; }
+    .badge {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 999px;
+      color: #10131c;
+      background: var(--accent);
+      font-weight: 800;
+      letter-spacing: .05em;
+      text-transform: uppercase;
+      font-size: 12px;
+    }
+    label { display: block; margin: 14px 0 6px; font-weight: 700; }
+    input, textarea, select, [contenteditable] {
+      width: 100%;
+      border: 1px solid #ffffff26;
+      border-radius: 10px;
+      background: #070b14aa;
+      color: #fff;
+      padding: 10px 12px;
+      font: inherit;
+      outline: none;
+    }
+    input:focus, textarea:focus, select:focus, [contenteditable]:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+    }
+    textarea { min-height: 90px; resize: vertical; }
+    [contenteditable] { min-height: 64px; }
+    .check { display: flex; align-items: center; gap: 10px; }
+    .check input { width: auto; }
+    pre {
+      white-space: pre-wrap;
+      margin: 10px 0 0;
+      color: #cbd8ff;
+      font-family: ui-monospace, monospace;
+    }
+    .marker { color: var(--accent); font-weight: 800; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <span class="badge" id="mode-badge">regular</span>
+      <h1>Chromium session restoration proof</h1>
+      <div>This page deliberately has no polling. Its visible HTML, form state, scroll and web storage are the test payload.</div>
+    </header>
+
+    <form id="proof-form" autocomplete="off">
+      <label for="full-name">Full name</label>
+      <input id="full-name" name="full_name" placeholder="Type a name">
+
+      <label for="email">Email</label>
+      <input id="email" name="email" type="email" placeholder="name@example.test">
+
+      <label for="draft">Unsubmitted draft</label>
+      <textarea id="draft" name="draft" placeholder="This text must survive without submitting"></textarea>
+
+      <label for="priority">Priority</label>
+      <select id="priority" name="priority">
+        <option value="low">Low</option>
+        <option value="medium">Medium</option>
+        <option value="critical">Critical</option>
+      </select>
+
+      <label class="check" for="approved">
+        <input id="approved" name="approved" type="checkbox">
+        Preserve this checked state
+      </label>
+
+      <label for="rich-note">Contenteditable note</label>
+      <div id="rich-note" contenteditable="true"><em>Replace this editable HTML.</em></div>
+    </form>
+
+    <section class="state">
+      <div class="marker" id="proof-marker">PROOF-NOT-FILLED</div>
+      <pre id="state-output"></pre>
+    </section>
+  </main>
+  <script>
+    const params = new URLSearchParams(location.search);
+    const mode = params.get('mode') === 'incognito' ? 'incognito' : 'regular';
+    document.documentElement.dataset.mode = mode;
+    document.title = `Session Proof — ${mode === 'incognito' ? 'Incognito' : 'Regular'}`;
+    document.querySelector('#mode-badge').textContent = mode;
+
+    const controls = {
+      name: document.querySelector('#full-name'),
+      email: document.querySelector('#email'),
+      draft: document.querySelector('#draft'),
+      priority: document.querySelector('#priority'),
+      approved: document.querySelector('#approved'),
+      rich: document.querySelector('#rich-note'),
+      marker: document.querySelector('#proof-marker'),
+      output: document.querySelector('#state-output'),
+    };
+
+    function render() {
+      const payload = {
+        mode,
+        name: controls.name.value,
+        email: controls.email.value,
+        draft: controls.draft.value,
+        priority: controls.priority.value,
+        approved: controls.approved.checked,
+        richText: controls.rich.innerText,
+        localStorage: localStorage.getItem('proof-local'),
+        sessionStorage: sessionStorage.getItem('proof-session'),
+        cookie: document.cookie,
+        scrollY: Math.round(scrollY),
+      };
+      controls.marker.textContent = payload.name ? `PROOF-FILLED-${mode.toUpperCase()}` : 'PROOF-NOT-FILLED';
+      controls.output.textContent = JSON.stringify(payload, null, 2);
+      document.body.dataset.proofState = controls.marker.textContent;
+    }
+
+    document.querySelector('#proof-form').addEventListener('input', render);
+    document.querySelector('#proof-form').addEventListener('change', render);
+    controls.rich.addEventListener('input', render);
+    addEventListener('scroll', render, {passive: true});
+    addEventListener('storage', render);
+    window.proofSetStorage = (localValue, sessionValue) => {
+      localStorage.setItem('proof-local', localValue);
+      sessionStorage.setItem('proof-session', sessionValue);
+      render();
+    };
+    window.proofState = () => JSON.parse(controls.output.textContent);
+    render();
+  </script>
+</body>
+</html>

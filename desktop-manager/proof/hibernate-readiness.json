@@ -1,0 +1,57 @@
+{
+  "blockers": [
+    "there is no persistent disk-backed swap target",
+    "the running kernel has no resume device configured",
+    "the root filesystem is not encrypted; a root swapfile would expose RAM secrets",
+    "logind reports hibernate capability 'na' instead of 'yes' or 'challenge'"
+  ],
+  "disk_modes": [
+    "[platform]",
+    "shutdown",
+    "reboot",
+    "suspend",
+    "test_resume"
+  ],
+  "exact_resume_ready": false,
+  "hibernate_supported": true,
+  "image_limit_bytes": 6311018496,
+  "login1": {
+    "hibernate": "na",
+    "hybrid_sleep": "na",
+    "suspend_then_hibernate": "na"
+  },
+  "memory_bytes": 16005779456,
+  "persistent_swap_capacity_bytes": 0,
+  "resume_device": "0:0",
+  "resume_offset": "0",
+  "root": {
+    "block_stack": [
+      {
+        "fstype": "None",
+        "path": "/dev/nvme0n1",
+        "type": "disk"
+      },
+      {
+        "fstype": "ext4",
+        "path": "/dev/nvme0n1p5",
+        "type": "part"
+      }
+    ],
+    "encrypted": false,
+    "fstype": "ext4",
+    "options": "rw,relatime,stripe=16",
+    "source": "/dev/nvme0n1p5"
+  },
+  "schema": 1,
+  "suggested_swap_bytes": 17179869184,
+  "swaps": [
+    {
+      "name": "/dev/zram0",
+      "persistent": false,
+      "priority": 100,
+      "size_bytes": 4294963200,
+      "type": "partition",
+      "used_bytes": 42414080
+    }
+  ]
+}

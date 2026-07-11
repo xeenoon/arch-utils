@@ -1,0 +1,28 @@
+ignore-empty-password
+disable-caps-lock-text
+color=808080
+
+text-ver-color=00000000
+text-wrong-color=1e1e1e
+text-clear-color=00000000
+inside-color=00000000
+inside-ver-color=ABE9B340
+inside-wrong-color=F28FAD40
+inside-clear-color=00000000
+inside-caps-lock-color=00000000
+ring-color=5c5c5c
+ring-ver-color=ABE9B3
+ring-wrong-color=F28FAD
+ring-clear-color=00000000
+line-color=5c5c5c
+line-clear-color=00000000
+line-ver-color=ABE9B3
+key-hl-color=ABE9B3
+bs-hl-color=F28FAD
+caps-lock-bs-hl-color=00000000
+caps-lock-key-hl-color=00000000
+separator-color=00000000
+
+# "indicator" and "fade-in" are swaylock-effects options; mainline
+# swaylock 1.8.5 rejects them and exits without locking (this broke
+# mod+l). Reinstate them if you switch to swaylock-effects from AUR.
