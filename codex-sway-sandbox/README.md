@@ -33,6 +33,12 @@ The agent opens a pull request against `main`; you review and merge it on the
 Forgejo web UI. Adding a dedicated bot account per agent is a later step
 (`~/repos/git-server/scripts/new-agent.sh`).
 
+Inside the sandbox, run **`close`** to kill the container and remove the instance
+(these `<dir>` sandboxes are throwaway, so this keeps them from piling up). It
+warns first if you have uncommitted changes or unpushed commits (`close -f` to
+force). Plain **`exit`** just detaches and leaves the sandbox running — reattach
+or clean up later with `sandbox list` / `sandbox kill <name>`.
+
 ## Layout
 
 - `Containerfile`: image build
