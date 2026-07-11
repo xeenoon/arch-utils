@@ -38,6 +38,13 @@ options (apply to the create/reuse forms above):
   --container-user=<uid:gid>   podman --user (default: 1000:1000)
   --no-ssh                     provision/start only, skip the interactive ssh
                                  session (prints instance=<name>); for scripting
+  --audio                       pass through the host's PipeWire/PulseAudio
+                                 socket (off by default)
+  --bluetooth                   pass through the host's system D-Bus so bluez
+                                 tools work (off by default; grants access to
+                                 the whole system bus, not just bluetooth)
+  --battery                     mount /sys/class/power_supply read-only, for
+                                 battery/AC status (off by default)
 EOF
 }
 
@@ -50,6 +57,9 @@ full_network_opt=""
 podman_userns_opt=""
 container_user_opt=""
 no_ssh_opt=""
+audio_opt=""
+bluetooth_opt=""
+battery_opt=""
 args=()
 
 while [[ $# -gt 0 ]]; do
@@ -71,6 +81,9 @@ while [[ $# -gt 0 ]]; do
     --container-user=*) container_user_opt="${1#*=}"; shift ;;
     --container-user) container_user_opt="${2:?--container-user requires a value}"; shift 2 ;;
     --no-ssh) no_ssh_opt=1; shift ;;
+    --audio) audio_opt=1; shift ;;
+    --bluetooth) bluetooth_opt=1; shift ;;
+    --battery) battery_opt=1; shift ;;
     -h|--help) usage; exit 0 ;;
     --) shift; args+=("$@"); break ;;
     -*) echo "unknown option: $1" >&2; usage >&2; exit 1 ;;
@@ -88,6 +101,9 @@ set -- "${args[@]}"
 [[ -n "$podman_userns_opt" ]] && export SANDBOX_PODMAN_USERNS="$podman_userns_opt"
 [[ -n "$container_user_opt" ]] && export SANDBOX_CONTAINER_USER="$container_user_opt"
 [[ -n "$no_ssh_opt" ]] && export SANDBOX_NO_SSH=1
+[[ -n "$audio_opt" ]] && export SANDBOX_AUDIO=1
+[[ -n "$bluetooth_opt" ]] && export SANDBOX_BLUETOOTH=1
+[[ -n "$battery_opt" ]] && export SANDBOX_BATTERY=1
 
 case "${1:-default}" in
   kill)

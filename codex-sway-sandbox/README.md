@@ -93,6 +93,24 @@ Other settings are also flags instead of env vars prefixed on the command:
 Run `./sandbox --help` for the full list (profile, display size, ports,
 host network toggle, podman userns/user, `--no-ssh` for scripting).
 
+Host audio, bluetooth, and battery/AC info are off by default (unlike
+networking, none are needed for the core agent workflow, and bluetooth in
+particular hands the sandbox the whole host system D-Bus, not just bluez).
+Opt in per sandbox:
+
+```bash
+./sandbox --audio --bluetooth --battery claude-test
+```
+
+- `--audio` passes through the host's PipeWire socket (and the Pulse
+  compatibility socket if present).
+- `--bluetooth` passes through `/run/dbus/system_bus_socket` so `bluetoothctl`
+  and other bluez clients work against the host's `bluetoothd`.
+- `--battery` bind-mounts `/sys/class/power_supply` read-only.
+
+Each is skipped with a warning if the underlying host socket/path isn't
+present, rather than failing the launch.
+
 Kill the default sandbox:
 
 ```bash

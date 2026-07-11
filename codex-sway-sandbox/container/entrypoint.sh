@@ -120,12 +120,26 @@ prepare_desktop_manager_profile() {
   fi
 }
 
+prepare_audio_access() {
+  # Mounted by scripts/start at these staging paths when --audio was passed
+  # (see the "opt-in host device passthrough" block there). Point client
+  # libraries at them explicitly instead of the default $XDG_RUNTIME_DIR
+  # lookup path, since that directory is created fresh by this script below.
+  if [[ -S /run/sandbox-audio/pipewire-0 ]]; then
+    export PIPEWIRE_REMOTE=/run/sandbox-audio/pipewire-0
+  fi
+  if [[ -S /run/sandbox-audio/pulse/native ]]; then
+    export PULSE_SERVER=unix:/run/sandbox-audio/pulse/native
+  fi
+}
+
 prepare_ssh_access() {
   if [[ -f /run/sandbox-client-key.pub ]]; then
     install -m 600 /run/sandbox-client-key.pub "$HOME/.ssh/authorized_keys"
   fi
 
-  cat > "$HOME/.ssh/environment" <<EOF
+  {
+    cat <<EOF
 HOME=$HOME
 SWAYSOCK=$SWAYSOCK
 WAYLAND_DISPLAY=$WAYLAND_DISPLAY
@@ -133,6 +147,9 @@ XDG_CURRENT_DESKTOP=$XDG_CURRENT_DESKTOP
 XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR
 XDG_SESSION_TYPE=$XDG_SESSION_TYPE
 EOF
+    [[ -n "${PIPEWIRE_REMOTE:-}" ]] && echo "PIPEWIRE_REMOTE=$PIPEWIRE_REMOTE"
+    [[ -n "${PULSE_SERVER:-}" ]] && echo "PULSE_SERVER=$PULSE_SERVER"
+  } > "$HOME/.ssh/environment"
   chmod 600 "$HOME/.ssh/environment"
 
   if [[ -f /run/sandbox-ssh/host_ed25519_key ]]; then
@@ -156,6 +173,7 @@ start_sshd() {
 }
 
 prepare_headless_overlay
+prepare_audio_access
 prepare_ssh_access
 
 case "$SANDBOX_PROFILE" in
