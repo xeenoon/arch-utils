@@ -1,0 +1,37 @@
+* {
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  font-family: "DejaVu Sans Mono";
+  font-size: 13px;
+  min-height: 0;
+}
+
+window#waybar {
+  background: #11151a;
+  color: #d7dce2;
+}
+
+#workspaces {
+  margin: 0 8px;
+}
+
+#workspaces button {
+  background: transparent;
+  color: #8a939f;
+  padding: 0 10px;
+}
+
+#workspaces button.focused {
+  background: #2a323d;
+  color: #ffffff;
+}
+
+#window {
+  color: #c6ccd4;
+}
+
+#clock {
+  color: #aab4c0;
+  margin-right: 10px;
+}

@@ -1,0 +1,84 @@
+output HEADLESS-1 resolution __DISPLAY_SIZE__ position 0,0
+workspace 1 output HEADLESS-1
+exec_always foot
+
+# ---------------------------------------------------------------------------
+# Sandbox-only: make Ctrl+Alt (Control+Mod1) a full alias of the $mod key.
+#
+# The host WM grabs Super/Mod4 before it reaches this sandbox over VNC, so
+# every $mod binding from the main config is mirrored here onto Control+Mod1.
+# This file is included AFTER the main config, so these are purely additive:
+# the original Mod4 bindings still work wherever Mod4 does reach sway.
+#
+# $term / $browser / $menu are variables defined in the main config above, so
+# they resolve here too. The popupctl / clipboard paths are hard-coded to the
+# container mount point (/opt/desktop-manager) because this overlay is only
+# ever loaded inside the sandbox.
+# ---------------------------------------------------------------------------
+
+# Basics
+bindsym Control+Mod1+Return exec $term
+bindsym Control+Mod1+Shift+q kill
+bindsym Control+Mod1+d exec $menu
+bindsym --no-repeat Control+Mod1+space exec /opt/desktop-manager/popupctl toggle launcher
+bindsym --no-repeat Control+Mod1+v exec python3 /opt/desktop-manager/clipboard/clipboard_popup.py toggle
+bindsym Control+Mod1+l exec swaylock -f
+bindsym Control+Mod1+c exec $browser >/dev/null 2>&1
+bindsym Control+Mod1+Shift+s exec sh -c 'grim -g "$(slurp)" - | wl-copy'
+bindsym Control+Mod1+Shift+c reload
+bindsym Control+Mod1+Shift+e exec swaynag -t warning -m 'You pressed the exit shortcut. Do you really want to exit sway? This will end your Wayland session.' -B 'Yes, exit sway' 'swaymsg exit'
+
+# Moving focus / windows
+bindsym Control+Mod1+Left focus left
+bindsym Control+Mod1+Down focus down
+bindsym Control+Mod1+Up focus up
+bindsym Control+Mod1+Right focus right
+bindsym Control+Mod1+Shift+Left move left
+bindsym Control+Mod1+Shift+Down move down
+bindsym Control+Mod1+Shift+Up move up
+bindsym Control+Mod1+Shift+Right move right
+
+# Workspaces
+bindsym Control+Mod1+1 workspace number 1
+bindsym Control+Mod1+2 workspace number 2
+bindsym Control+Mod1+3 workspace number 3
+bindsym Control+Mod1+4 workspace number 4
+bindsym Control+Mod1+5 workspace number 5
+bindsym Control+Mod1+6 workspace number 6
+bindsym Control+Mod1+7 workspace number 7
+bindsym Control+Mod1+8 workspace number 8
+bindsym Control+Mod1+9 workspace number 9
+bindsym Control+Mod1+0 workspace number 10
+bindsym Control+Mod1+Shift+1 move container to workspace number 1
+bindsym Control+Mod1+Shift+2 move container to workspace number 2
+bindsym Control+Mod1+Shift+3 move container to workspace number 3
+bindsym Control+Mod1+Shift+4 move container to workspace number 4
+bindsym Control+Mod1+Shift+5 move container to workspace number 5
+bindsym Control+Mod1+Shift+6 move container to workspace number 6
+bindsym Control+Mod1+Shift+7 move container to workspace number 7
+bindsym Control+Mod1+Shift+8 move container to workspace number 8
+bindsym Control+Mod1+Shift+9 move container to workspace number 9
+bindsym Control+Mod1+Shift+0 move container to workspace number 10
+
+# Layout
+bindsym Control+Mod1+b splith
+bindsym Control+Mod1+Shift+v splitv
+bindsym Control+Mod1+s layout stacking
+bindsym Control+Mod1+w layout tabbed
+bindsym Control+Mod1+e layout toggle split
+bindsym Control+Mod1+f fullscreen
+bindsym Control+Mod1+Shift+space floating toggle
+bindsym Control+Mod1+a focus parent
+
+# Scratchpad
+bindsym Control+Mod1+Shift+minus move scratchpad
+bindsym Control+Mod1+minus scratchpad show
+
+# Resize mode
+bindsym Control+Mod1+r mode "resize"
+
+# Waybar reveal: swap the hidden-bar reveal modifier from Mod4 to Ctrl+Alt
+# (Control+Mod1) for both bars. sway allows only one modifier per bar, so this
+# replaces Mod4 reveal inside the sandbox.
+bar mainbar modifier Control+Mod1
+bar bottombar modifier Control+Mod1

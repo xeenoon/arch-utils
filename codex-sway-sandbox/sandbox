@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$ROOT_DIR/scripts"
+
+usage() {
+  cat <<'EOF'
+usage:
+  ./sandbox [instance]
+  ./sandbox kill [instance|all]
+  ./sandbox list
+  ./sandbox logs [instance]
+EOF
+}
+
+case "${1:-default}" in
+  kill)
+    shift
+    exec "$SCRIPT_DIR/stop" "${1:-default}"
+    ;;
+  list)
+    find "$ROOT_DIR/instances" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort
+    exit 0
+    ;;
+  logs)
+    shift
+    exec "$SCRIPT_DIR/logs" "${1:-default}"
+    ;;
+  -h|--help|help)
+    usage
+    exit 0
+    ;;
+  *)
+    name="${1:-default}"
+    "$SCRIPT_DIR/start" "$name"
+    exec "$SCRIPT_DIR/ssh" "$name"
+    ;;
+esac

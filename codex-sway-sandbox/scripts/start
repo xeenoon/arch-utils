@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+source "$SCRIPT_DIR/common.sh"
+
+NAME="${1:-default}"
+
+load_instance_env "$NAME"
+ensure_instance_keys "$NAME"
+
+if [[ $# -ge 2 ]]; then
+  WEB_PORT="$2"
+fi
+if [[ $# -ge 3 ]]; then
+  VNC_PORT="$3"
+fi
+if [[ $# -ge 4 ]]; then
+  SSH_PORT="$4"
+fi
+if [[ -n "${SWAY_DISPLAY_SIZE:-}" ]]; then
+  DISPLAY_SIZE="$SWAY_DISPLAY_SIZE"
+fi
+if [[ -n "${SANDBOX_PROFILE:-}" ]]; then
+  PROFILE="$SANDBOX_PROFILE"
+fi
+save_instance_env "$NAME"
+
+INSTANCE_DIR="$(instance_dir "$NAME")"
+CLIENT_KEY="$INSTANCE_DIR/ssh/client_ed25519"
+HOST_KEY="$INSTANCE_DIR/ssh/host_ed25519_key"
+CONTAINER_STATE="$(podman_cmd inspect -f '{{.State.Running}}' "$CONTAINER_NAME" 2>/dev/null || true)"
+PODMAN_USERNS_MODE="${SANDBOX_PODMAN_USERNS:-keep-id}"
+CONTAINER_USER="${SANDBOX_CONTAINER_USER:-1000:1000}"
+
+if [[ "$CONTAINER_STATE" == "true" ]]; then
+  printf 'instance=%s\nbrowser=http://127.0.0.1:%s/vnc.html?autoconnect=true&resize=scale\nvnc=127.0.0.1:%s\nssh=sandbox@127.0.0.1:%s\n' \
+    "$INSTANCE_NAME" "$WEB_PORT" "$VNC_PORT" "$SSH_PORT"
+  exit 0
+fi
+
+podman_cmd rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+
+mount_args=(
+  --volume "$INSTANCE_DIR/home:/home/sandbox"
+  --volume "$INSTANCE_DIR/workspace:/workspace"
+  --volume "$DESKTOP_MANAGER_DIR:/opt/desktop-manager:ro"
+  --volume "/usr/lib/node_modules/@openai:/opt/host-node-modules/@openai:ro"
+  --volume "/usr/lib/node_modules/@anthropic-ai:/opt/host-node-modules/@anthropic-ai:ro"
+  --volume "$CLIENT_KEY.pub:/run/sandbox-client-key.pub:ro"
+  --volume "$HOST_KEY:/run/sandbox-ssh/host_ed25519_key:ro"
+  --volume "$HOST_KEY.pub:/run/sandbox-ssh/host_ed25519_key.pub:ro"
+)
+
+if [[ -f "$HOST_HOME/.gitconfig" ]]; then
+  mount_args+=(--volume "$HOST_HOME/.gitconfig:/home/sandbox/.gitconfig:ro")
+fi
+# Host agent logins, mounted read-only at a staging path. The container's
+# entrypoint seeds writable copies into the sandbox home so tokens can refresh
+# without touching the host's real credentials. Note .claude.json (account
+# identity) is included -- without it Claude sees the token but no logged-in
+# account and re-onboards every time.
+if [[ -d "$HOST_HOME/.codex" ]]; then
+  mount_args+=(--volume "$HOST_HOME/.codex:/run/host-auth/codex:ro")
+fi
+if [[ -d "$HOST_HOME/.claude" ]]; then
+  mount_args+=(--volume "$HOST_HOME/.claude:/run/host-auth/claude:ro")
+fi
+if [[ -f "$HOST_HOME/.claude.json" ]]; then
+  mount_args+=(--volume "$HOST_HOME/.claude.json:/run/host-auth/claude.json:ro")
+fi
+
+run_args=(
+  --detach
+  --replace
+  --name "$CONTAINER_NAME"
+  --label io.ccw100.sway-sandbox=1
+  --label "io.ccw100.sway-sandbox.instance=$INSTANCE_NAME"
+  --publish "$WEB_PORT:6080"
+  --publish "$VNC_PORT:5900"
+  --publish "$SSH_PORT:2222"
+)
+
+if [[ -n "$PODMAN_USERNS_MODE" && "$PODMAN_USERNS_MODE" != "disabled" ]]; then
+  run_args+=(--userns "$PODMAN_USERNS_MODE")
+fi
+if [[ -n "$CONTAINER_USER" && "$CONTAINER_USER" != "disabled" ]]; then
+  run_args+=(--user "$CONTAINER_USER")
+fi
+
+podman_cmd run \
+  "${run_args[@]}" \
+  "${mount_args[@]}" \
+  --env SANDBOX_DESKTOP_MANAGER_DIR=/opt/desktop-manager \
+  --env SANDBOX_PROFILE="$PROFILE" \
+  --env SWAY_DISPLAY_SIZE="$DISPLAY_SIZE" \
+  "$IMAGE_NAME"
+
+printf 'instance=%s\nbrowser=http://127.0.0.1:%s/vnc.html?autoconnect=true&resize=scale\nvnc=127.0.0.1:%s\nssh=sandbox@127.0.0.1:%s\n' \
+  "$INSTANCE_NAME" "$WEB_PORT" "$VNC_PORT" "$SSH_PORT"

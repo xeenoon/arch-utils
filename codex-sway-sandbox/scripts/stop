@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+source "$SCRIPT_DIR/common.sh"
+
+NAME="${1:-default}"
+
+if [[ "$NAME" == "all" ]]; then
+  while IFS= read -r container; do
+    [[ -n "$container" ]] || continue
+    podman_cmd rm -f "$container" >/dev/null 2>&1 || true
+  done < <(podman_cmd ps -a --filter label=io.ccw100.sway-sandbox=1 --format '{{.Names}}')
+  exit 0
+fi
+
+load_instance_env "$NAME"
+podman_cmd rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true

@@ -1,0 +1,213 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+IMAGE_NAME="${IMAGE_NAME:-localhost/codex-sway-sandbox:latest}"
+HOST_HOME="${HOST_HOME:-/home/ccw100}"
+DESKTOP_MANAGER_DIR="${DESKTOP_MANAGER_DIR:-$HOST_HOME/repos/desktop-manager}"
+GENERATED_DIR="$ROOT_DIR/generated"
+HOST_EXPLICIT_PACKAGES_FILE="$GENERATED_DIR/host-explicit-packages.txt"
+DESKTOP_MANAGER_PACKAGES_FILE="$GENERATED_DIR/desktop-manager-packages.txt"
+FOREIGN_PACKAGES_DIR="$GENERATED_DIR/foreign-packages"
+PODMAN_ROOT="${PODMAN_ROOT:-$ROOT_DIR/.local/podman/root}"
+PODMAN_RUNROOT="${PODMAN_RUNROOT:-$ROOT_DIR/.local/podman/runroot}"
+PODMAN_XDG_RUNTIME_DIR="${PODMAN_XDG_RUNTIME_DIR:-$ROOT_DIR/.local/podman/xdg-runtime}"
+PACKAGE_SKIP=(
+  amd-ucode
+  efibootmgr
+  linux
+  linux-firmware
+  poweralertd
+  zram-generator
+)
+
+mkdir -p "$PODMAN_ROOT" "$PODMAN_RUNROOT" "$PODMAN_XDG_RUNTIME_DIR"
+chmod 700 "$PODMAN_XDG_RUNTIME_DIR"
+
+podman_cmd() {
+  env XDG_RUNTIME_DIR="$PODMAN_XDG_RUNTIME_DIR" \
+    podman \
+    --root "$PODMAN_ROOT" \
+    --runroot "$PODMAN_RUNROOT" \
+    "$@"
+}
+
+container_name() {
+  local instance_name="${1:-default}"
+  printf 'sandbox-%s' "$instance_name"
+}
+
+instance_dir() {
+  local instance_name="${1:-default}"
+  printf '%s/instances/%s' "$ROOT_DIR" "$instance_name"
+}
+
+instance_meta_dir() {
+  local instance_name="${1:-default}"
+  printf '%s/meta' "$(instance_dir "$instance_name")"
+}
+
+instance_env_path() {
+  local instance_name="${1:-default}"
+  printf '%s/instance.env' "$(instance_meta_dir "$instance_name")"
+}
+
+ensure_generated_dirs() {
+  mkdir -p "$GENERATED_DIR" "$FOREIGN_PACKAGES_DIR" "$ROOT_DIR/instances"
+}
+
+sync_build_context() {
+  local package
+  local filtered_file
+  local local_packages
+
+  ensure_generated_dirs
+  filtered_file="$HOST_EXPLICIT_PACKAGES_FILE.tmp"
+  : > "$filtered_file"
+
+  while IFS= read -r package; do
+    [[ -n "$package" ]] || continue
+    if printf '%s\n' "${PACKAGE_SKIP[@]}" | grep -Fxq "$package"; then
+      continue
+    fi
+    printf '%s\n' "$package" >> "$filtered_file"
+  done < <(pacman -Qqen)
+
+  sort -u "$filtered_file" > "$HOST_EXPLICIT_PACKAGES_FILE"
+  rm -f "$filtered_file"
+  grep -vxF 'poweralertd' "$DESKTOP_MANAGER_DIR/arch-packages.txt" > "$DESKTOP_MANAGER_PACKAGES_FILE"
+
+  rm -f "$FOREIGN_PACKAGES_DIR"/*.pkg.tar.zst
+  local_packages=(
+    "$HOST_HOME/jlink/jlink-software-and-documentation-65:9.40-1-x86_64.pkg.tar.zst"
+    "$HOST_HOME/libudev0-shim/libudev0-shim-2-2-x86_64.pkg.tar.zst"
+    "$HOST_HOME/programs/poweralertd/poweralertd-0.3.0-1-x86_64.pkg.tar.zst"
+  )
+  for package in "${local_packages[@]}"; do
+    if [[ -f "$package" ]]; then
+      cp -f "$package" "$FOREIGN_PACKAGES_DIR/"
+    fi
+  done
+}
+
+ensure_instance_layout() {
+  local instance_name="${1:-default}"
+  local base_dir
+  base_dir="$(instance_dir "$instance_name")"
+  mkdir -p "$base_dir/home" "$base_dir/workspace" "$base_dir/meta" "$base_dir/ssh"
+}
+
+allocate_default_ports() {
+  local instance_name="${1:-default}"
+  local count
+
+  count="$(find "$ROOT_DIR/instances" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)"
+  if [[ ! -d "$(instance_dir "$instance_name")" ]]; then
+    printf '%s %s %s\n' "$((6080 + count))" "$((5900 + count))" "$((2222 + count))"
+    return
+  fi
+  printf '%s %s %s\n' "$((6080 + count - 1))" "$((5900 + count - 1))" "$((2222 + count - 1))"
+}
+
+ensure_instance_env() {
+  local instance_name="${1:-default}"
+  local env_path
+  local web_port
+  local vnc_port
+  local ssh_port
+
+  ensure_instance_layout "$instance_name"
+  env_path="$(instance_env_path "$instance_name")"
+  if [[ -f "$env_path" ]]; then
+    return
+  fi
+
+  read -r web_port vnc_port ssh_port < <(allocate_default_ports "$instance_name")
+  cat > "$env_path" <<EOF
+INSTANCE_NAME=$instance_name
+CONTAINER_NAME=$(container_name "$instance_name")
+WEB_PORT=$web_port
+VNC_PORT=$vnc_port
+SSH_PORT=$ssh_port
+DISPLAY_SIZE=1600x900
+PROFILE=desktop-manager
+EOF
+}
+
+load_instance_env() {
+  local instance_name="${1:-default}"
+  local env_path
+
+  ensure_instance_env "$instance_name"
+  env_path="$(instance_env_path "$instance_name")"
+  # shellcheck disable=SC1090
+  source "$env_path"
+}
+
+save_instance_env() {
+  local instance_name="${1:-default}"
+  local env_path
+  env_path="$(instance_env_path "$instance_name")"
+  cat > "$env_path" <<EOF
+INSTANCE_NAME=$INSTANCE_NAME
+CONTAINER_NAME=$CONTAINER_NAME
+WEB_PORT=$WEB_PORT
+VNC_PORT=$VNC_PORT
+SSH_PORT=$SSH_PORT
+DISPLAY_SIZE=$DISPLAY_SIZE
+PROFILE=$PROFILE
+EOF
+}
+
+ensure_instance_keys() {
+  local instance_name="${1:-default}"
+  local ssh_dir
+  local client_key
+  local host_key
+
+  ensure_instance_layout "$instance_name"
+  ssh_dir="$(instance_dir "$instance_name")/ssh"
+  client_key="$ssh_dir/client_ed25519"
+  host_key="$ssh_dir/host_ed25519_key"
+
+  if [[ ! -f "$client_key" ]]; then
+    generate_ssh_keypair "$client_key"
+  fi
+  if [[ ! -f "$host_key" ]]; then
+    generate_ssh_keypair "$host_key"
+  fi
+
+  chmod 600 "$client_key" "$host_key"
+  chmod 644 "$client_key.pub" "$host_key.pub"
+}
+
+generate_ssh_keypair() {
+  local target="$1"
+
+  if command -v ssh-keygen >/dev/null 2>&1; then
+    ssh-keygen -q -t ed25519 -N '' -f "$target" >/dev/null
+    return
+  fi
+
+  python - "$target" <<'PY'
+from pathlib import Path
+import sys
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ed25519
+
+target = Path(sys.argv[1])
+key = ed25519.Ed25519PrivateKey.generate()
+private_key = key.private_bytes(
+    encoding=serialization.Encoding.PEM,
+    format=serialization.PrivateFormat.OpenSSH,
+    encryption_algorithm=serialization.NoEncryption(),
+)
+public_key = key.public_key().public_bytes(
+    encoding=serialization.Encoding.OpenSSH,
+    format=serialization.PublicFormat.OpenSSH,
+)
+target.write_bytes(private_key)
+target.with_suffix(target.suffix + ".pub").write_bytes(public_key + b"\n")
+PY
+}
