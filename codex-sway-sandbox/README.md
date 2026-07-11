@@ -132,7 +132,9 @@ List known instances:
 ## Browser View
 
 After `./sandbox` or `./scripts/start <name>`, open the `browser=` URL printed by
-the launcher.
+the launcher. From inside the sandbox (ssh or the agent shell), run
+`sandbox-url` to print the same `browser=`/`vnc=`/`ssh=` info without needing
+to go back to the host terminal.
 
 When a sandbox starts, the host launches a clipboard bridge for that instance.
 It mirrors text copied inside the sandbox out to your host clipboard, but never
