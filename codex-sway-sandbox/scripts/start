@@ -19,6 +19,17 @@ fi
 if [[ $# -ge 4 ]]; then
   SSH_PORT="$4"
 fi
+# SANDBOX_{WEB,VNC,SSH}_PORT let `./sandbox --web-port=... ` etc. override the
+# instance's allocated ports without needing positional args to this script.
+if [[ -n "${SANDBOX_WEB_PORT:-}" ]]; then
+  WEB_PORT="$SANDBOX_WEB_PORT"
+fi
+if [[ -n "${SANDBOX_VNC_PORT:-}" ]]; then
+  VNC_PORT="$SANDBOX_VNC_PORT"
+fi
+if [[ -n "${SANDBOX_SSH_PORT:-}" ]]; then
+  SSH_PORT="$SANDBOX_SSH_PORT"
+fi
 if [[ -n "${SWAY_DISPLAY_SIZE:-}" ]]; then
   DISPLAY_SIZE="$SWAY_DISPLAY_SIZE"
 fi
