@@ -146,6 +146,23 @@ EOF
   fi
 }
 
+prepare_shell_profile() {
+  # `ssh host command` runs a non-login, non-interactive shell (how
+  # scripts/open's /workspace/.agent/enter gets invoked -- it explicitly
+  # re-execs itself as `bash --rcfile .../bashrc -i` at the end for that
+  # session). But a plain `ssh host` with no command -- e.g. reattaching to an
+  # existing instance via `./sandbox <name>` -- starts a login shell instead,
+  # which reads ~/.bash_profile, not ~/.bashrc. Without this, that session
+  # never gets .agent/bin on PATH or the `close` function. Only write it once
+  # so we don't clobber anything the agent or a later session adds here.
+  if [[ ! -f "$HOME/.bash_profile" ]]; then
+    cat > "$HOME/.bash_profile" <<'EOF'
+[ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc"
+[ -f /workspace/.agent/bashrc ] && . /workspace/.agent/bashrc
+EOF
+  fi
+}
+
 start_sshd() {
   if [[ ! -f /tmp/ssh-host-keys/ssh_host_ed25519_key ]]; then
     return
@@ -160,6 +177,7 @@ start_sshd() {
 
 prepare_headless_overlay
 prepare_ssh_access
+prepare_shell_profile
 
 case "$SANDBOX_PROFILE" in
   desktop-manager)

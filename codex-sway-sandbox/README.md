@@ -42,7 +42,9 @@ Inside the sandbox, run **`close`** to kill the container and remove the instanc
 (these `<dir>` sandboxes are throwaway, so this keeps them from piling up). It
 warns first if you have uncommitted changes or unpushed commits (`close -f` to
 force). Plain **`exit`** just detaches and leaves the sandbox running — reattach
-or clean up later with `sandbox list` / `sandbox kill <name>`.
+with `./sandbox <name>` (see `sandbox list` for the name) or clean up later with
+`sandbox kill <name>`. A reattached session gets the same `new-task`/`open-pr`
+tooling and `close` command as the original session.
 
 ## Layout
 
