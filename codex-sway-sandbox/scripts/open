@@ -190,11 +190,19 @@ chmod +x "$agent_dir/enter"
 # --- Start the sandbox and drop the user in -----------------------------------
 SANDBOX_PROFILE="${SANDBOX_PROFILE:-minimal}" "$SCRIPT_DIR/start" "$name"
 
-# Wait for sshd inside the container to accept connections.
+# Wait until sshd inside the container actually completes a handshake. A plain
+# TCP check is not enough: rootless Podman's port forwarder accepts the
+# connection immediately and resets it until the container's sshd is really up.
 load_instance_env "$name"
+probe_key="$(instance_dir "$name")/ssh/client_ed25519"
+probe_known="$(instance_meta_dir "$name")/known_hosts"
 for _ in $(seq 1 150); do
-  if (exec 3<>"/dev/tcp/127.0.0.1/$SSH_PORT") 2>/dev/null; then exec 3>&- 3<&-; break; fi
-  sleep 0.2
+  if ssh -i "$probe_key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
+        -o UserKnownHostsFile="$probe_known" -o BatchMode=yes -o ConnectTimeout=3 \
+        -p "$SSH_PORT" sandbox@127.0.0.1 true 2>/dev/null; then
+    break
+  fi
+  sleep 0.3
 done
 
 # SANDBOX_NO_SSH=1 provisions + starts the instance but skips the interactive
