@@ -241,15 +241,22 @@ class BrightnessPopup(Gtk.Window):
         self.percent_label.set_xalign(1.0)
         self.percent_label.get_style_context().add_class("volume-value")
 
+        row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        row.get_style_context().add_class("sink-row")
+        row.set_size_request(-1, ROW_HEIGHT)
+
+        top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        info.set_hexpand(True)
+
         slider_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         slider_box.pack_start(self.slider, True, True, 0)
         slider_box.pack_end(self.percent_label, False, False, 0)
 
-        row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        row.get_style_context().add_class("sink-row")
-        row.set_size_request(-1, ROW_HEIGHT)
-        row.pack_start(name, False, False, 0)
-        row.pack_start(slider_box, False, False, 0)
+        info.pack_start(name, False, False, 0)
+        info.pack_start(slider_box, False, False, 0)
+        top.pack_start(info, True, True, 0)
+        row.pack_start(top, False, False, 0)
 
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         content.set_margin_top(SHOULDER_H + 6)
