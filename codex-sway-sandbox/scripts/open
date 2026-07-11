@@ -53,8 +53,9 @@ dest="$ws/$reponame"
 agent_dir="$ws/.agent"
 
 host_hostport="${FORGE_HOST_URL#*://}"
-cont_hostport="${FORGE_CONTAINER_URL#*://}"
 clone_url="http://${FORGE_OWNER}:${TOKEN}@${host_hostport}/${owner}/${reponame}.git"
+effective_forge_url="$(container_forge_url)"
+cont_hostport="${effective_forge_url#*://}"
 container_origin="http://${FORGE_OWNER}:${TOKEN}@${cont_hostport}/${owner}/${reponame}.git"
 
 echo "==> creating sandbox '$name' for $owner/$reponame"
@@ -128,7 +129,7 @@ inject_doc CLAUDE.md "$CLAUDE_DOC"
 # --- Agent tooling in the workspace (config + open-pr + chooser) --------------
 mkdir -p "$agent_dir/bin"
 cat > "$agent_dir/config" <<EOF
-FORGE_URL=$FORGE_CONTAINER_URL
+FORGE_URL=$effective_forge_url
 FORGE_OWNER=$owner
 FORGE_REPO=$reponame
 FORGE_TOKEN=$TOKEN
@@ -214,7 +215,9 @@ PS1='[sandbox \W]\$ '
 EOF
 
 # --- Start the sandbox and drop the user in -----------------------------------
-SANDBOX_PROFILE="${SANDBOX_PROFILE:-minimal}" "$SCRIPT_DIR/start" "$name"
+# Use the desktop-manager profile so the agent's sandbox gets the real
+# deployed configs (sway bindings, waybar, tmux, ...), not the bare templates.
+SANDBOX_PROFILE="${SANDBOX_PROFILE:-desktop-manager}" "$SCRIPT_DIR/start" "$name"
 
 # Wait until sshd inside the container actually completes a handshake. A plain
 # TCP check is not enough: rootless Podman's port forwarder accepts the

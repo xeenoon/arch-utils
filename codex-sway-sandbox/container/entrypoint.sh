@@ -15,6 +15,9 @@ export SWAY_DISPLAY_SIZE="${SWAY_DISPLAY_SIZE:-1600x900}"
 export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
 export SANDBOX_PROFILE="${SANDBOX_PROFILE:-desktop-manager}"
 export SANDBOX_DESKTOP_MANAGER_DIR="${SANDBOX_DESKTOP_MANAGER_DIR:-/opt/desktop-manager}"
+export SANDBOX_WEB_LISTEN_PORT="${SANDBOX_WEB_LISTEN_PORT:-6080}"
+export SANDBOX_VNC_LISTEN_PORT="${SANDBOX_VNC_LISTEN_PORT:-5900}"
+export SANDBOX_SSH_LISTEN_PORT="${SANDBOX_SSH_LISTEN_PORT:-2222}"
 
 mkdir -p \
   "$XDG_RUNTIME_DIR" \
@@ -144,7 +147,11 @@ start_sshd() {
   if [[ ! -f /tmp/ssh-host-keys/ssh_host_ed25519_key ]]; then
     return
   fi
-  /usr/bin/sshd -D -f /etc/ssh/sshd_config > /tmp/sandbox-logs/sshd.log 2>&1 &
+  /usr/bin/sshd -D \
+    -f /etc/ssh/sshd_config \
+    -o "Port=$SANDBOX_SSH_LISTEN_PORT" \
+    -o "ListenAddress=0.0.0.0" \
+    > /tmp/sandbox-logs/sshd.log 2>&1 &
   sshd_pid=$!
 }
 
@@ -185,11 +192,11 @@ if [[ ! -S "$SWAYSOCK" ]]; then
   exit 1
 fi
 
-wayvnc --output=HEADLESS-1 --render-cursor 0.0.0.0 5900 \
+wayvnc --output=HEADLESS-1 --render-cursor 0.0.0.0 "$SANDBOX_VNC_LISTEN_PORT" \
   > /tmp/sandbox-logs/wayvnc.log 2>&1 &
 wayvnc_pid=$!
 
-/opt/noVNC/utils/novnc_proxy --listen 6080 --vnc 127.0.0.1:5900 \
+/opt/noVNC/utils/novnc_proxy --listen "$SANDBOX_WEB_LISTEN_PORT" --vnc "127.0.0.1:$SANDBOX_VNC_LISTEN_PORT" \
   > /tmp/sandbox-logs/novnc.log 2>&1 &
 novnc_pid=$!
 

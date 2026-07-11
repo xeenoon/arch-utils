@@ -6,16 +6,16 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/common.sh"
 
 sync_build_context
+prepare_build_package_cache
 
-# Reuse the host's pacman package cache during the build instead of
-# re-downloading everything. Mounted as an overlay (:O) so the container reads
-# host-cached packages, while all writes and deletes -- new downloads and the
-# Containerfile's `rm -rf /var/cache/pacman/pkg/*` cleanup -- land in an
-# ephemeral layer. The host cache is never modified.
+# Reuse a persistent project-local pacman cache during the build. It is seeded
+# from any readable host cache entries, and new downloads stay there for later
+# builds instead of being discarded with an overlay mount.
 build_args=(--format docker -t "$IMAGE_NAME")
-HOST_PKG_CACHE="${HOST_PKG_CACHE:-/var/cache/pacman/pkg}"
-if [[ -d "$HOST_PKG_CACHE" ]]; then
-  build_args+=(--volume "$HOST_PKG_CACHE:/var/cache/pacman/pkg:O")
+build_args+=(--network "${SANDBOX_BUILD_NETWORK:-host}")
+if [[ -d "$PROJECT_PKG_CACHE" ]]; then
+  build_args+=(--build-arg EXTERNAL_PKG_CACHE=1)
+  build_args+=(--volume "$PROJECT_PKG_CACHE:/var/cache/pacman/pkg")
 fi
 
 podman_cmd build "${build_args[@]}" "$ROOT_DIR"

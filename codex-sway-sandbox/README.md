@@ -56,11 +56,26 @@ Build the image from your current host package set:
 ./scripts/build
 ```
 
+The build keeps a persistent package cache under `.local/pacman/pkg`. It seeds
+that cache from readable files in `/var/cache/pacman/pkg`, then stores any new
+downloads there so later builds do not fetch the same packages again.
+Run the build as your normal user. The script is set up for rootless Podman,
+and `sudo` can switch it onto a different network backend.
+
 Create or reuse the default sandbox and enter it:
 
 ```bash
 ./sandbox
 ```
+
+To put the sandbox directly on the host network stack instead of Podman NAT:
+
+```bash
+SANDBOX_NETWORK=host ./sandbox
+```
+
+In `host` mode the sandbox shares the host's wifi/ethernet namespace, while
+still listening on the per-instance ports printed by the launcher.
 
 Create or reuse a named sandbox and enter it:
 

@@ -15,6 +15,7 @@ GENERATED_DIR="$ROOT_DIR/generated"
 HOST_EXPLICIT_PACKAGES_FILE="$GENERATED_DIR/host-explicit-packages.txt"
 DESKTOP_MANAGER_PACKAGES_FILE="$GENERATED_DIR/desktop-manager-packages.txt"
 FOREIGN_PACKAGES_DIR="$GENERATED_DIR/foreign-packages"
+PROJECT_PKG_CACHE="${PROJECT_PKG_CACHE:-$ROOT_DIR/.local/pacman/pkg}"
 PODMAN_ROOT="${PODMAN_ROOT:-$ROOT_DIR/.local/podman/root}"
 PODMAN_RUNROOT="${PODMAN_RUNROOT:-$ROOT_DIR/.local/podman/runroot}"
 PODMAN_XDG_RUNTIME_DIR="${PODMAN_XDG_RUNTIME_DIR:-$ROOT_DIR/.local/podman/xdg-runtime}"
@@ -38,6 +39,21 @@ podman_cmd() {
     "$@"
 }
 
+sandbox_network_mode() {
+  printf '%s\n' "${SANDBOX_NETWORK:-}"
+}
+
+container_forge_url() {
+  local network_mode
+
+  network_mode="$(sandbox_network_mode)"
+  if [[ "$network_mode" == "host" ]]; then
+    printf '%s\n' "$FORGE_HOST_URL"
+    return
+  fi
+  printf '%s\n' "$FORGE_CONTAINER_URL"
+}
+
 container_name() {
   local instance_name="${1:-default}"
   printf 'sandbox-%s' "$instance_name"
@@ -59,7 +75,35 @@ instance_env_path() {
 }
 
 ensure_generated_dirs() {
-  mkdir -p "$GENERATED_DIR" "$FOREIGN_PACKAGES_DIR" "$ROOT_DIR/instances"
+  mkdir -p "$GENERATED_DIR" "$FOREIGN_PACKAGES_DIR" "$ROOT_DIR/instances" "$PROJECT_PKG_CACHE"
+}
+
+prepare_build_package_cache() {
+  local host_pkg_cache
+
+  ensure_generated_dirs
+  host_pkg_cache="${HOST_PKG_CACHE:-/var/cache/pacman/pkg}"
+  if [[ ! -d "$host_pkg_cache" ]]; then
+    chmod 1777 "$PROJECT_PKG_CACHE"
+    find "$PROJECT_PKG_CACHE" -mindepth 1 -maxdepth 1 -type d -name 'download-*' -exec rm -rf {} +
+    return
+  fi
+
+  # Seed the project-local cache with any host package tarballs we can read.
+  # Packages downloaded during `podman build` will also persist here for later runs.
+  find "$host_pkg_cache" -maxdepth 1 -type f -readable \
+    \( -name '*.pkg.tar.*' -o -name '*.db' -o -name '*.db.sig' -o -name '*.files' -o -name '*.files.sig' \) \
+    -exec cp -n -t "$PROJECT_PKG_CACHE" {} +
+
+  # Rootless bind mounts can write as a remapped UID instead of the host user.
+  # Keep the cache directory sticky+writable and package files world-readable so
+  # pacman can both reuse and extend this cache across builds.
+  chmod 1777 "$PROJECT_PKG_CACHE"
+  find "$PROJECT_PKG_CACHE" -mindepth 1 -maxdepth 1 -type d -exec chmod 1777 {} + 2>/dev/null || true
+  find "$PROJECT_PKG_CACHE" -maxdepth 1 -type f \
+    \( -name '*.pkg.tar.*' -o -name '*.db' -o -name '*.db.sig' -o -name '*.files' -o -name '*.files.sig' \) \
+    -exec chmod 0644 {} +
+  find "$PROJECT_PKG_CACHE" -mindepth 1 -maxdepth 1 -type d -name 'download-*' -exec rm -rf {} +
 }
 
 sync_build_context() {

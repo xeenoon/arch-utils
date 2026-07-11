@@ -33,6 +33,7 @@ HOST_KEY="$INSTANCE_DIR/ssh/host_ed25519_key"
 CONTAINER_STATE="$(podman_cmd inspect -f '{{.State.Running}}' "$CONTAINER_NAME" 2>/dev/null || true)"
 PODMAN_USERNS_MODE="${SANDBOX_PODMAN_USERNS:-keep-id}"
 CONTAINER_USER="${SANDBOX_CONTAINER_USER:-1000:1000}"
+NETWORK_MODE="$(sandbox_network_mode)"
 
 if [[ "$CONTAINER_STATE" == "true" ]]; then
   printf 'instance=%s\nbrowser=http://127.0.0.1:%s/vnc.html?autoconnect=true&resize=scale\nvnc=127.0.0.1:%s\nssh=sandbox@127.0.0.1:%s\n' \
@@ -77,10 +78,18 @@ run_args=(
   --name "$CONTAINER_NAME"
   --label io.ccw100.sway-sandbox=1
   --label "io.ccw100.sway-sandbox.instance=$INSTANCE_NAME"
-  --publish "$WEB_PORT:6080"
-  --publish "$VNC_PORT:5900"
-  --publish "$SSH_PORT:2222"
 )
+
+if [[ -n "$NETWORK_MODE" ]]; then
+  run_args+=(--network "$NETWORK_MODE")
+fi
+if [[ "$NETWORK_MODE" != "host" ]]; then
+  run_args+=(
+    --publish "$WEB_PORT:$WEB_PORT"
+    --publish "$VNC_PORT:$VNC_PORT"
+    --publish "$SSH_PORT:$SSH_PORT"
+  )
+fi
 
 if [[ -n "$PODMAN_USERNS_MODE" && "$PODMAN_USERNS_MODE" != "disabled" ]]; then
   run_args+=(--userns "$PODMAN_USERNS_MODE")
@@ -94,6 +103,9 @@ podman_cmd run \
   "${mount_args[@]}" \
   --env SANDBOX_DESKTOP_MANAGER_DIR=/opt/desktop-manager \
   --env SANDBOX_PROFILE="$PROFILE" \
+  --env SANDBOX_WEB_LISTEN_PORT="$WEB_PORT" \
+  --env SANDBOX_VNC_LISTEN_PORT="$VNC_PORT" \
+  --env SANDBOX_SSH_LISTEN_PORT="$SSH_PORT" \
   --env SWAY_DISPLAY_SIZE="$DISPLAY_SIZE" \
   "$IMAGE_NAME"
 

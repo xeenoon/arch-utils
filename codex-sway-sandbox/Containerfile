@@ -2,6 +2,8 @@ FROM archlinux:base
 
 SHELL ["/usr/bin/bash", "-o", "pipefail", "-c"]
 
+ARG EXTERNAL_PKG_CACHE=0
+
 COPY generated/host-explicit-packages.txt /tmp/host-explicit-packages.txt
 COPY generated/desktop-manager-packages.txt /tmp/desktop-manager-packages.txt
 COPY generated/foreign-packages/ /tmp/foreign-packages/
@@ -9,6 +11,10 @@ COPY generated/foreign-packages/ /tmp/foreign-packages/
 RUN pacman-key --init \
  && pacman-key --populate archlinux
 
+# A persistent host-mounted package cache is used during builds (see scripts/build).
+# Some cached packages can be mode 600 and unreadable to the rootless build user.
+# Drop only those unreadable entries so pacman re-downloads them into the
+# persistent cache with usable permissions for later runs.
 RUN mapfile -t packages < <( \
       { \
         printf '%s\n' \
@@ -33,12 +39,14 @@ RUN mapfile -t packages < <( \
         cat /tmp/host-explicit-packages.txt /tmp/desktop-manager-packages.txt; \
       } | sed '/^[[:space:]]*#/d;/^[[:space:]]*$/d' | sort -u \
     ) \
+ && { find /var/cache/pacman/pkg -maxdepth 1 -type f ! -readable -delete 2>/dev/null || true; } \
  && pacman -Syu --noconfirm "${packages[@]}" \
  && if compgen -G "/tmp/foreign-packages/*.pkg.tar.zst" >/dev/null; then \
       pacman -U --noconfirm /tmp/foreign-packages/*.pkg.tar.zst; \
     fi \
  && setcap -r /usr/bin/sway \
- && rm -rf /var/cache/pacman/pkg/* /var/lib/pacman/sync/*
+ && if [[ "$EXTERNAL_PKG_CACHE" != 1 ]]; then rm -rf /var/cache/pacman/pkg/*; fi \
+ && rm -rf /var/lib/pacman/sync/*
 
 RUN useradd -m -u 1000 -s /bin/bash sandbox \
  && install -d -o sandbox -g sandbox /workspace /opt /etc/sway/config.d \
