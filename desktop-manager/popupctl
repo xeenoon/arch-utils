@@ -69,10 +69,18 @@ popupd_start() {
 }
 
 popupd_stop() {
-  local pid
+  local pid waited
   pid="$(popupd_pid || true)"
   if [[ -n "$pid" ]]; then
     kill "$pid" 2>/dev/null || true
+    # Wait for it to actually exit before returning — a caller that fires
+    # `daemon start` right after (e.g. build.sh's restart step) would
+    # otherwise race a still-shutting-down process for the FIFO/pid file.
+    waited=0
+    while kill -0 "$pid" 2>/dev/null && (( waited < 100 )); do
+      sleep 0.05
+      waited=$((waited + 1))
+    done
   fi
   rm -f "$POPUPD_PID_FILE"
 }
