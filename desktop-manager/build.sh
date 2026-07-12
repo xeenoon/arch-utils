@@ -40,9 +40,16 @@ kill_processes_for_arg() {
   done
 }
 
-have_popupctl_subcommand() {
-  local needle="$1"
-  grep -Fq -- "$needle" "$APP_DIR/popupctl"
+popupctl_daemon_supported() {
+  # Ask popupctl itself rather than grepping its source for an exact case
+  # pattern — that grep silently stopped matching the day a `codex` compat
+  # alias got inserted into `daemon|launcher-daemon)`, which made this whole
+  # restart step quietly no-op onto the weaker `warm` fallback (which never
+  # kills a stale daemon) forever after. `daemon status` is read-only and
+  # safe to probe with regardless of whether the daemon is up.
+  local output
+  output="$("$APP_DIR/popupctl" daemon status 2>&1 1>/dev/null)" || true
+  [[ "$output" != *"usage:"* ]]
 }
 
 warn_if_stale_install() {
@@ -138,7 +145,7 @@ echo "==> Restarting optional background services for this checkout"
 # popupd hosts every popup window in one resident process, prebuilt at
 # startup. `warm` only spawns it when absent, so an already-running daemon
 # keeps serving stale code — restart it so edits to *_popup.py take effect.
-if [[ -f "$APP_DIR/popupctl" ]] && have_popupctl_subcommand "daemon|launcher-daemon)"; then
+if [[ -f "$APP_DIR/popupctl" ]] && popupctl_daemon_supported; then
   # Ask Sway to own the long-lived process. Some build runners reap every
   # descendant of this shell even when popupctl uses nohup, which otherwise
   # leaves the validated power menu dead as soon as the build command exits.
@@ -153,7 +160,7 @@ if [[ -f "$APP_DIR/popupctl" ]] && have_popupctl_subcommand "daemon|launcher-dae
   fi
   "$APP_DIR/popupctl" daemon status >/dev/null 2>&1 || \
     "$APP_DIR/popupctl" daemon start || true
-elif [[ -f "$APP_DIR/popupctl" ]] && have_popupctl_subcommand "warm)"; then
+elif [[ -f "$APP_DIR/popupctl" ]]; then
   "$APP_DIR/popupctl" warm || true
 fi
 

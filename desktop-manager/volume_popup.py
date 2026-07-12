@@ -61,7 +61,7 @@ NOWPLAYING_GAP = 8
 # writes go out during the drag (not just on release) but no faster than this.
 VOLUME_COMMIT_MS = 60
 
-SINK_LINE = re.compile(r"^(\*?)\s*(\d+)\.\s+(.+?)\s+\[vol:\s*([0-9.]+)\]$")
+SINK_LINE = re.compile(r"^(\*?)\s*(\d+)\.\s+(.+?)\s+\[vol:\s*([0-9.]+)[^\]]*\]$")
 
 
 @dataclass
