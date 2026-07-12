@@ -4,7 +4,7 @@ This gives you a reusable `sway` desktop sandbox inside Podman with:
 
 - one headless `sway` output
 - browser access through `noVNC`
-- `wlpointer` for scripting real cursor moves/clicks on the headless seat
+- `wtype` (keyboard) and `wlpointer` (cursor/clicks) for scripting the headless seat
 - SSH or local exec access to the sandbox shell
 - one-way clipboard export from sandbox to host
 - your `~/desktop-manager` deployed into each instance by default
@@ -116,9 +116,10 @@ imports your host clipboard into the sandbox.
 
 ## Driving the UI (clicks)
 
-The headless seat has no real input devices, so a client that only holds
-keyboard focus (via `wtype`) still cannot move the cursor or click. `wlpointer`
-fills that gap: it injects real pointer motion, clicks and scroll through the
+Both injection tools are bundled in the image. `wtype` types into whatever
+surface holds keyboard focus, but the headless seat has no real input devices,
+so it cannot move the cursor or click. `wlpointer` fills that gap: it injects
+real pointer motion, clicks and scroll through the
 `zwlr_virtual_pointer_manager_v1` protocol the compositor already exposes, so
 scripts and agents can drive the desktop the same way a VNC viewer would. A
 click issued this way goes through sway's normal input path, so click-to-focus
