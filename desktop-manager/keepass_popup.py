@@ -50,7 +50,12 @@ FILLET_R = 10
 BAR_HEIGHT = 30
 WINDOW_WIDTH = BODY_WIDTH + SIDE_INSET * 2
 MAX_LIST_HEIGHT = VISIBLE_ROWS * ROW_HEIGHT + (VISIBLE_ROWS - 1) * ROW_SPACING
-AUTH_CONTENT_HEIGHT = 92
+# Auth view is just the password entry + (usually empty) error line now that
+# the label/Unlock button are gone — sized to hug that content exactly, so
+# the gap below the entry matches the ~6px gap the shell already keeps
+# above/beside it instead of the old fixed-height box's leftover slack.
+AUTH_CONTENT_HEIGHT = 66
+AUTH_ENTRY_WIDTH = 120
 BAR_ID = "mainbar"
 ACTIVE_FILE = f"{os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')}/waybar-popup-active"
 POPUP_NAME = "keepass"
@@ -352,32 +357,22 @@ class KeepassPopup(Gtk.Window):
 
     def _build_auth_view(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        box.set_size_request(-1, AUTH_CONTENT_HEIGHT)
 
-        label = Gtk.Label(label="KeePass master password")
-        label.set_xalign(0)
-        label.get_style_context().add_class("auth-label")
-
-        entry_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.password_entry = Gtk.Entry()
         self.password_entry.set_visibility(False)
         self.password_entry.set_placeholder_text("master password")
-        self.password_entry.set_hexpand(True)
+        self.password_entry.set_hexpand(False)
+        self.password_entry.set_halign(Gtk.Align.START)
+        self.password_entry.set_width_chars(1)
+        self.password_entry.set_size_request(AUTH_ENTRY_WIDTH, -1)
         self.password_entry.connect("activate", self.on_unlock_clicked)
-
-        self.unlock_button = Gtk.Button(label="Unlock")
-        self.unlock_button.connect("clicked", self.on_unlock_clicked)
-
-        entry_row.pack_start(self.password_entry, True, True, 0)
-        entry_row.pack_start(self.unlock_button, False, False, 0)
 
         self.auth_error_label = Gtk.Label(label="")
         self.auth_error_label.set_xalign(0)
         self.auth_error_label.get_style_context().add_class("auth-error")
         self.auth_error_label.set_line_wrap(True)
 
-        box.pack_start(label, False, False, 0)
-        box.pack_start(entry_row, False, False, 0)
+        box.pack_start(self.password_entry, False, False, 0)
         box.pack_start(self.auth_error_label, False, False, 0)
         return box
 
@@ -457,10 +452,6 @@ class KeepassPopup(Gtk.Window):
         }
         label {
           color: #cdd6f4;
-        }
-        .auth-label {
-          color: #f5f5f5;
-          font: 600 11px "Adwaita Sans";
         }
         .auth-error {
           color: #f38ba8;
@@ -600,8 +591,9 @@ class KeepassPopup(Gtk.Window):
 
     def set_auth_busy(self, busy: bool):
         self.password_entry.set_sensitive(not busy)
-        self.unlock_button.set_sensitive(not busy)
-        self.unlock_button.set_label("Unlocking…" if busy else "Unlock")
+        self.password_entry.set_placeholder_text(
+            "unlocking…" if busy else "master password"
+        )
 
     def on_unlock_clicked(self, *_args):
         if self._unlocking:

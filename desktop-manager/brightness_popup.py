@@ -527,8 +527,8 @@ class BrightnessPopup(Gtk.Window):
             rect = get_focused_output_rect()
             if rect:
                 ox, oy, ow, _oh = rect
-                x = ox + (ow // 2) - (WINDOW_WIDTH // 2)
-                y = oy + BAR_HEIGHT - 10
+                x = ox + (ow // 2) - (WINDOW_WIDTH // 2) + 5
+                y = oy + BAR_HEIGHT
             else:
                 x, y = current_pointer_position()
         else:
