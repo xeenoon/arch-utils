@@ -104,6 +104,10 @@ battery_enabled() {
   truthy "${SANDBOX_BATTERY:-}"
 }
 
+wine_enabled() {
+  truthy "${SANDBOX_WINE:-}"
+}
+
 container_forge_url() {
   local network_mode
 

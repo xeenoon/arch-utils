@@ -26,6 +26,12 @@ Commands available inside this sandbox:
   codex                 run the host-mounted Codex CLI
 EOF
 
+if command -v wine >/dev/null 2>&1; then
+  cat <<'EOF'
+  wine                   run Windows GUI/console apps (this sandbox was booted with --wine)
+EOF
+fi
+
 if [[ -d /workspace/.agent/bin ]]; then
   cat <<'EOF'
 
