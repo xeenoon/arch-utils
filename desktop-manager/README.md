@@ -30,6 +30,14 @@ configs when those tools are available.
 
 ## Notes
 
+- The KeePass popup (leftmost tray icon) reads `~/.config/keepass-popup.json`
+  for which `.kdbx` to open, which tag marks "quick access" entries, how many
+  to show, and the clipboard-clear timeout. `deploy.sh` points it at a bundled
+  demo vault (`assets/keepass/dummy.kdbx`, master password `demo1234`) the
+  first time it runs — edit the config to point at your real database. The
+  popup only ever reads the vault (via `keepassxc-cli export`/`clip`); it has
+  no code path that writes to it, so "quick access" tagging has to be done
+  from inside KeePassXC itself.
 - Runtime state intentionally still uses the existing `wifi-popup` names under
   `~/.local/state` so current session snapshots and encrypted browser captures
   keep working.

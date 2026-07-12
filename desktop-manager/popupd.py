@@ -54,10 +54,10 @@ ACTIVE_FILE = f"{RUNTIME_DIR}/waybar-popup-active"
 LOG_PREFIX = "popupd:"
 METRICS_PATH = os.environ.get("POPUPD_METRICS", "")
 
-POPUP_NAMES = ("launcher", "volume", "brightness", "wifi", "bluetooth",
-               "battery", "power")
+POPUP_NAMES = ("launcher", "keepass", "volume", "brightness", "wifi",
+               "bluetooth", "battery", "power")
 PREBUILT = ("launcher", "volume", "brightness", "power")
-TRANSIENT = ("wifi", "bluetooth", "battery")
+TRANSIENT = ("wifi", "bluetooth", "battery", "keepass")
 ENABLE_WALLPAPER = True
 
 
@@ -96,6 +96,9 @@ def build_window(name: str):
     if name == "launcher":
         import launcher_popup
         win = launcher_popup.LauncherPopup(args)
+    elif name == "keepass":
+        import keepass_popup
+        win = keepass_popup.KeepassPopup(args)
     elif name == "volume":
         import volume_popup
         win = volume_popup.VolumePopup(args)
@@ -207,12 +210,13 @@ def clear_active() -> None:
 # Esc), and an inotify watch keeps the bar in sync with every path.
 # ---------------------------------------------------------------------------
 
-MODULE_NAMES = ("launcher", "bluetooth", "wifi", "volume", "brightness",
-                "battery", "power")
+MODULE_NAMES = ("launcher", "keepass", "bluetooth", "wifi", "volume",
+                "brightness", "battery", "power")
 # literal glyphs (copied from the old waybar config) — codepoint
 # escapes already caused one wrong-icon bug
 MODULE_ICON = {
     "launcher": "󰍉",
+    "keepass": "󰌆",
     "bluetooth": "󰂯",
     "volume": "󰕾",
     "brightness": "󰃠",
