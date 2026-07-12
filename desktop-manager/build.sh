@@ -4,6 +4,8 @@ set -euo pipefail
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 WAYBAR_LOG="${RUNTIME_DIR}/waybar-build.log"
+DATA_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/desktop-manager"
+INSTALL_ROOT="$DATA_ROOT/current"
 
 cd "$APP_DIR"
 
@@ -43,6 +45,19 @@ have_popupctl_subcommand() {
   grep -Fq -- "$needle" "$APP_DIR/popupctl"
 }
 
+warn_if_stale_install() {
+  local file="$1"
+  local expected="$2"
+  local label="$3"
+  [[ -f "$file" ]] || return 0
+  if ! grep -Eq 'popupctl|terminal_session\.py|chromium_session/bin/chromium-with-session|clipboard_popup\.py|tmux-resurrect' "$file"; then
+    return 0
+  fi
+  if ! grep -Fq -- "$expected" "$file"; then
+    echo "warning: $label at $file still points at an older checkout; run ./deploy.sh" >&2
+  fi
+}
+
 echo "==> Validating Python"
 if ((${#python_files[@]} > 0)); then
   python3 -m py_compile "${python_files[@]}"
@@ -80,6 +95,10 @@ if [[ -f config/sway/config ]]; then
   sway --validate --config config/sway/config >/dev/null 2>&1 || \
     echo "warning: sway validation skipped (headless or unsupported environment)" >&2
 fi
+
+warn_if_stale_install "$HOME/.config/sway/config" "$INSTALL_ROOT/popupctl" "installed sway config"
+warn_if_stale_install "$HOME/.config/waybar/config" "$INSTALL_ROOT/popupctl toggle launcher" "installed waybar config"
+warn_if_stale_install "$HOME/.tmux.conf" "$INSTALL_ROOT/vendor/tmux-resurrect/resurrect.tmux" "installed tmux config"
 
 echo "==> Stopping popup processes from this repo"
 for file in wifi_popup.py bluetooth_popup.py volume_popup.py launcher_popup.py; do

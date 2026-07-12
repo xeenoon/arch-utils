@@ -263,6 +263,18 @@ class SnapshotStore:
             )
         return result
 
+    def delete(self, snapshot_id: str) -> None:
+        """Remove a snapshot file if present. Used to evict stale rolling caches."""
+        try:
+            path = self._resolve(snapshot_id)
+        except SnapshotError:
+            return
+        try:
+            path.unlink()
+            _fsync_directory(self.root)
+        except FileNotFoundError:
+            pass
+
     def _resolve(self, snapshot_id: str) -> Path:
         if not snapshot_id or Path(snapshot_id).name != snapshot_id:
             raise SnapshotError("unsafe snapshot id")

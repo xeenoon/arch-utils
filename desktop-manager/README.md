@@ -24,9 +24,35 @@ To also install the Arch packages this setup expects:
 ```
 
 `deploy.sh` renders repo-path placeholders into the installed configs, backs up
-any replaced files under `~/.local/state/desktop-manager/backups/`, installs
-the Chromium native-host manifest, and validates the generated sway/waybar
-configs when those tools are available.
+any replaced files under `~/.local/state/desktop-manager/backups/`, and
+validates the generated sway/waybar configs when those tools are available.
+
+### Session restore is opt-in
+
+The experimental Chromium/tmux/Sway session-restore stack is **off by default**.
+A plain `./deploy.sh` gives a clean desktop: `$mod+Return` opens a plain Foot
+terminal, `$browser` is plain Chromium, nothing is relaunched at Sway start, and
+the power menu still shows the "reconstruct"/hibernate actions but they error out
+instead of running.
+
+To develop against the full stack, opt in:
+
+```bash
+./deploy.sh --session-restore
+```
+
+That wires up the tmux terminal launcher, the Chromium checkpoint extension +
+native host, the one-shot restorer at Sway start, and makes the power-menu
+restore actions functional. The flag writes a sentinel at
+`~/.local/state/desktop-manager/session-restore.enabled`; redeploying without the
+flag removes it and returns to the clean desktop. Restore only ever replays the
+immediately previous session — stale rolling caches from an earlier boot are
+discarded, not resurrected.
+
+It also refreshes the stable symlink at
+`~/.local/share/desktop-manager/current` and renders the live configs against
+that path instead of the raw checkout location. If this repo moves, rerun
+`./deploy.sh` once to refresh the symlink.
 
 ## Notes
 
