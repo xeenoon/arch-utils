@@ -51,15 +51,12 @@ BAR_HEIGHT = 30
 WINDOW_WIDTH = BODY_WIDTH + SIDE_INSET * 2
 MAX_LIST_HEIGHT = VISIBLE_ROWS * ROW_HEIGHT + (VISIBLE_ROWS - 1) * ROW_SPACING
 # Auth view is just the password entry + (usually empty) error line now that
-# the label/Unlock button are gone — sized to hug that content exactly, so
-# the gap below the entry matches the ~6px gap the shell already keeps
-# above/beside it instead of the old fixed-height box's leftover slack.
-AUTH_CONTENT_HEIGHT = 66
-AUTH_ENTRY_WIDTH = 120
-# Popup is narrowed to just the entry width plus that same ~6px gap
-# mirrored on the right, instead of leaving the entry stranded in a
-# window still sized for the (much wider) unlocked entry list.
-AUTH_WINDOW_WIDTH = AUTH_ENTRY_WIDTH + 2 * (SIDE_INSET + 6)
+# the label/Unlock button are gone. The entry fills the same width as the
+# unlocked entry list (no separate narrow window), so its left/right gap to
+# the popup edge is exactly SIDE_INSET + 6, same as every list row. The
+# window height below is picked so the gap from the entry's bottom edge to
+# the popup's bottom edge matches that same left/right gap.
+AUTH_CONTENT_HEIGHT = 70
 BAR_ID = "mainbar"
 ACTIVE_FILE = f"{os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')}/waybar-popup-active"
 POPUP_NAME = "keepass"
@@ -307,8 +304,8 @@ class KeepassPopup(Gtk.Window):
         self.set_decorated(False)
         self.set_resizable(False)
         self.set_app_paintable(True)
-        self.set_default_size(AUTH_WINDOW_WIDTH, AUTH_CONTENT_HEIGHT + BODY_HEIGHT_PAD + SHOULDER_H)
-        self.set_size_request(AUTH_WINDOW_WIDTH, AUTH_CONTENT_HEIGHT + BODY_HEIGHT_PAD + SHOULDER_H)
+        self.set_default_size(WINDOW_WIDTH, AUTH_CONTENT_HEIGHT + BODY_HEIGHT_PAD + SHOULDER_H)
+        self.set_size_request(WINDOW_WIDTH, AUTH_CONTENT_HEIGHT + BODY_HEIGHT_PAD + SHOULDER_H)
         self.set_type_hint(Gdk.WindowTypeHint.POPUP_MENU)
         self.connect("destroy", self.on_destroy)
 
@@ -325,13 +322,9 @@ class KeepassPopup(Gtk.Window):
 
         self.stack = Gtk.Stack()
         # A crossfade animates within a shared bounding box, which fights
-        # the manual window resize() below now that auth and list are
-        # different widths (not just heights) — cut instead of cross-fade.
+        # the manual window resize() below since auth and list are still
+        # different heights — cut instead of cross-fade.
         self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
-        # The auth and list views are very different widths (narrow entry
-        # vs. full entry list) — size the window to whichever is visible
-        # instead of stack's default of sizing to the widest child always.
-        self.stack.set_hhomogeneous(False)
 
         self.stack.add_named(self._build_auth_view(), "auth")
         self.stack.add_named(self._build_list_view(), "list")
@@ -345,7 +338,7 @@ class KeepassPopup(Gtk.Window):
         content.pack_start(self.stack, False, False, 0)
 
         self.shell = Gtk.DrawingArea()
-        self.shell.set_size_request(AUTH_WINDOW_WIDTH, AUTH_CONTENT_HEIGHT + BODY_HEIGHT_PAD + SHOULDER_H)
+        self.shell.set_size_request(WINDOW_WIDTH, AUTH_CONTENT_HEIGHT + BODY_HEIGHT_PAD + SHOULDER_H)
         self.shell.connect("draw", self.on_shell_draw)
 
         overlay = Gtk.Overlay()
@@ -355,7 +348,7 @@ class KeepassPopup(Gtk.Window):
         self.add(overlay)
 
         self.apply_css()
-        self.position_window(AUTH_WINDOW_WIDTH)
+        self.position_window(WINDOW_WIDTH)
         self.start_bar_watch()
 
         if args.dummy:
@@ -373,10 +366,7 @@ class KeepassPopup(Gtk.Window):
         self.password_entry = Gtk.Entry()
         self.password_entry.set_visibility(False)
         self.password_entry.set_placeholder_text("master password")
-        self.password_entry.set_hexpand(False)
-        self.password_entry.set_halign(Gtk.Align.START)
-        self.password_entry.set_width_chars(1)
-        self.password_entry.set_size_request(AUTH_ENTRY_WIDTH, -1)
+        self.password_entry.set_hexpand(True)
         self.password_entry.connect("activate", self.on_unlock_clicked)
 
         self.auth_error_label = Gtk.Label(label="")
