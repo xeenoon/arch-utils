@@ -139,6 +139,30 @@ if battery_enabled; then
   fi
 fi
 
+# Host compositor's wayland socket (on by default, --no-host-display to opt
+# out): sway inside boots a second, windowless wayland backend against it so
+# `./sandbox attach` can open the desktop as a native fullscreen window on a
+# real monitor -- no VNC in that path. The backend must exist from sway's
+# start, so this only takes effect for newly created containers. Trade-off:
+# the sandbox holds a client connection to the host compositor for its whole
+# life (it can open windows on the host, but sees only its own input/surfaces).
+if host_display_enabled; then
+  HOST_XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+  host_wl_socket=""
+  if [[ -n "${WAYLAND_DISPLAY:-}" ]]; then
+    if [[ "$WAYLAND_DISPLAY" == /* ]]; then
+      host_wl_socket="$WAYLAND_DISPLAY"
+    else
+      host_wl_socket="$HOST_XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+    fi
+  fi
+  if [[ -n "$host_wl_socket" && -S "$host_wl_socket" ]]; then
+    mount_args+=(--volume "$host_wl_socket:/run/host-wayland/wayland-host")
+  else
+    echo "warning: no host wayland socket found; './sandbox attach' won't work for this container" >&2
+  fi
+fi
+
 run_args=(
   --detach
   --replace
