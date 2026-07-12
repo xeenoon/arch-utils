@@ -24,6 +24,10 @@ FROM archlinux:base
 SHELL ["/usr/bin/bash", "-o", "pipefail", "-c"]
 
 ARG EXTERNAL_PKG_CACHE=0
+# Set by `./scripts/build --wine` to bake Wine into this image at build time
+# instead of installing it at container boot (see entrypoint.sh) -- avoids
+# paying the ~1GB install cost on every freshly-created --wine container.
+ARG SANDBOX_WITH_WINE=0
 
 COPY generated/host-explicit-packages.txt /tmp/host-explicit-packages.txt
 COPY generated/desktop-manager-packages.txt /tmp/desktop-manager-packages.txt
@@ -62,6 +66,9 @@ RUN mapfile -t packages < <( \
           wmenu \
           wtype \
           xorg-xwayland; \
+        if [[ "$SANDBOX_WITH_WINE" == 1 ]]; then \
+          printf '%s\n' wine wine-mono wine-gecko winetricks cabextract; \
+        fi; \
         cat /tmp/host-explicit-packages.txt /tmp/desktop-manager-packages.txt; \
       } | sed '/^[[:space:]]*#/d;/^[[:space:]]*$/d' | sort -u \
     ) \

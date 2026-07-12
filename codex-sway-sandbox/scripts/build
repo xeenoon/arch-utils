@@ -1,6 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+usage() {
+  cat <<'EOF'
+usage: ./scripts/build [--wine]
+
+  --wine   also bake Wine (wine, wine-mono, wine-gecko, winetricks,
+           cabextract) into the image, tagged separately (see
+           WINE_IMAGE_NAME in scripts/common.sh) so `./sandbox --wine`
+           boots instantly instead of installing Wine at every boot.
+EOF
+}
+
+wine_opt=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --wine) wine_opt=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "unknown option: $1" >&2; usage >&2; exit 1 ;;
+  esac
+done
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 source "$SCRIPT_DIR/common.sh"
@@ -8,14 +28,22 @@ source "$SCRIPT_DIR/common.sh"
 sync_build_context
 prepare_build_package_cache
 
+target_image="$IMAGE_NAME"
+if [[ -n "$wine_opt" ]]; then
+  target_image="$WINE_IMAGE_NAME"
+fi
+
 # Reuse a persistent project-local pacman cache during the build. It is seeded
 # from any readable host cache entries, and new downloads stay there for later
 # builds instead of being discarded with an overlay mount.
-build_args=(--format docker -t "$IMAGE_NAME")
+build_args=(--format docker -t "$target_image")
 build_args+=(--network "${SANDBOX_BUILD_NETWORK:-host}")
 if [[ -d "$PROJECT_PKG_CACHE" ]]; then
   build_args+=(--build-arg EXTERNAL_PKG_CACHE=1)
   build_args+=(--volume "$PROJECT_PKG_CACHE:/var/cache/pacman/pkg")
+fi
+if [[ -n "$wine_opt" ]]; then
+  build_args+=(--build-arg SANDBOX_WITH_WINE=1)
 fi
 
 podman_cmd build "${build_args[@]}" "$ROOT_DIR"
