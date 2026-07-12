@@ -1,0 +1,272 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+source "$SCRIPT_DIR/common.sh"
+
+usage() {
+  cat <<'EOF'
+usage:
+  ./scripts/attach attach [instance] [--output <host-output>]
+  ./scripts/attach detach [instance]
+  ./scripts/attach status [instance]
+
+Mirrors a sandbox's sway desktop fullscreen onto a real host monitor by
+running a local VNC viewer (wlvncc or TigerVNC's vncviewer) against the
+wayvnc server every sandbox already exposes. The sandbox display is resized
+to the monitor's resolution for a 1:1 view; the browser/noVNC view keeps
+working alongside. Detach — `./sandbox detach` on the host or `sandbox
+detach` inside the sandbox — closes the viewer and restores the original
+display size. The sandbox keeps running either way.
+EOF
+}
+
+ACTION="${1:-}"
+if [[ -z "$ACTION" || "$ACTION" == "-h" || "$ACTION" == "--help" || "$ACTION" == "help" ]]; then
+  usage
+  [[ -n "$ACTION" ]] && exit 0
+  exit 1
+fi
+shift
+
+NAME=""
+OUTPUT="${SANDBOX_ATTACH_OUTPUT:-}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --output=*) OUTPUT="${1#*=}"; shift ;;
+    --output) OUTPUT="${2:?--output requires a value}"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    -*) echo "unknown option: $1" >&2; usage >&2; exit 1 ;;
+    *) NAME="$1"; shift ;;
+  esac
+done
+NAME="${NAME:-default}"
+
+load_instance_env "$NAME"
+
+META_DIR="$(instance_meta_dir "$NAME")"
+LOG_FILE="$META_DIR/attach.log"
+WATCH_PID_FILE="$META_DIR/attach-watch.pid"
+VIEWER_PID_FILE="$META_DIR/attach-viewer.pid"
+STATE_FILE="$META_DIR/attach.state"
+KNOWN_HOSTS="$META_DIR/known_hosts"
+CLIENT_KEY="$(instance_dir "$NAME")/ssh/client_ed25519"
+# The instance home is bind-mounted into the container, so this file is how
+# the in-sandbox `sandbox detach` command reaches back out to the host: it
+# touches the flag, the watch loop below sees it and tears the viewer down.
+DETACH_FLAG="$(instance_dir "$NAME")/home/.sandbox/detach-request"
+
+ssh_opts=(
+  -i "$CLIENT_KEY"
+  -o BatchMode=yes
+  -o ConnectTimeout=2
+  -o IdentitiesOnly=yes
+  -o StrictHostKeyChecking=accept-new
+  -o UserKnownHostsFile="$KNOWN_HOSTS"
+  -p "$SSH_PORT"
+)
+
+die() {
+  echo "$*" >&2
+  exit 1
+}
+
+# swaymsg inside the sandbox (SWAYSOCK comes via ~/.ssh/environment).
+sandbox_swaymsg() {
+  ssh "${ssh_opts[@]}" sandbox@127.0.0.1 "swaymsg $*"
+}
+
+# Focused host output, falling back to the first active one.
+pick_host_output() {
+  swaymsg -t get_outputs -r \
+    | jq -r '(map(select(.focused)) + map(select(.active)))[0].name // empty'
+}
+
+# Logical size of a host output ("2560x1440"), empty if no such output.
+host_output_size() {
+  swaymsg -t get_outputs -r \
+    | jq -r --arg n "$1" '.[] | select(.name == $n) | "\(.rect.width)x\(.rect.height)"'
+}
+
+resize_sandbox_display() {
+  sandbox_swaymsg "output HEADLESS-1 resolution --custom $1" >/dev/null 2>&1
+}
+
+watch_pid() {
+  [[ -f "$WATCH_PID_FILE" ]] && cat "$WATCH_PID_FILE" || true
+}
+
+viewer_pid() {
+  [[ -f "$VIEWER_PID_FILE" ]] && cat "$VIEWER_PID_FILE" || true
+}
+
+watch_running() {
+  local pid
+  pid="$(watch_pid)"
+  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
+}
+
+launch_viewer() {
+  if command -v wlvncc >/dev/null 2>&1; then
+    nohup wlvncc 127.0.0.1 "$VNC_PORT" >>"$LOG_FILE" 2>&1 </dev/null &
+  elif command -v vncviewer >/dev/null 2>&1; then
+    nohup vncviewer "127.0.0.1::$VNC_PORT" >>"$LOG_FILE" 2>&1 </dev/null &
+  else
+    return 1
+  fi
+  echo $!
+}
+
+# Kill the viewer, restore the sandbox's configured display size, clear all
+# attach state. Safe to call twice and with the container already gone.
+cleanup_attach() {
+  local pid restore_size=""
+  pid="$(viewer_pid)"
+  if [[ -n "$pid" ]]; then
+    kill "$pid" 2>/dev/null || true
+  fi
+  rm -f "$DETACH_FLAG"
+  if [[ -f "$STATE_FILE" ]]; then
+    restore_size="$(sed -n 's/^RESTORE_SIZE=//p' "$STATE_FILE")"
+  fi
+  if [[ -n "$restore_size" ]]; then
+    resize_sandbox_display "$restore_size" || true
+  fi
+  rm -f "$VIEWER_PID_FILE" "$STATE_FILE" "$WATCH_PID_FILE"
+}
+
+run_watch() {
+  local pid
+  pid="$(viewer_pid)"
+  printf '[%s] attach watch started for %s (viewer pid %s)\n' \
+    "$(date --iso-8601=seconds)" "$NAME" "$pid"
+  while [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; do
+    if [[ -e "$DETACH_FLAG" ]]; then
+      printf '[%s] detach requested from inside the sandbox\n' "$(date --iso-8601=seconds)"
+      break
+    fi
+    sleep 0.3
+  done
+  cleanup_attach
+  printf '[%s] detached %s\n' "$(date --iso-8601=seconds)" "$NAME"
+}
+
+do_attach() {
+  local size pid placed
+
+  command -v swaymsg >/dev/null 2>&1 || die "host swaymsg not found; attach needs a sway session on the host"
+  [[ -n "${SWAYSOCK:-}${WAYLAND_DISPLAY:-}" ]] || die "no host sway session detected (SWAYSOCK/WAYLAND_DISPLAY unset)"
+  command -v jq >/dev/null 2>&1 || die "jq not found on the host"
+  container_responsive "$CONTAINER_NAME" || die "sandbox '$NAME' is not running (start it with ./sandbox $NAME)"
+  if watch_running; then
+    die "sandbox '$NAME' is already attached (./sandbox detach $NAME first)"
+  fi
+
+  if [[ -z "$OUTPUT" ]]; then
+    OUTPUT="$(pick_host_output)"
+  fi
+  [[ -n "$OUTPUT" ]] || die "could not determine a host output; pass --output <name> (see swaymsg -t get_outputs)"
+  size="$(host_output_size "$OUTPUT")"
+  [[ -n "$size" ]] || die "no host output named '$OUTPUT' (see swaymsg -t get_outputs)"
+
+  mkdir -p "$META_DIR"
+  # A stale request (e.g. `sandbox detach` run while nothing was attached)
+  # must not instantly tear down the session we are about to start.
+  rm -f "$DETACH_FLAG"
+
+  if ! resize_sandbox_display "$size"; then
+    echo "warning: could not resize the sandbox display to $size; attaching at $DISPLAY_SIZE" >&2
+    size="$DISPLAY_SIZE"
+  fi
+  cat > "$STATE_FILE" <<EOF
+OUTPUT=$OUTPUT
+SIZE=$size
+RESTORE_SIZE=$DISPLAY_SIZE
+EOF
+
+  if ! pid="$(launch_viewer)"; then
+    cleanup_attach
+    die "no VNC viewer found on the host; install wlvncc or tigervnc (vncviewer)"
+  fi
+  echo "$pid" > "$VIEWER_PID_FILE"
+
+  # Fullscreen the viewer on the chosen output once its window appears. pid
+  # criteria match both native wayland windows (wlvncc) and Xwayland ones
+  # (vncviewer via _NET_WM_PID).
+  placed=0
+  for _ in $(seq 1 100); do
+    if swaymsg "[pid=$pid] move container to output '$OUTPUT', fullscreen enable" >/dev/null 2>&1; then
+      placed=1
+      break
+    fi
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  if ! kill -0 "$pid" 2>/dev/null; then
+    cleanup_attach
+    die "VNC viewer exited before it could be placed; see $LOG_FILE"
+  fi
+  if [[ "$placed" -ne 1 ]]; then
+    echo "warning: viewer window not found for auto-fullscreen; fullscreen it manually" >&2
+  fi
+
+  nohup "$0" __watch "$NAME" >>"$LOG_FILE" 2>&1 </dev/null &
+  echo $! > "$WATCH_PID_FILE"
+
+  cat <<EOF
+attached=$NAME output=$OUTPUT size=$size
+detach with: ./sandbox detach $NAME   (host)
+         or: sandbox detach           (inside the sandbox)
+EOF
+}
+
+do_detach() {
+  if watch_running; then
+    touch "$DETACH_FLAG"
+    for _ in $(seq 1 50); do
+      watch_running || break
+      sleep 0.1
+    done
+    if watch_running; then
+      kill "$(watch_pid)" 2>/dev/null || true
+      cleanup_attach
+    fi
+    echo "detached=$NAME (sandbox still running)"
+    return 0
+  fi
+  # No watcher: clean any leftovers from a crashed session, else no-op.
+  if [[ -f "$VIEWER_PID_FILE" || -f "$STATE_FILE" ]]; then
+    cleanup_attach
+    echo "detached=$NAME (cleaned up stale attach state)"
+    return 0
+  fi
+  echo "not attached: $NAME"
+}
+
+do_status() {
+  if watch_running && [[ -f "$STATE_FILE" ]]; then
+    sed -n 's/^OUTPUT=/attached output=/p' "$STATE_FILE"
+    return 0
+  fi
+  echo "detached"
+}
+
+case "$ACTION" in
+  attach)
+    do_attach
+    ;;
+  detach)
+    do_detach
+    ;;
+  status)
+    do_status
+    ;;
+  __watch)
+    run_watch
+    ;;
+  *)
+    usage >&2
+    exit 1
+    ;;
+esac

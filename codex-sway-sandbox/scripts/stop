@@ -14,8 +14,9 @@ if [[ "$NAME" == "all" ]]; then
   done < <(podman_cmd ps -a --filter label=io.ccw100.sway-sandbox=1 --format '{{.Names}}')
   find "$ROOT_DIR/instances" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null \
     | while IFS= read -r instance; do
-        # Best-effort: a clipboard-bridge hiccup must never block removing the
-        # container/instance dir, which is the whole point of `kill`.
+        # Best-effort: a clipboard-bridge or attach hiccup must never block
+        # removing the container/instance dir, the whole point of `kill`.
+        "$SCRIPT_DIR/attach" detach "$instance" >/dev/null 2>&1 || true
         "$SCRIPT_DIR/clipboard" stop "$instance" || true
         rm -rf "$(instance_dir "$instance")"
       done
@@ -23,6 +24,7 @@ if [[ "$NAME" == "all" ]]; then
 fi
 
 load_instance_env "$NAME"
+"$SCRIPT_DIR/attach" detach "$NAME" >/dev/null 2>&1 || true
 "$SCRIPT_DIR/clipboard" stop "$NAME" || true
 podman_cmd rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
 rm -rf "$(instance_dir "$NAME")"

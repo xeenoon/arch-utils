@@ -8,6 +8,17 @@ set -euo pipefail
 
 case "${1:-}" in
   -h|--help|"") ;;
+  detach)
+    # The home dir is bind-mounted from the host, so this flag file is
+    # visible to the host-side attach watcher (scripts/attach), which closes
+    # the monitor viewer and restores the display size. The sandbox itself
+    # keeps running, and the browser/noVNC view stays available.
+    mkdir -p "$HOME/.sandbox"
+    : > "$HOME/.sandbox/detach-request"
+    echo "detach requested: if this sandbox is mirrored on a host monitor, it will be released in a moment."
+    echo "the sandbox keeps running; view it any time via the browser URL from sandbox-url."
+    exit 0
+    ;;
   *)
     echo "sandbox: unknown option '$1'" >&2
     echo "usage: sandbox --help" >&2
@@ -19,6 +30,8 @@ cat <<'EOF'
 Commands available inside this sandbox:
 
   sandbox --help       show this list
+  sandbox detach       release the host monitor this sandbox is mirrored on
+                        (after ./sandbox attach on the host; sandbox keeps running)
   sandbox-url          print this instance's browser=/vnc=/ssh= URLs
   close                 kill this sandbox and remove the instance
   wlpointer --help      inject cursor movement, clicks, and scroll (headless seat)

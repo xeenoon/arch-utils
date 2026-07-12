@@ -188,6 +188,44 @@ When a sandbox starts, the host launches a clipboard bridge for that instance.
 It mirrors text copied inside the sandbox out to your host clipboard, but never
 imports your host clipboard into the sandbox.
 
+## Monitor View (attach / detach)
+
+The browser view is not the only way in: the whole sandbox desktop can be
+mirrored fullscreen onto a real host monitor, and released again without
+stopping anything.
+
+```bash
+./sandbox attach                 # mirror the default sandbox onto the focused output
+./sandbox attach --output=DP-1 claude-test
+./sandbox detach claude-test     # release from the host
+```
+
+From inside the sandbox (ssh or the agent shell):
+
+```bash
+sandbox detach                   # release the monitor; the sandbox keeps running
+```
+
+`attach` reuses the wayvnc server every sandbox already runs: it resizes the
+sandbox's headless output to the monitor's resolution (over the instance's ssh
+channel), launches a local VNC viewer (`wlvncc` if installed, else TigerVNC's
+`vncviewer`) against the instance's VNC port, and uses the host sway to move
+the viewer to the chosen output and fullscreen it. wayvnc serves multiple
+clients at once, so the `browser=` noVNC URL keeps working while a monitor is
+attached — both show the same desktop live.
+
+`detach` (from either side), closing the viewer window, or killing the sandbox
+all end the mirror the same way: the viewer is closed and the sandbox display
+is restored to its configured `--display-size`. The in-sandbox `sandbox
+detach` works by touching `~/.sandbox/detach-request` in the bind-mounted
+home; a host-side watcher started by `attach` (same pattern as the clipboard
+bridge) picks it up, so the sandbox never gets any direct control over the
+host. Keyboard and mouse in the viewer drive the sandbox through the normal
+VNC input path; as with the browser view, the host WM still grabs Super/Mod4,
+so use the Ctrl+Alt alias bindings inside. The in-sandbox `sandbox detach`
+subcommand ships in the image — rebuild (`./scripts/build`) to get it in new
+sandboxes; host-side `attach`/`detach` need no rebuild.
+
 ## Driving the UI (clicks)
 
 Both injection tools are bundled in the image. `wtype` types into whatever

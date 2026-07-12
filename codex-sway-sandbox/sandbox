@@ -18,6 +18,11 @@ usage:
   ./sandbox [options] <dir>       open an agent on a git repo: fresh sandbox, clone,
                                    inject AGENTS.md, ssh in and pick claude/codex
   ./sandbox [options] [instance]  create/reuse a named sandbox and ssh in
+  ./sandbox attach [instance]     mirror the sandbox desktop fullscreen onto a host
+                                   monitor (--output <name> to pick one; defaults to
+                                   the focused output). The browser view keeps working.
+  ./sandbox detach [instance]     close the monitor view; the sandbox keeps running
+                                   (same as running `sandbox detach` inside the sandbox)
   ./sandbox kill [instance|all]   stop and remove a sandbox instance (or all of them)
   ./sandbox list                  list known sandbox instances
   ./sandbox logs [instance]       tail the container logs for an instance
@@ -48,6 +53,8 @@ options (apply to the create/reuse forms above):
   --wine                        install Wine (plus wine-mono/wine-gecko/
                                  winetricks) into the sandbox at boot, for
                                  running Windows GUI apps (off by default)
+  --output=<name>               (attach only) host output to mirror onto,
+                                 e.g. DP-1 (default: the focused output)
 EOF
 }
 
@@ -64,6 +71,7 @@ audio_opt=""
 bluetooth_opt=""
 battery_opt=""
 wine_opt=""
+attach_output_opt=""
 args=()
 
 while [[ $# -gt 0 ]]; do
@@ -89,6 +97,8 @@ while [[ $# -gt 0 ]]; do
     --bluetooth) bluetooth_opt=1; shift ;;
     --battery) battery_opt=1; shift ;;
     --wine) wine_opt=1; shift ;;
+    --output=*) attach_output_opt="${1#*=}"; shift ;;
+    --output) attach_output_opt="${2:?--output requires a value}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     --) shift; args+=("$@"); break ;;
     -*) echo "unknown option: $1" >&2; usage >&2; exit 1 ;;
@@ -110,11 +120,20 @@ set -- "${args[@]}"
 [[ -n "$bluetooth_opt" ]] && export SANDBOX_BLUETOOTH=1
 [[ -n "$battery_opt" ]] && export SANDBOX_BATTERY=1
 [[ -n "$wine_opt" ]] && export SANDBOX_WINE=1
+[[ -n "$attach_output_opt" ]] && export SANDBOX_ATTACH_OUTPUT="$attach_output_opt"
 
 case "${1:-default}" in
   kill)
     shift
     exec "$SCRIPT_DIR/stop" "${1:-default}"
+    ;;
+  attach)
+    shift
+    exec "$SCRIPT_DIR/attach" attach "${1:-default}"
+    ;;
+  detach)
+    shift
+    exec "$SCRIPT_DIR/attach" detach "${1:-default}"
     ;;
   list)
     find "$ROOT_DIR/instances" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort
