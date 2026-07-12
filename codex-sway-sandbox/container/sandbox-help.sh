@@ -15,8 +15,8 @@ case "${1:-}" in
     # keeps running, and the browser/noVNC view stays available.
     mkdir -p "$HOME/.sandbox"
     : > "$HOME/.sandbox/detach-request"
-    echo "detach requested: if this sandbox is mirrored on a host monitor, it will be released in a moment."
-    echo "the sandbox keeps running; view it any time via the browser URL from sandbox-url."
+    echo "detach requested: if this sandbox is on a host monitor, it will be released in a moment."
+    echo "the sandbox keeps running, and the browser view (sandbox-url) turns back on."
     exit 0
     ;;
   *)
@@ -30,8 +30,9 @@ cat <<'EOF'
 Commands available inside this sandbox:
 
   sandbox --help       show this list
-  sandbox detach       release the host monitor this sandbox is mirrored on
-                        (after ./sandbox attach on the host; sandbox keeps running)
+  sandbox detach       release the host monitor this sandbox is shown on and
+                        turn the browser view back on (after ./sandbox attach
+                        on the host; the sandbox keeps running)
   sandbox-url          print this instance's browser=/vnc=/ssh= URLs
   close                 kill this sandbox and remove the instance
   wlpointer --help      inject cursor movement, clicks, and scroll (headless seat)

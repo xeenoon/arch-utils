@@ -4,6 +4,7 @@ This gives you a reusable `sway` desktop sandbox inside Podman with:
 
 - one headless `sway` output
 - browser access through `noVNC`
+- native fullscreen attach of the desktop onto a host monitor (`./sandbox attach`)
 - `wtype` (keyboard) and `wlpointer` (cursor/clicks) for scripting the headless seat
 - SSH or local exec access to the sandbox shell
 - one-way clipboard export from sandbox to host
@@ -192,12 +193,12 @@ imports your host clipboard into the sandbox.
 
 ## Monitor View (attach / detach)
 
-The browser view is not the only way in: the whole sandbox desktop can be
-mirrored fullscreen onto a real host monitor, and released again without
-stopping anything.
+The browser view is not the only way in: the whole sandbox desktop can be put
+fullscreen onto a real host monitor as a **native window — no VNC in the
+loop** — and released again without stopping anything.
 
 ```bash
-./sandbox attach                 # mirror the default sandbox onto the focused output
+./sandbox attach                 # put the default sandbox on the focused output
 ./sandbox attach --output=DP-1 claude-test
 ./sandbox detach claude-test     # release from the host
 ```
@@ -208,25 +209,38 @@ From inside the sandbox (ssh or the agent shell):
 sandbox detach                   # release the monitor; the sandbox keeps running
 ```
 
-`attach` reuses the wayvnc server every sandbox already runs: it resizes the
-sandbox's headless output to the monitor's resolution (over the instance's ssh
-channel), launches a local VNC viewer (`wlvncc` if installed, else TigerVNC's
-`vncviewer`) against the instance's VNC port, and uses the host sway to move
-the viewer to the chosen output and fullscreen it. wayvnc serves multiple
-clients at once, so the `browser=` noVNC URL keeps working while a monitor is
-attached — both show the same desktop live.
+How it works: every new container gets the host compositor's wayland socket
+mounted in (`--no-host-display` to opt out), and sway inside boots with a
+second, initially windowless wayland backend against it next to the headless
+one. `attach` asks that sway for a new output (`swaymsg create_output`), which
+materializes as a native window on the host compositor; the host sway then
+moves it to the chosen output and fullscreens it, and the sandbox's headless
+output is disabled so all workspaces land on the monitor. Frames are handed
+over as wayland buffers and input goes in directly — none of the
+encode/stream/decode latency of the VNC path.
 
-`detach` (from either side), closing the viewer window, or killing the sandbox
-all end the mirror the same way: the viewer is closed and the sandbox display
-is restored to its configured `--display-size`. The in-sandbox `sandbox
-detach` works by touching `~/.sandbox/detach-request` in the bind-mounted
-home; a host-side watcher started by `attach` (same pattern as the clipboard
-bridge) picks it up, so the sandbox never gets any direct control over the
-host. Keyboard and mouse in the viewer drive the sandbox through the normal
-VNC input path; as with the browser view, the host WM still grabs Super/Mod4,
-so use the Ctrl+Alt alias bindings inside. The in-sandbox `sandbox detach`
-subcommand ships in the image — rebuild (`./scripts/build`) to get it in new
-sandboxes; host-side `attach`/`detach` need no rebuild.
+While attached, the http://noVNC browser view (and raw VNC) is **off**: the
+`sandbox-view` controller inside the container stops wayvnc+noVNC on attach
+and restarts them on detach, so there's exactly one way in at a time.
+`sandbox-url` says so while it's off.
+
+`detach` (from either side), closing the window, or killing the sandbox all
+end the session the same way: workspaces move back to the headless output at
+its configured `--display-size`, and the browser view comes back. The
+in-sandbox `sandbox detach` works by touching `~/.sandbox/detach-request` in
+the bind-mounted home; a host-side watcher started by `attach` (same pattern
+as the clipboard bridge) picks it up, so the sandbox never gets any direct
+control over the host.
+
+Caveats: the wayland backend must exist from sway's start, so containers
+created before this feature (or with `--no-host-display`) can't attach —
+recreate them after rebuilding the image (`./scripts/build`). The socket
+mount means the sandbox holds a client connection to your compositor for its
+whole life: it can open windows on your desktop, but sees only its own
+surfaces and input, like any wayland client. If the host compositor restarts,
+that connection (and with it the sandbox's sway) dies — treat sandboxes as
+per-login-session when using attach. As with the browser view, the host WM
+still grabs Super/Mod4, so use the Ctrl+Alt alias bindings inside.
 
 ## Driving the UI (clicks)
 

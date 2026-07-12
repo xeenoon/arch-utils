@@ -18,11 +18,13 @@ usage:
   ./sandbox [options] <dir>       open an agent on a git repo: fresh sandbox, clone,
                                    inject AGENTS.md, ssh in and pick claude/codex
   ./sandbox [options] [instance]  create/reuse a named sandbox and ssh in
-  ./sandbox attach [instance]     mirror the sandbox desktop fullscreen onto a host
-                                   monitor (--output <name> to pick one; defaults to
-                                   the focused output). The browser view keeps working.
-  ./sandbox detach [instance]     close the monitor view; the sandbox keeps running
-                                   (same as running `sandbox detach` inside the sandbox)
+  ./sandbox attach [instance]     put the sandbox desktop fullscreen on a host monitor
+                                   as a native window, no VNC (--output <name> to pick
+                                   one; defaults to the focused output). The http://
+                                   browser view is off while attached.
+  ./sandbox detach [instance]     release the monitor and turn the browser view back
+                                   on; the sandbox keeps running (same as `sandbox
+                                   detach` inside the sandbox, or closing the window)
   ./sandbox kill [instance|all]   stop and remove a sandbox instance (or all of them)
   ./sandbox list                  list known sandbox instances
   ./sandbox logs [instance]       tail the container logs for an instance
@@ -53,8 +55,12 @@ options (apply to the create/reuse forms above):
   --wine                        boot the Wine-enabled image variant, for
                                  running Windows GUI apps (off by default;
                                  build it first with `./scripts/build --wine`)
-  --output=<name>               (attach only) host output to mirror onto,
-                                 e.g. DP-1 (default: the focused output)
+  --output=<name>               (attach only) host output to use, e.g. DP-1
+                                 (default: the focused output)
+  --no-host-display             don't pass the host compositor's wayland
+                                 socket into the sandbox; disables native
+                                 './sandbox attach' for this container
+                                 (passthrough is on by default)
 EOF
 }
 
@@ -71,6 +77,7 @@ audio_opt=""
 bluetooth_opt=""
 battery_opt=""
 wine_opt=""
+host_display_opt=""
 attach_output_opt=""
 args=()
 
@@ -97,6 +104,8 @@ while [[ $# -gt 0 ]]; do
     --bluetooth) bluetooth_opt=1; shift ;;
     --battery) battery_opt=1; shift ;;
     --wine) wine_opt=1; shift ;;
+    --no-host-display) host_display_opt=0; shift ;;
+    --host-display) host_display_opt=1; shift ;;
     --output=*) attach_output_opt="${1#*=}"; shift ;;
     --output) attach_output_opt="${2:?--output requires a value}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -120,6 +129,7 @@ set -- "${args[@]}"
 [[ -n "$bluetooth_opt" ]] && export SANDBOX_BLUETOOTH=1
 [[ -n "$battery_opt" ]] && export SANDBOX_BATTERY=1
 [[ -n "$wine_opt" ]] && export SANDBOX_WINE=1
+[[ -n "$host_display_opt" ]] && export SANDBOX_HOST_DISPLAY="$host_display_opt"
 [[ -n "$attach_output_opt" ]] && export SANDBOX_ATTACH_OUTPUT="$attach_output_opt"
 
 case "${1:-default}" in

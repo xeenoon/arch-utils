@@ -15,3 +15,12 @@ browser=http://127.0.0.1:${web_port}/vnc.html?autoconnect=true&resize=scale
 vnc=127.0.0.1:${vnc_port}
 ssh=sandbox@127.0.0.1:${ssh_port}
 EOF
+
+# The view stack can be intentionally off: a native monitor attach
+# (./sandbox attach on the host) stops sandbox-view until detach. Only warn
+# when the pid dir exists (i.e. this image has sandbox-view at all).
+if [[ -d /tmp/sandbox-view ]] \
+  && ! { [[ -f /tmp/sandbox-view/novnc.pid ]] \
+         && kill -0 "$(cat /tmp/sandbox-view/novnc.pid)" 2>/dev/null; }; then
+  echo "note: browser/vnc view is OFF while attached to a host monitor ('sandbox detach' turns it back on)"
+fi

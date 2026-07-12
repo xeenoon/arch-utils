@@ -35,12 +35,7 @@ cleanup() {
   if [[ -n "${sshd_pid:-}" ]]; then
     kill "$sshd_pid" 2>/dev/null || true
   fi
-  if [[ -n "${novnc_pid:-}" ]]; then
-    kill "$novnc_pid" 2>/dev/null || true
-  fi
-  if [[ -n "${wayvnc_pid:-}" ]]; then
-    kill "$wayvnc_pid" 2>/dev/null || true
-  fi
+  /usr/local/bin/sandbox-view stop >/dev/null 2>&1 || true
   if [[ -n "${sway_pid:-}" ]]; then
     kill "$sway_pid" 2>/dev/null || true
   fi
@@ -138,6 +133,18 @@ prepare_ssh_access() {
     install -m 600 /run/sandbox-client-key.pub "$HOME/.ssh/authorized_keys"
   fi
 
+  if [[ -f /run/sandbox-ssh/host_ed25519_key ]]; then
+    install -m 600 /run/sandbox-ssh/host_ed25519_key /tmp/ssh-host-keys/ssh_host_ed25519_key
+  fi
+  if [[ -f /run/sandbox-ssh/host_ed25519_key.pub ]]; then
+    install -m 644 /run/sandbox-ssh/host_ed25519_key.pub /tmp/ssh-host-keys/ssh_host_ed25519_key.pub
+  fi
+}
+
+# Written after sway is up (unlike the key setup above, which sshd needs at
+# start) because WAYLAND_DISPLAY is only known then: with the host-display
+# channel, sway auto-picks its socket name rather than being told one.
+write_ssh_environment() {
   {
     cat <<EOF
 DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS
@@ -155,13 +162,6 @@ EOF
     [[ -n "${PULSE_SERVER:-}" ]] && echo "PULSE_SERVER=$PULSE_SERVER"
   } > "$HOME/.ssh/environment"
   chmod 600 "$HOME/.ssh/environment"
-
-  if [[ -f /run/sandbox-ssh/host_ed25519_key ]]; then
-    install -m 600 /run/sandbox-ssh/host_ed25519_key /tmp/ssh-host-keys/ssh_host_ed25519_key
-  fi
-  if [[ -f /run/sandbox-ssh/host_ed25519_key.pub ]]; then
-    install -m 644 /run/sandbox-ssh/host_ed25519_key.pub /tmp/ssh-host-keys/ssh_host_ed25519_key.pub
-  fi
 }
 
 prepare_shell_profile() {
@@ -216,11 +216,32 @@ seed_agent_auth
 dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --fork --nopidfile
 start_sshd
 
-sway -d -c "$HOME/.config/sway/config" > /tmp/sandbox-logs/sway.log 2>&1 &
+# Host-display channel: scripts/start bind-mounts the host compositor's
+# wayland socket under /run/host-wayland (on by default; --no-host-display
+# opts out). When present, sway boots with a second, initially windowless
+# wayland backend next to the headless one (WLR_WL_OUTPUTS=0), so a later
+# `./sandbox attach` can `create_output` a native window on a host monitor --
+# no VNC in that path. For the wayland *backend*, WAYLAND_DISPLAY is the
+# parent compositor to connect to (absolute path); it is overridden only for
+# the sway process, not the rest of this environment.
+host_wl_socket=""
+for candidate in /run/host-wayland/*; do
+  if [[ -S "$candidate" ]]; then
+    host_wl_socket="$candidate"
+    break
+  fi
+done
+
+if [[ -n "$host_wl_socket" ]]; then
+  WAYLAND_DISPLAY="$host_wl_socket" WLR_BACKENDS=wayland,headless WLR_WL_OUTPUTS=0 \
+    sway -d -c "$HOME/.config/sway/config" > /tmp/sandbox-logs/sway.log 2>&1 &
+else
+  sway -d -c "$HOME/.config/sway/config" > /tmp/sandbox-logs/sway.log 2>&1 &
+fi
 sway_pid=$!
 
 for _ in $(seq 1 100); do
-  if [[ -S "$SWAYSOCK" && -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; then
+  if [[ -S "$SWAYSOCK" ]]; then
     break
   fi
   sleep 0.1
@@ -232,12 +253,19 @@ if [[ ! -S "$SWAYSOCK" ]]; then
   exit 1
 fi
 
-wayvnc --output=HEADLESS-1 --render-cursor 0.0.0.0 "$SANDBOX_VNC_LISTEN_PORT" \
-  > /tmp/sandbox-logs/wayvnc.log 2>&1 &
-wayvnc_pid=$!
+# sway auto-picks its client socket name (wayland-0, wayland-1, ...); detect
+# it rather than assuming, since the name shifts with the backend setup.
+detected_display=""
+for _ in $(seq 1 50); do
+  detected_display="$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -name 'wayland-*' ! -name '*.lock' -printf '%f\n' 2>/dev/null | head -n 1)"
+  if [[ -n "$detected_display" ]]; then
+    break
+  fi
+  sleep 0.1
+done
+export WAYLAND_DISPLAY="${detected_display:-$WAYLAND_DISPLAY}"
+write_ssh_environment
 
-/opt/noVNC/utils/novnc_proxy --listen "$SANDBOX_WEB_LISTEN_PORT" --vnc "127.0.0.1:$SANDBOX_VNC_LISTEN_PORT" \
-  > /tmp/sandbox-logs/novnc.log 2>&1 &
-novnc_pid=$!
+/usr/local/bin/sandbox-view start
 
-wait -n ${sshd_pid:+$sshd_pid} "$sway_pid" "$wayvnc_pid" "$novnc_pid"
+wait -n ${sshd_pid:+$sshd_pid} "$sway_pid"

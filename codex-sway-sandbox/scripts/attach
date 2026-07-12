@@ -12,13 +12,16 @@ usage:
   ./scripts/attach detach [instance]
   ./scripts/attach status [instance]
 
-Mirrors a sandbox's sway desktop fullscreen onto a real host monitor by
-running a local VNC viewer (wlvncc or TigerVNC's vncviewer) against the
-wayvnc server every sandbox already exposes. The sandbox display is resized
-to the monitor's resolution for a 1:1 view; the browser/noVNC view keeps
-working alongside. Detach — `./sandbox detach` on the host or `sandbox
-detach` inside the sandbox — closes the viewer and restores the original
-display size. The sandbox keeps running either way.
+Puts a sandbox's sway desktop fullscreen onto a real host monitor as a
+NATIVE window -- no VNC in the loop. The sandbox's sway runs a second,
+windowless wayland backend against the host compositor (mounted in by
+scripts/start unless --no-host-display); attach asks it to create an output
+there (`swaymsg create_output`), which appears as a window the host sway
+then fullscreens on the chosen output. The sandbox's headless output is
+disabled so its workspaces move to the monitor, and the http://noVNC view
+is turned OFF while attached (back on at detach). Detach -- `./sandbox
+detach` on the host, `sandbox detach` inside, or just closing the window --
+restores everything; the sandbox keeps running throughout.
 EOF
 }
 
@@ -48,13 +51,12 @@ load_instance_env "$NAME"
 META_DIR="$(instance_meta_dir "$NAME")"
 LOG_FILE="$META_DIR/attach.log"
 WATCH_PID_FILE="$META_DIR/attach-watch.pid"
-VIEWER_PID_FILE="$META_DIR/attach-viewer.pid"
 STATE_FILE="$META_DIR/attach.state"
 KNOWN_HOSTS="$META_DIR/known_hosts"
 CLIENT_KEY="$(instance_dir "$NAME")/ssh/client_ed25519"
 # The instance home is bind-mounted into the container, so this file is how
 # the in-sandbox `sandbox detach` command reaches back out to the host: it
-# touches the flag, the watch loop below sees it and tears the viewer down.
+# touches the flag, the watch loop below sees it and tears the session down.
 DETACH_FLAG="$(instance_dir "$NAME")/home/.sandbox/detach-request"
 
 ssh_opts=(
@@ -72,9 +74,16 @@ die() {
   exit 1
 }
 
-# swaymsg inside the sandbox (SWAYSOCK comes via ~/.ssh/environment).
+# Run a command inside the sandbox (SWAYSOCK etc. come via ~/.ssh/environment).
+sandbox_ssh() {
+  ssh "${ssh_opts[@]}" sandbox@127.0.0.1 "$@"
+}
+
+# The payload must reach swaymsg as ONE argument: the remote shell splits
+# words, and swaymsg's own getopt then eats things like `--custom` as its
+# CLI options instead of passing them through to the command.
 sandbox_swaymsg() {
-  ssh "${ssh_opts[@]}" sandbox@127.0.0.1 "swaymsg $*"
+  sandbox_ssh "swaymsg -- '$*'"
 }
 
 # Focused host output, falling back to the first active one.
@@ -83,22 +92,23 @@ pick_host_output() {
     | jq -r '(map(select(.focused)) + map(select(.active)))[0].name // empty'
 }
 
-# Logical size of a host output ("2560x1440"), empty if no such output.
-host_output_size() {
-  swaymsg -t get_outputs -r \
-    | jq -r --arg n "$1" '.[] | select(.name == $n) | "\(.rect.width)x\(.rect.height)"'
+host_output_exists() {
+  swaymsg -t get_outputs -r | jq -e --arg n "$1" 'any(.[]; .name == $n)' >/dev/null
 }
 
-resize_sandbox_display() {
-  sandbox_swaymsg "output HEADLESS-1 resolution --custom $1" >/dev/null 2>&1
+# Container ids of the sandbox desktop windows on the host compositor. A
+# nested wlroots session's window has app_id "wlroots"; attach diffs this
+# before/after create_output to find the window belonging to this sandbox.
+host_wlroots_con_ids() {
+  swaymsg -t get_tree -r | jq -c '[.. | objects | select(.app_id? == "wlroots") | .id]'
+}
+
+state_value() {
+  [[ -f "$STATE_FILE" ]] && sed -n "s/^$1=//p" "$STATE_FILE" || true
 }
 
 watch_pid() {
   [[ -f "$WATCH_PID_FILE" ]] && cat "$WATCH_PID_FILE" || true
-}
-
-viewer_pid() {
-  [[ -f "$VIEWER_PID_FILE" ]] && cat "$VIEWER_PID_FILE" || true
 }
 
 watch_running() {
@@ -107,41 +117,46 @@ watch_running() {
   [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
 }
 
-launch_viewer() {
-  if command -v wlvncc >/dev/null 2>&1; then
-    nohup wlvncc 127.0.0.1 "$VNC_PORT" >>"$LOG_FILE" 2>&1 </dev/null &
-  elif command -v vncviewer >/dev/null 2>&1; then
-    nohup vncviewer "127.0.0.1::$VNC_PORT" >>"$LOG_FILE" 2>&1 </dev/null &
-  else
-    return 1
-  fi
-  echo $!
-}
-
-# Kill the viewer, restore the sandbox's configured display size, clear all
-# attach state. Safe to call twice and with the container already gone.
+# End the attach session: put the sandbox's workspaces back on its headless
+# output at the configured size, close the native window on the host, and
+# turn the http://noVNC view back on. Safe to call twice and with the
+# container already gone (every step is best-effort).
 cleanup_attach() {
-  local pid restore_size=""
-  pid="$(viewer_pid)"
-  if [[ -n "$pid" ]]; then
-    kill "$pid" 2>/dev/null || true
-  fi
+  local con_id restore_size
+  con_id="$(state_value CON_ID)"
+  restore_size="$(state_value RESTORE_SIZE)"
   rm -f "$DETACH_FLAG"
-  if [[ -f "$STATE_FILE" ]]; then
-    restore_size="$(sed -n 's/^RESTORE_SIZE=//p' "$STATE_FILE")"
+  if [[ -n "$con_id" ]]; then
+    swaymsg "[con_id=$con_id] kill" >/dev/null 2>&1 || true
   fi
+  # Re-assert the restore until the observed state is actually right rather
+  # than trusting one shot: the native output being torn down concurrently
+  # makes the sandbox's sway reconfigure outputs, so don't race it.
   if [[ -n "$restore_size" ]]; then
-    resize_sandbox_display "$restore_size" || true
+    local outputs
+    for _ in $(seq 1 20); do
+      sandbox_swaymsg "output HEADLESS-1 enable resolution --custom $restore_size" >/dev/null 2>&1 || true
+      sleep 0.3
+      outputs="$(sandbox_ssh "swaymsg -t get_outputs -r" 2>/dev/null || true)"
+      [[ -n "$outputs" ]] || break  # sandbox unreachable (e.g. killed): nothing to restore
+      if ! grep -q '"WL-' <<<"$outputs" \
+         && jq -e 'any(.[]; .name == "HEADLESS-1" and .active)' <<<"$outputs" >/dev/null 2>&1; then
+        break
+      fi
+    done
   fi
-  rm -f "$VIEWER_PID_FILE" "$STATE_FILE" "$WATCH_PID_FILE"
+  sandbox_ssh "sandbox-view start" >/dev/null 2>&1 || true
+  rm -f "$STATE_FILE" "$WATCH_PID_FILE"
 }
 
 run_watch() {
-  local pid
-  pid="$(viewer_pid)"
-  printf '[%s] attach watch started for %s (viewer pid %s)\n' \
-    "$(date --iso-8601=seconds)" "$NAME" "$pid"
-  while [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; do
+  local con_id
+  con_id="$(state_value CON_ID)"
+  printf '[%s] attach watch started for %s (host con_id %s)\n' \
+    "$(date --iso-8601=seconds)" "$NAME" "$con_id"
+  # The native window vanishing (closed by the user, or the container dying)
+  # ends the session just like an explicit detach from either side does.
+  while [[ -n "$con_id" ]] && swaymsg "[con_id=$con_id] nop" >/dev/null 2>&1; do
     if [[ -e "$DETACH_FLAG" ]]; then
       printf '[%s] detach requested from inside the sandbox\n' "$(date --iso-8601=seconds)"
       break
@@ -153,7 +168,7 @@ run_watch() {
 }
 
 do_attach() {
-  local size pid placed
+  local before after con_id
 
   command -v swaymsg >/dev/null 2>&1 || die "host swaymsg not found; attach needs a sway session on the host"
   [[ -n "${SWAYSOCK:-}${WAYLAND_DISPLAY:-}" ]] || die "no host sway session detected (SWAYSOCK/WAYLAND_DISPLAY unset)"
@@ -167,57 +182,58 @@ do_attach() {
     OUTPUT="$(pick_host_output)"
   fi
   [[ -n "$OUTPUT" ]] || die "could not determine a host output; pass --output <name> (see swaymsg -t get_outputs)"
-  size="$(host_output_size "$OUTPUT")"
-  [[ -n "$size" ]] || die "no host output named '$OUTPUT' (see swaymsg -t get_outputs)"
+  host_output_exists "$OUTPUT" || die "no host output named '$OUTPUT' (see swaymsg -t get_outputs)"
 
   mkdir -p "$META_DIR"
   # A stale request (e.g. `sandbox detach` run while nothing was attached)
   # must not instantly tear down the session we are about to start.
   rm -f "$DETACH_FLAG"
 
-  if ! resize_sandbox_display "$size"; then
-    echo "warning: could not resize the sandbox display to $size; attaching at $DISPLAY_SIZE" >&2
-    size="$DISPLAY_SIZE"
-  fi
-  cat > "$STATE_FILE" <<EOF
-OUTPUT=$OUTPUT
-SIZE=$size
-RESTORE_SIZE=$DISPLAY_SIZE
-EOF
-
-  if ! pid="$(launch_viewer)"; then
-    cleanup_attach
-    die "no VNC viewer found on the host; install wlvncc or tigervnc (vncviewer)"
-  fi
-  echo "$pid" > "$VIEWER_PID_FILE"
-
-  # Fullscreen the viewer on the chosen output once its window appears. pid
-  # criteria match both native wayland windows (wlvncc) and Xwayland ones
-  # (vncviewer via _NET_WM_PID).
-  placed=0
-  for _ in $(seq 1 100); do
-    if swaymsg "[pid=$pid] move container to output '$OUTPUT', fullscreen enable" >/dev/null 2>&1; then
-      placed=1
-      break
-    fi
-    kill -0 "$pid" 2>/dev/null || break
+  # Ask the sandbox's sway for a new output. With the host-display wayland
+  # backend present it lands there (a native window on the host compositor);
+  # find it by diffing the host's wlroots-app_id windows around the call.
+  before="$(host_wlroots_con_ids)"
+  sandbox_swaymsg create_output >/dev/null 2>&1 \
+    || die "could not reach sway inside sandbox '$NAME' over ssh"
+  con_id=""
+  for _ in $(seq 1 50); do
+    after="$(host_wlroots_con_ids)"
+    con_id="$(jq -nr --argjson before "$before" --argjson after "$after" '(($after - $before) | first) // empty')"
+    [[ -n "$con_id" ]] && break
     sleep 0.1
   done
-  if ! kill -0 "$pid" 2>/dev/null; then
-    cleanup_attach
-    die "VNC viewer exited before it could be placed; see $LOG_FILE"
+  if [[ -z "$con_id" ]]; then
+    # No native window appeared: this container has no host-display backend
+    # (created before this feature, or with --no-host-display). create_output
+    # then made a stray extra headless output instead -- undo that.
+    sandbox_swaymsg "output HEADLESS-2 unplug" >/dev/null 2>&1 || true
+    die "sandbox '$NAME' has no host-display channel; recreate it (./sandbox kill $NAME; ./sandbox $NAME) after rebuilding the image (./scripts/build)"
   fi
-  if [[ "$placed" -ne 1 ]]; then
-    echo "warning: viewer window not found for auto-fullscreen; fullscreen it manually" >&2
-  fi
+
+  swaymsg "[con_id=$con_id] move container to output '$OUTPUT', fullscreen enable" >/dev/null 2>&1 \
+    || echo "warning: could not auto-fullscreen the sandbox window on '$OUTPUT'; place it manually" >&2
+  # With the monitor window up, move the desktop onto it and go dark on the
+  # remote view: workspaces evacuate to the native output when the headless
+  # one is disabled, and stopping sandbox-view turns off http:// (and raw
+  # VNC) until detach.
+  sandbox_swaymsg "output HEADLESS-1 disable" >/dev/null 2>&1 || true
+  sandbox_ssh "sandbox-view stop" >/dev/null 2>&1 \
+    || echo "warning: could not stop the sandbox's browser view; it may still be reachable" >&2
+
+  cat > "$STATE_FILE" <<EOF
+OUTPUT=$OUTPUT
+CON_ID=$con_id
+RESTORE_SIZE=$DISPLAY_SIZE
+EOF
 
   nohup "$0" __watch "$NAME" >>"$LOG_FILE" 2>&1 </dev/null &
   echo $! > "$WATCH_PID_FILE"
 
   cat <<EOF
-attached=$NAME output=$OUTPUT size=$size
+attached=$NAME output=$OUTPUT (native window, browser view off)
 detach with: ./sandbox detach $NAME   (host)
          or: sandbox detach           (inside the sandbox)
+         or: close the window
 EOF
 }
 
@@ -232,11 +248,11 @@ do_detach() {
       kill "$(watch_pid)" 2>/dev/null || true
       cleanup_attach
     fi
-    echo "detached=$NAME (sandbox still running)"
+    echo "detached=$NAME (sandbox still running; browser view back on)"
     return 0
   fi
   # No watcher: clean any leftovers from a crashed session, else no-op.
-  if [[ -f "$VIEWER_PID_FILE" || -f "$STATE_FILE" ]]; then
+  if [[ -f "$STATE_FILE" ]]; then
     cleanup_attach
     echo "detached=$NAME (cleaned up stale attach state)"
     return 0
@@ -246,7 +262,7 @@ do_detach() {
 
 do_status() {
   if watch_running && [[ -f "$STATE_FILE" ]]; then
-    sed -n 's/^OUTPUT=/attached output=/p' "$STATE_FILE"
+    printf 'attached output=%s (browser view off)\n' "$(state_value OUTPUT)"
     return 0
   fi
   echo "detached"

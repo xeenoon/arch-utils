@@ -111,6 +111,18 @@ wine_enabled() {
   truthy "${SANDBOX_WINE:-}"
 }
 
+# Host wayland socket passthrough for native `./sandbox attach` (a real
+# window on a host monitor, no VNC). On by default, like networking; opt out
+# with --no-host-display / SANDBOX_HOST_DISPLAY=0.
+host_display_enabled() {
+  case "${SANDBOX_HOST_DISPLAY:-1}" in
+    0|false|False|FALSE|no|No|NO|off|Off|OFF)
+      return 1
+      ;;
+  esac
+  return 0
+}
+
 container_forge_url() {
   local network_mode
 
