@@ -213,6 +213,7 @@ cat <<BANNER
   sandbox ready: $FORGE_REPO  ($REPO_DIR)
   workflow is in AGENTS.md  ->  new-task <desc>, commit, push, then: open-pr
   type 'close' to kill this sandbox and exit  ('exit' just detaches, leaves it running)
+  run 'sandbox --help' for a list of commands available in here
 
 BANNER
 PS3='  pick an agent [1-3]: '
