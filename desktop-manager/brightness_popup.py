@@ -244,6 +244,10 @@ class BrightnessPopup(Gtk.Window):
         self.percent_label.set_width_chars(3)
         self.percent_label.set_xalign(1.0)
         self.percent_label.get_style_context().add_class("volume-value")
+        # Match the slider's own margin_top so the value text sits at the
+        # same vertical center as the trough/handle instead of the row's
+        # original (pre-nudge) center.
+        self.percent_label.set_margin_top(10)
 
         row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         row.get_style_context().add_class("sink-row")
