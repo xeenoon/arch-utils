@@ -32,4 +32,8 @@ if [[ $# -gt 0 ]]; then
   exec ssh -tt "${ssh_opts[@]}" sandbox@127.0.0.1 "$@"
 fi
 
-exec ssh "${ssh_opts[@]}" sandbox@127.0.0.1
+# No remote command: force an interactive shell with our rcfile so `close` is
+# defined here too (not just in `sandbox <dir>` repo sessions). Its exit code
+# (42 when the user runs `close`) propagates back to the `sandbox` launcher,
+# which tears the instance down on that code.
+exec ssh -tt "${ssh_opts[@]}" sandbox@127.0.0.1 "bash --rcfile /etc/sandbox/close-bashrc.sh -i"
