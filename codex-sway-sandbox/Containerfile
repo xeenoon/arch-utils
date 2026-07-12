@@ -1,3 +1,24 @@
+# --- build stage: compile the virtual-pointer helper ------------------------
+# wlpointer is the pointer counterpart to wtype: it injects cursor motion,
+# clicks and scroll through zwlr_virtual_pointer_manager_v1 so the headless
+# seat (which has no real input devices) can still be driven programmatically.
+# It is built here and only the resulting binary is copied into the final
+# image, keeping the compiler and protocol sources out of the runtime layer.
+FROM archlinux:base AS tools
+
+SHELL ["/usr/bin/bash", "-o", "pipefail", "-c"]
+
+RUN pacman -Sy --noconfirm --needed gcc pkgconf wayland wlr-protocols
+COPY container/wlpointer.c /build/wlpointer.c
+RUN cd /build \
+ && XML=/usr/share/wlr-protocols/unstable/wlr-virtual-pointer-unstable-v1.xml \
+ && wayland-scanner client-header "$XML" wlr-virtual-pointer-unstable-v1-client-protocol.h \
+ && wayland-scanner private-code  "$XML" wlr-virtual-pointer-unstable-v1-protocol.c \
+ && cc -Wall -Wextra -O2 -o wlpointer wlpointer.c \
+      wlr-virtual-pointer-unstable-v1-protocol.c \
+      $(pkg-config --cflags --libs wayland-client)
+
+# --- runtime image ----------------------------------------------------------
 FROM archlinux:base
 
 SHELL ["/usr/bin/bash", "-o", "pipefail", "-c"]
@@ -62,13 +83,14 @@ COPY container/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY container/host-codex.sh /usr/local/bin/codex
 COPY container/host-claude.sh /usr/local/bin/claude
 COPY container/sandbox-url.sh /usr/local/bin/sandbox-url
+COPY --from=tools /build/wlpointer /usr/local/bin/wlpointer
 COPY container/sshd_config /etc/ssh/sshd_config
 COPY config/sway/config.template /etc/sway/config.template
 COPY config/sway/headless-overlay.template /etc/sway/headless-overlay.template
 COPY config/waybar/config.jsonc /etc/waybar/config.jsonc
 COPY config/waybar/style.css /etc/waybar/style.css
 
-RUN chmod 755 /usr/local/bin/entrypoint.sh /usr/local/bin/codex /usr/local/bin/claude /usr/local/bin/sandbox-url \
+RUN chmod 755 /usr/local/bin/entrypoint.sh /usr/local/bin/codex /usr/local/bin/claude /usr/local/bin/sandbox-url /usr/local/bin/wlpointer \
  && chmod 644 /etc/ssh/sshd_config /etc/sway/config.template /etc/sway/headless-overlay.template \
       /etc/waybar/config.jsonc /etc/waybar/style.css \
  && chown -R sandbox:sandbox /home/sandbox /workspace
