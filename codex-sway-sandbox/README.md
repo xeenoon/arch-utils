@@ -4,6 +4,7 @@ This gives you a reusable `sway` desktop sandbox inside Podman with:
 
 - one headless `sway` output
 - browser access through `noVNC`
+- `wlpointer` for scripting real cursor moves/clicks on the headless seat
 - SSH or local exec access to the sandbox shell
 - one-way clipboard export from sandbox to host
 - your `~/desktop-manager` deployed into each instance by default
@@ -112,6 +113,28 @@ to go back to the host terminal.
 When a sandbox starts, the host launches a clipboard bridge for that instance.
 It mirrors text copied inside the sandbox out to your host clipboard, but never
 imports your host clipboard into the sandbox.
+
+## Driving the UI (clicks)
+
+The headless seat has no real input devices, so a client that only holds
+keyboard focus (via `wtype`) still cannot move the cursor or click. `wlpointer`
+fills that gap: it injects real pointer motion, clicks and scroll through the
+`zwlr_virtual_pointer_manager_v1` protocol the compositor already exposes, so
+scripts and agents can drive the desktop the same way a VNC viewer would. A
+click issued this way goes through sway's normal input path, so click-to-focus
+works — including handing keyboard focus to layer-shell popups.
+
+```bash
+wlpointer move-click 402 450        # move to 402,450 and left-click
+wlpointer move-click 800 120 right  # right-click at 800,120
+wlpointer move 200 200              # just move the cursor
+wlpointer scroll 0 3                # scroll down 3 steps
+wlpointer --help                    # full command list
+```
+
+Coordinates are absolute pixels on the output (default `1600x900`). Layer-shell
+popups do not appear in `swaymsg -t get_tree`, so their click targets come from
+their own layout constants or a screenshot, not from the tree.
 
 ## Notes
 
