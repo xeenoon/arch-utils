@@ -25,9 +25,13 @@ self-hosted Forgejo server (see `~/repos/git-server`) and:
 2. clones the repo into it, with `origin` authenticated and reachable from inside
    the container (so the agent can `git push` and open PRs),
 3. injects **`AGENTS.md`** (prepended if one already exists) describing the
-   required workflow — work on a `wip/*` branch, commit, push, then open a PR with
-   `open-pr`, whose description must list **all changes plus proof they work**.
-   These injected docs are kept out of commits so they never land in the PR,
+   required workflow — start each task with `new-task <short-description>`
+   (fetches `origin` and fast-forwards local `main` before branching, so a PR
+   merged on Forgejo since the sandbox was created, or since the last task in
+   it, is actually picked up instead of branching off a stale `main`), work,
+   commit, push, then open a PR with `open-pr`, whose description must list
+   **all changes plus proof they work**. These injected docs are kept out of
+   commits so they never land in the PR,
 4. ssh's you into the repo directory with a **claude / codex / shell** chooser.
 
 The agent opens a pull request against `main`; you review and merge it on the
@@ -38,7 +42,9 @@ Inside the sandbox, run **`close`** to kill the container and remove the instanc
 (these `<dir>` sandboxes are throwaway, so this keeps them from piling up). It
 warns first if you have uncommitted changes or unpushed commits (`close -f` to
 force). Plain **`exit`** just detaches and leaves the sandbox running — reattach
-or clean up later with `sandbox list` / `sandbox kill <name>`.
+with `./sandbox <name>` (see `sandbox list` for the name) or clean up later with
+`sandbox kill <name>`. A reattached session gets the same `new-task`/`open-pr`
+tooling and `close` command as the original session.
 
 ## Layout
 
