@@ -56,6 +56,10 @@ MAX_LIST_HEIGHT = VISIBLE_ROWS * ROW_HEIGHT + (VISIBLE_ROWS - 1) * ROW_SPACING
 # above/beside it instead of the old fixed-height box's leftover slack.
 AUTH_CONTENT_HEIGHT = 66
 AUTH_ENTRY_WIDTH = 120
+# Popup is narrowed to just the entry width plus that same ~6px gap
+# mirrored on the right, instead of leaving the entry stranded in a
+# window still sized for the (much wider) unlocked entry list.
+AUTH_WINDOW_WIDTH = AUTH_ENTRY_WIDTH + 2 * (SIDE_INSET + 6)
 BAR_ID = "mainbar"
 ACTIVE_FILE = f"{os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')}/waybar-popup-active"
 POPUP_NAME = "keepass"
@@ -303,8 +307,8 @@ class KeepassPopup(Gtk.Window):
         self.set_decorated(False)
         self.set_resizable(False)
         self.set_app_paintable(True)
-        self.set_default_size(WINDOW_WIDTH, AUTH_CONTENT_HEIGHT + BODY_HEIGHT_PAD + SHOULDER_H)
-        self.set_size_request(WINDOW_WIDTH, AUTH_CONTENT_HEIGHT + BODY_HEIGHT_PAD + SHOULDER_H)
+        self.set_default_size(AUTH_WINDOW_WIDTH, AUTH_CONTENT_HEIGHT + BODY_HEIGHT_PAD + SHOULDER_H)
+        self.set_size_request(AUTH_WINDOW_WIDTH, AUTH_CONTENT_HEIGHT + BODY_HEIGHT_PAD + SHOULDER_H)
         self.set_type_hint(Gdk.WindowTypeHint.POPUP_MENU)
         self.connect("destroy", self.on_destroy)
 
@@ -320,7 +324,14 @@ class KeepassPopup(Gtk.Window):
         GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.LEFT, True)
 
         self.stack = Gtk.Stack()
-        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        # A crossfade animates within a shared bounding box, which fights
+        # the manual window resize() below now that auth and list are
+        # different widths (not just heights) — cut instead of cross-fade.
+        self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
+        # The auth and list views are very different widths (narrow entry
+        # vs. full entry list) — size the window to whichever is visible
+        # instead of stack's default of sizing to the widest child always.
+        self.stack.set_hhomogeneous(False)
 
         self.stack.add_named(self._build_auth_view(), "auth")
         self.stack.add_named(self._build_list_view(), "list")
@@ -334,7 +345,7 @@ class KeepassPopup(Gtk.Window):
         content.pack_start(self.stack, False, False, 0)
 
         self.shell = Gtk.DrawingArea()
-        self.shell.set_size_request(WINDOW_WIDTH, AUTH_CONTENT_HEIGHT + BODY_HEIGHT_PAD + SHOULDER_H)
+        self.shell.set_size_request(AUTH_WINDOW_WIDTH, AUTH_CONTENT_HEIGHT + BODY_HEIGHT_PAD + SHOULDER_H)
         self.shell.connect("draw", self.on_shell_draw)
 
         overlay = Gtk.Overlay()
@@ -344,13 +355,14 @@ class KeepassPopup(Gtk.Window):
         self.add(overlay)
 
         self.apply_css()
-        self.position_window()
+        self.position_window(AUTH_WINDOW_WIDTH)
         self.start_bar_watch()
 
         if args.dummy:
             self._master_password = "dummy"
             self.populate_entries(list(DUMMY_ENTRIES))
             self.stack.set_visible_child_name("list")
+            self.position_window(WINDOW_WIDTH)
             self.resize_to_rows(len(DUMMY_ENTRIES))
 
     # -- view construction --------------------------------------------------
@@ -528,12 +540,12 @@ class KeepassPopup(Gtk.Window):
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
         )
 
-    def position_window(self):
+    def position_window(self, width=WINDOW_WIDTH):
         if self.args.center_bar:
             rect = get_focused_output_rect()
             if rect:
                 ox, oy, ow, _oh = rect
-                x = ox + (ow // 2) - (WINDOW_WIDTH // 2)
+                x = ox + (ow // 2) - (width // 2)
                 y = oy + BAR_HEIGHT - 10
             else:
                 x, y = current_pointer_position()
@@ -566,12 +578,12 @@ class KeepassPopup(Gtk.Window):
 
     # -- sizing ---------------------------------------------------------
 
-    def set_body_height(self, content_height):
+    def set_body_height(self, content_height, width=WINDOW_WIDTH):
         window_height = content_height + BODY_HEIGHT_PAD + SHOULDER_H
-        self.shell.set_size_request(WINDOW_WIDTH, window_height)
-        self.set_default_size(WINDOW_WIDTH, window_height)
-        self.set_size_request(WINDOW_WIDTH, window_height)
-        self.resize(WINDOW_WIDTH, window_height)
+        self.shell.set_size_request(width, window_height)
+        self.set_default_size(width, window_height)
+        self.set_size_request(width, window_height)
+        self.resize(width, window_height)
 
     def resize_to_rows(self, row_count: int):
         visible_rows = max(1, min(row_count, VISIBLE_ROWS))
@@ -639,6 +651,7 @@ class KeepassPopup(Gtk.Window):
         self.password_entry.set_text("")
         self.populate_entries(entries)
         self.stack.set_visible_child_name("list")
+        self.position_window(WINDOW_WIDTH)
         self.resize_to_rows(max(1, len(entries)))
         return GLib.SOURCE_REMOVE
 
