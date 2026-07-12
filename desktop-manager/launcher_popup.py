@@ -57,9 +57,21 @@ DAEMON_PID_FILE = f"{os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}
 SHELL_R, SHELL_G, SHELL_B = 0x49 / 255.0, 0x4D / 255.0, 0x64 / 255.0
 GOOGLE_SEARCH = "https://www.google.com/search?q="
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
-CHROMIUM_SESSION_LAUNCHER = os.path.join(
-    APP_DIR, "chromium_session", "bin", "chromium-with-session"
+# The session-checkpoint Chromium wrapper is only used when the experimental
+# session-restore stack was opted into at deploy time (./deploy.sh
+# --session-restore writes this sentinel). Otherwise launch plain Chromium so
+# the launcher does not load the checkpoint extension or accumulate captures.
+_STATE_ROOT = os.path.join(
+    os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
+    "desktop-manager",
 )
+_SESSION_RESTORE_FLAG = os.path.join(_STATE_ROOT, "session-restore.enabled")
+if os.path.exists(_SESSION_RESTORE_FLAG):
+    CHROMIUM_SESSION_LAUNCHER = os.path.join(
+        APP_DIR, "chromium_session", "bin", "chromium-with-session"
+    )
+else:
+    CHROMIUM_SESSION_LAUNCHER = "chromium"
 ICON_SEARCH_PATHS = [
     os.path.expanduser("~/.local/share/applications"),
     "/usr/local/share/applications",

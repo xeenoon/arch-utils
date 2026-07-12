@@ -7,11 +7,21 @@
 # Logo key. Use Mod1 for Alt.
 set $mod Mod4
 
-# Durable terminal launcher: every Foot window owns a named tmux session.
+# Terminal launcher. Default is plain Foot; with ./deploy.sh --session-restore
+# every Foot window instead owns a named, durable tmux session.
+#__SR_BEGIN__
 set $term __REPO_DIR__/terminal-launch
+#__SR_ELSE__
+set $term foot
+#__SR_END__
 
-# Chromium launcher with the session-checkpoint extension loaded.
+# Browser launcher. Default is plain Chromium; with ./deploy.sh --session-restore
+# it launches Chromium with the session-checkpoint extension loaded.
+#__SR_BEGIN__
 set $browser __REPO_DIR__/chromium_session/bin/chromium-with-session
+#__SR_ELSE__
+set $browser chromium
+#__SR_END__
 
 # Your preferred application launcher
 set $menu wmenu-run
@@ -211,9 +221,13 @@ exec_always sh -c '[ "$(whoami)" = "sandbox" ] || exit 0; \
   swaymsg "bindsym --no-repeat Mod1+Control_L exec ~/.config/sway/scripts/waybar-reveal.sh ping"'
 # Pre-spawn popup daemons (launcher/volume/brightness) so first use is instant
 exec_always __REPO_DIR__/popupctl warm
-# Transactional one-shot reconstruction. This is a no-op without a committed
-# snapshot and does not run again on config reload.
+# Transactional one-shot reconstruction of the previous session. Only deployed
+# with ./deploy.sh --session-restore; a clean deploy never relaunches anything.
+# Even when deployed it is a no-op without a committed snapshot and does not run
+# again on config reload.
+#__SR_BEGIN__
 exec --no-startup-id /usr/bin/python3 __REPO_DIR__/sway_session.py restore
+#__SR_END__
 
 #
 # Laptop lid behavior:

@@ -37,6 +37,14 @@ class BrokerError(RuntimeError):
     pass
 
 
+def current_boot_id() -> str:
+    """Stable identifier for the running kernel boot, or 'unknown'."""
+    try:
+        return Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    except OSError:
+        return "unknown"
+
+
 def running_browser_roots() -> list[dict[str, Any]]:
     """Return same-user Chromium root processes, excluding renderers/helpers."""
     names = {"chromium", "chromium-browser", "chrome", "google-chrome", "google-chrome-stable", "brave", "brave-browser"}
@@ -100,6 +108,7 @@ class Broker:
         self.capture_lock = asyncio.Lock()
         self.rolling_transfers: dict[str, dict[str, Any]] = {}
         self.rolling_cache: dict[str, dict[str, Any]] = {}
+        self.boot_id = current_boot_id()
         self.started_at = datetime.now(timezone.utc).isoformat()
         self._stopping = asyncio.Event()
         self._load_rolling_cache()
@@ -467,9 +476,19 @@ class Broker:
             if not snapshot_id.startswith("rolling-"):
                 continue
             try:
-                self.rolling_cache[snapshot_id.removeprefix("rolling-")] = self.store.load(snapshot_id)
+                payload = self.store.load(snapshot_id)
             except SnapshotError:
                 continue
+            # A rolling snapshot is a live, in-session incremental buffer. One
+            # written under a previous boot describes tabs that are no longer
+            # open; adopting it makes a later capture (when the extension is not
+            # connected) commit and then "restore" pages from a session that
+            # ended long ago. Only continue a rolling buffer from the current
+            # boot, and drop the stale files so they can never be replayed.
+            if payload.get("boot_id") != self.boot_id:
+                self.store.delete(snapshot_id)
+                continue
+            self.rolling_cache[snapshot_id.removeprefix("rolling-")] = payload
 
     async def _handle_unsolicited_extension(self, peer: Peer, message: dict[str, Any]) -> None:
         kind = message.get("type")
@@ -521,6 +540,7 @@ class Broker:
                 "schema": 1,
                 "snapshot_id": snapshot_id,
                 "created_at": datetime.now(timezone.utc).isoformat(),
+                "boot_id": self.boot_id,
                 "rolling": True,
                 "sections": [
                     {

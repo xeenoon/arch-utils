@@ -45,6 +45,23 @@ BAR_HEIGHT = 30
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 SESSION_SCRIPT = os.path.join(APP_DIR, "sway_session.py")
 HIBERNATE_SETUP_SCRIPT = os.path.join(APP_DIR, "hibernate_setup.py")
+
+# The session-restore stack is opt-in at deploy time (./deploy.sh
+# --session-restore writes this sentinel). When it is absent the reconstruct and
+# exact-resume actions are still shown but refuse to run, so a clean desktop
+# never captures or replays a session.
+_STATE_ROOT = os.path.join(
+    os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
+    "desktop-manager",
+)
+SESSION_RESTORE_FLAG = os.path.join(_STATE_ROOT, "session-restore.enabled")
+SESSION_RESTORE_DISABLED_MESSAGE = (
+    "Session restore is disabled — redeploy with ./deploy.sh --session-restore"
+)
+
+
+def session_restore_enabled():
+    return os.path.exists(SESSION_RESTORE_FLAG)
 SHELL_R, SHELL_G, SHELL_B = 0x49 / 255.0, 0x4D / 255.0, 0x64 / 255.0
 
 RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
@@ -323,6 +340,11 @@ class PowerPopup(Gtk.Window):
     def run_action(self, action):
         action_id, _label, _icon, mode, _danger, command = action
         if self._action_busy:
+            return
+        if mode in ("reconstruct", "exact") and not session_restore_enabled():
+            # Buttons ship in every build; only a --session-restore deploy makes
+            # them functional. Surface the actionable reason instead of running.
+            self._set_action_busy(False, SESSION_RESTORE_DISABLED_MESSAGE)
             return
         if mode == "exact":
             self._set_action_busy(True, "Checking encrypted hibernation readiness…")

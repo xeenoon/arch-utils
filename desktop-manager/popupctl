@@ -22,6 +22,7 @@ usage() {
   echo "  $0 close-all" >&2
   echo "  $0 bar {show|hide|toggle}" >&2
   echo "  $0 daemon {start|stop|restart|status}" >&2
+  echo "  $0 codex {start|stop|restart|status}   # compat alias for daemon" >&2
   exit 1
 }
 
@@ -192,7 +193,7 @@ main() {
         *) usage ;;
       esac
       ;;
-    daemon|launcher-daemon)  # launcher-daemon kept as a compat alias
+    daemon|launcher-daemon|codex)  # compat aliases for older deployed configs
       case "${2:-}" in
         start) popupd_start ;;
         stop) popupd_stop ;;
