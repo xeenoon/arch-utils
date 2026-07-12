@@ -47,6 +47,11 @@ with `./sandbox <name>` (see `sandbox list` for the name) or clean up later with
 `sandbox kill <name>`. A reattached session gets the same `new-task`/`open-pr`
 tooling and `close` command as the original session.
 
+Run **`sandbox --help`** from inside the sandbox at any time for a directory of
+the commands available in there (`sandbox-url`, `wlpointer`, `wtype`, `claude`,
+`codex`, plus `new-task`/`open-pr`/`close` when the sandbox was opened on a
+repo) — this is a different command from the host-side `./sandbox` launcher.
+
 Reattaching also self-heals after an unclean shutdown (host reboot, OOM kill).
 `./sandbox <name>` reuses the running container only after an exec probe
 confirms it is actually alive — a container left marked "running" or "paused"
