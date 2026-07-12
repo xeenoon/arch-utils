@@ -39,6 +39,26 @@ podman_cmd() {
     "$@"
 }
 
+# Stored container state ("running", "exited", "paused", "created", "dead", ...)
+# or empty when no such container exists.
+container_status() {
+  local container_name="$1"
+  podman_cmd inspect -f '{{.State.Status}}' "$container_name" 2>/dev/null || true
+}
+
+# True only when the container is genuinely alive, verified by a probe rather
+# than by trusting the stored state. An unclean host shutdown can leave a
+# container marked "running" in podman's database while its process is gone;
+# such a container fails the exec probe and must be recreated, not reused.
+# `timeout` guards against a wedged podman/runtime hanging the launcher.
+container_responsive() {
+  local container_name="$1"
+  [[ "$(container_status "$container_name")" == "running" ]] || return 1
+  timeout 15 env XDG_RUNTIME_DIR="$PODMAN_XDG_RUNTIME_DIR" \
+    podman --root "$PODMAN_ROOT" --runroot "$PODMAN_RUNROOT" \
+    exec "$container_name" true >/dev/null 2>&1
+}
+
 full_network_enabled() {
   case "${SANDBOX_FULL_NETWORK:-1}" in
     0|false|False|FALSE|no|No|NO|off|Off|OFF)
@@ -108,6 +128,30 @@ instance_dir() {
 instance_meta_dir() {
   local instance_name="${1:-default}"
   printf '%s/meta' "$(instance_dir "$instance_name")"
+}
+
+# Force an instance's leftover container back to a clean slate so it can be
+# recreated from the persistent instance dir. Copes with the debris of an
+# unclean shutdown: a paused container that would block removal, and state so
+# wedged that the first force-remove is refused (a `container cleanup` +
+# second removal clears it). Also stops any clipboard bridge and drops its
+# stale pid file so the recovered instance starts a fresh one. Best-effort --
+# `podman run --replace` is the final backstop if a leftover still lingers.
+reset_stale_container() {
+  local container_name="$1"
+  local instance_name="${2:-}"
+
+  podman_cmd unpause "$container_name" >/dev/null 2>&1 || true
+  podman_cmd rm -f "$container_name" >/dev/null 2>&1 || true
+  if [[ -n "$(container_status "$container_name")" ]]; then
+    podman_cmd container cleanup "$container_name" >/dev/null 2>&1 || true
+    podman_cmd rm -f "$container_name" >/dev/null 2>&1 || true
+  fi
+
+  if [[ -n "$instance_name" ]]; then
+    "$ROOT_DIR/scripts/clipboard" stop "$instance_name" >/dev/null 2>&1 || true
+    rm -f "$(instance_meta_dir "$instance_name")/clipboard-sync.pid"
+  fi
 }
 
 instance_env_path() {

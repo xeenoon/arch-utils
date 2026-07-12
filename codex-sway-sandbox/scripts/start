@@ -41,7 +41,7 @@ save_instance_env "$NAME"
 INSTANCE_DIR="$(instance_dir "$NAME")"
 CLIENT_KEY="$INSTANCE_DIR/ssh/client_ed25519"
 HOST_KEY="$INSTANCE_DIR/ssh/host_ed25519_key"
-CONTAINER_STATE="$(podman_cmd inspect -f '{{.State.Running}}' "$CONTAINER_NAME" 2>/dev/null || true)"
+CONTAINER_STATUS="$(container_status "$CONTAINER_NAME")"
 PODMAN_USERNS_MODE="${SANDBOX_PODMAN_USERNS:-keep-id}"
 CONTAINER_USER="${SANDBOX_CONTAINER_USER:-1000:1000}"
 NETWORK_MODE="$(sandbox_network_mode)"
@@ -50,14 +50,24 @@ if full_network_enabled; then
   FULL_NETWORK=1
 fi
 
-if [[ "$CONTAINER_STATE" == "true" ]]; then
+# Reuse the existing container only when it is genuinely alive. An unclean host
+# shutdown can leave it marked "running" in podman's database while its process
+# is dead; container_responsive probes it rather than trusting that state, so a
+# stale container is recovered instead of being handed back as if healthy.
+if container_responsive "$CONTAINER_NAME"; then
   "$SCRIPT_DIR/clipboard" start "$NAME"
   printf 'instance=%s\nbrowser=http://127.0.0.1:%s/vnc.html?autoconnect=true&resize=scale\nvnc=127.0.0.1:%s\nssh=sandbox@127.0.0.1:%s\n' \
     "$INSTANCE_NAME" "$WEB_PORT" "$VNC_PORT" "$SSH_PORT"
   exit 0
 fi
 
-podman_cmd rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+# No healthy container: clear any leftover (a fresh instance has none; a stale
+# one from an unclean shutdown does) before recreating it below.
+if [[ -n "$CONTAINER_STATUS" ]]; then
+  printf 'instance %s: container was left in state "%s"; recovering\n' \
+    "$INSTANCE_NAME" "$CONTAINER_STATUS" >&2
+fi
+reset_stale_container "$CONTAINER_NAME" "$NAME"
 
 mount_args=(
   --volume "$INSTANCE_DIR/home:/home/sandbox"

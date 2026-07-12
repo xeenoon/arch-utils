@@ -47,6 +47,14 @@ with `./sandbox <name>` (see `sandbox list` for the name) or clean up later with
 `sandbox kill <name>`. A reattached session gets the same `new-task`/`open-pr`
 tooling and `close` command as the original session.
 
+Reattaching also self-heals after an unclean shutdown (host reboot, OOM kill).
+`./sandbox <name>` reuses the running container only after an exec probe
+confirms it is actually alive — a container left marked "running" or "paused"
+in podman's database while its process is dead is not handed back as if healthy.
+Instead the leftover is cleaned up (unpaused if needed, force-removed, its stale
+clipboard bridge cleared) and the container is recreated from the persistent
+`instances/<name>/` home and workspace, so no data is lost.
+
 ## Layout
 
 - `Containerfile`: image build
