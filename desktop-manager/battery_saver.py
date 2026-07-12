@@ -23,6 +23,7 @@ intentionally absent — wire them via udev/sudoers later if wanted.
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 
@@ -171,8 +172,11 @@ def set_brightness_percent(percent: int) -> None:
 
 
 def list_outputs() -> list:
-    result = subprocess.run(["swaymsg", "-t", "get_outputs", "-r"],
-                            capture_output=True, text=True, check=False)
+    try:
+        result = subprocess.run(["swaymsg", "-t", "get_outputs", "-r"],
+                                capture_output=True, text=True, check=False)
+    except OSError:
+        return []
     if result.returncode != 0:
         return []
     try:
@@ -236,6 +240,37 @@ def apply_target_refresh(target_hz: int) -> list:
             continue
         changed.append((name, previous, applied))
     return changed
+
+
+# Laptop-panel connector prefixes; anything else in get_outputs is an
+# external monitor (its mere presence counts, even if currently disabled
+# because the lid is closed).
+INTERNAL_OUTPUT_PREFIXES = ("eDP-", "LVDS-", "DSI-")
+
+
+def external_monitor_connected() -> bool:
+    return any(
+        not str(output.get("name", "")).startswith(INTERNAL_OUTPUT_PREFIXES)
+        for output in list_outputs()
+    )
+
+
+def idle_screen_off() -> str:
+    """Power off every output — unless an external monitor is connected.
+
+    swayidle goes by seat-wide input idleness, so closing the lid (hands
+    off the built-in keyboard/touchpad) counts as idle even while content
+    plays on a monitor. The screen must never turn off with a monitor
+    attached, so every idle blanker fires this instead of a bare
+    `output * power off`; checking at fire time means plugging or
+    unplugging while a timer is armed is honoured on the next idle event.
+    """
+    if external_monitor_connected():
+        return "external monitor connected: screens stay on"
+    subprocess.run(["swaymsg", "output * power off"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   check=False)
+    return "all outputs powered off"
 
 
 def set_dunst_paused(paused: bool) -> None:
@@ -305,13 +340,15 @@ def apply_lever(name: str) -> str:
         if not shutil.which("swayidle"):
             return "screen timeout: swayidle not installed (sudo pacman -S swayidle)"
         seconds = get_timeout_seconds()
+        blank_command = (f"python3 {shlex.quote(os.path.abspath(__file__))}"
+                         " idle-screen-off")
         proc = subprocess.Popen(
-            ["swayidle", "timeout", str(seconds),
-             "swaymsg 'output * power off'",
+            ["swayidle", "timeout", str(seconds), blank_command,
              "resume", "swaymsg 'output * power on'"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         state["levers"][name] = {"pid": proc.pid, "seconds": seconds}
-        message = f"screen off after {seconds}s idle"
+        message = (f"screen off after {seconds}s idle"
+                   " (never while an external monitor is connected)")
     elif name == "wallpaper":
         set_ghost_blackout(True)
         state["levers"][name] = {}
@@ -378,9 +415,11 @@ def disable() -> list:
 if __name__ == "__main__":
     import sys
     usage = ("usage: battery_saver.py {enable|disable|status|"
-             "apply LEVER|revert LEVER}")
+             "apply LEVER|revert LEVER|idle-screen-off}")
     argv = sys.argv[1:]
-    if argv == ["enable"]:
+    if argv == ["idle-screen-off"]:
+        print(idle_screen_off())
+    elif argv == ["enable"]:
         print("\n".join(enable()))
     elif argv == ["disable"]:
         print("\n".join(disable() or ["nothing active"]))
