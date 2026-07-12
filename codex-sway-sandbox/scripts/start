@@ -52,6 +52,10 @@ FULL_NETWORK=0
 if full_network_enabled; then
   FULL_NETWORK=1
 fi
+WINE_ENABLED=0
+if wine_enabled; then
+  WINE_ENABLED=1
+fi
 
 # Reuse the existing container only when it is genuinely alive. An unclean host
 # shutdown can leave it marked "running" in podman's database while its process
@@ -130,6 +134,16 @@ if battery_enabled; then
   fi
 fi
 
+# --wine installs Wine into the container at boot (see entrypoint.sh); that
+# reinstalls on every fresh container since only /home and /workspace persist.
+# Share the same host-side pacman cache the image build uses so a warm cache
+# makes repeat installs fast instead of re-downloading ~1GB each time.
+if wine_enabled; then
+  ensure_generated_dirs
+  chmod 1777 "$PROJECT_PKG_CACHE"
+  mount_args+=(--volume "$PROJECT_PKG_CACHE:/var/cache/pacman/pkg")
+fi
+
 run_args=(
   --detach
   --replace
@@ -180,6 +194,7 @@ podman_cmd run \
   --env SANDBOX_VNC_LISTEN_PORT="$VNC_PORT" \
   --env SANDBOX_SSH_LISTEN_PORT="$SSH_PORT" \
   --env SWAY_DISPLAY_SIZE="$DISPLAY_SIZE" \
+  --env SANDBOX_WINE="$WINE_ENABLED" \
   "$IMAGE_NAME"
 
 "$SCRIPT_DIR/clipboard" start "$NAME"

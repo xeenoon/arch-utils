@@ -164,6 +164,26 @@ EOF
   fi
 }
 
+prepare_wine_support() {
+  # --wine (SANDBOX_WINE=1). Wine lives under /usr, which is not part of the
+  # persistent /home or /workspace volumes, so a fresh container reinstalls it
+  # every boot; scripts/start mounts a shared pacman cache so that's a cache
+  # hit, not a re-download. This installs Wine itself only -- app-specific
+  # prerequisites (e.g. `winetricks vcrun2008` for an older MFC app) are on
+  # whoever is using it, the same as installing anything else in the sandbox.
+  if [[ "${SANDBOX_WINE:-0}" != 1 ]]; then
+    return
+  fi
+  if command -v wine >/dev/null 2>&1; then
+    return
+  fi
+  # shellcheck disable=SC2024 # redirect is by this (unprivileged) shell into
+  # a dir we already own, not by sudo -- not the "sudo can't write there" case
+  sudo pacman -Sy --needed --noconfirm wine wine-mono wine-gecko winetricks cabextract \
+    > /tmp/sandbox-logs/wine-install.log 2>&1 \
+    || echo "warning: --wine package install failed, see /tmp/sandbox-logs/wine-install.log" >&2
+}
+
 prepare_shell_profile() {
   # `ssh host command` runs a non-login, non-interactive shell (how
   # scripts/open's /workspace/.agent/enter gets invoked -- it explicitly
@@ -197,6 +217,7 @@ prepare_headless_overlay
 prepare_audio_access
 prepare_ssh_access
 prepare_shell_profile
+prepare_wine_support
 
 case "$SANDBOX_PROFILE" in
   desktop-manager)
