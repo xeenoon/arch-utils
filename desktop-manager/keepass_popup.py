@@ -50,7 +50,13 @@ FILLET_R = 10
 BAR_HEIGHT = 30
 WINDOW_WIDTH = BODY_WIDTH + SIDE_INSET * 2
 MAX_LIST_HEIGHT = VISIBLE_ROWS * ROW_HEIGHT + (VISIBLE_ROWS - 1) * ROW_SPACING
-AUTH_CONTENT_HEIGHT = 92
+# Auth view is just the password entry + (usually empty) error line now that
+# the label/Unlock button are gone. The entry fills the same width as the
+# unlocked entry list (no separate narrow window), so its left/right gap to
+# the popup edge is exactly SIDE_INSET + 6, same as every list row. The
+# window height below is picked so the gap from the entry's bottom edge to
+# the popup's bottom edge matches that same left/right gap.
+AUTH_CONTENT_HEIGHT = 70
 BAR_ID = "mainbar"
 ACTIVE_FILE = f"{os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')}/waybar-popup-active"
 POPUP_NAME = "keepass"
@@ -315,7 +321,10 @@ class KeepassPopup(Gtk.Window):
         GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.LEFT, True)
 
         self.stack = Gtk.Stack()
-        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        # A crossfade animates within a shared bounding box, which fights
+        # the manual window resize() below since auth and list are still
+        # different heights — cut instead of cross-fade.
+        self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
 
         self.stack.add_named(self._build_auth_view(), "auth")
         self.stack.add_named(self._build_list_view(), "list")
@@ -339,45 +348,33 @@ class KeepassPopup(Gtk.Window):
         self.add(overlay)
 
         self.apply_css()
-        self.position_window()
+        self.position_window(WINDOW_WIDTH)
         self.start_bar_watch()
 
         if args.dummy:
             self._master_password = "dummy"
             self.populate_entries(list(DUMMY_ENTRIES))
             self.stack.set_visible_child_name("list")
+            self.position_window(WINDOW_WIDTH)
             self.resize_to_rows(len(DUMMY_ENTRIES))
 
     # -- view construction --------------------------------------------------
 
     def _build_auth_view(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        box.set_size_request(-1, AUTH_CONTENT_HEIGHT)
 
-        label = Gtk.Label(label="KeePass master password")
-        label.set_xalign(0)
-        label.get_style_context().add_class("auth-label")
-
-        entry_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.password_entry = Gtk.Entry()
         self.password_entry.set_visibility(False)
         self.password_entry.set_placeholder_text("master password")
         self.password_entry.set_hexpand(True)
         self.password_entry.connect("activate", self.on_unlock_clicked)
 
-        self.unlock_button = Gtk.Button(label="Unlock")
-        self.unlock_button.connect("clicked", self.on_unlock_clicked)
-
-        entry_row.pack_start(self.password_entry, True, True, 0)
-        entry_row.pack_start(self.unlock_button, False, False, 0)
-
         self.auth_error_label = Gtk.Label(label="")
         self.auth_error_label.set_xalign(0)
         self.auth_error_label.get_style_context().add_class("auth-error")
         self.auth_error_label.set_line_wrap(True)
 
-        box.pack_start(label, False, False, 0)
-        box.pack_start(entry_row, False, False, 0)
+        box.pack_start(self.password_entry, False, False, 0)
         box.pack_start(self.auth_error_label, False, False, 0)
         return box
 
@@ -458,10 +455,6 @@ class KeepassPopup(Gtk.Window):
         label {
           color: #cdd6f4;
         }
-        .auth-label {
-          color: #f5f5f5;
-          font: 600 11px "Adwaita Sans";
-        }
         .auth-error {
           color: #f38ba8;
           font: 10px "Adwaita Sans";
@@ -537,12 +530,12 @@ class KeepassPopup(Gtk.Window):
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
         )
 
-    def position_window(self):
+    def position_window(self, width=WINDOW_WIDTH):
         if self.args.center_bar:
             rect = get_focused_output_rect()
             if rect:
                 ox, oy, ow, _oh = rect
-                x = ox + (ow // 2) - (WINDOW_WIDTH // 2)
+                x = ox + (ow // 2) - (width // 2)
                 y = oy + BAR_HEIGHT - 10
             else:
                 x, y = current_pointer_position()
@@ -575,12 +568,12 @@ class KeepassPopup(Gtk.Window):
 
     # -- sizing ---------------------------------------------------------
 
-    def set_body_height(self, content_height):
+    def set_body_height(self, content_height, width=WINDOW_WIDTH):
         window_height = content_height + BODY_HEIGHT_PAD + SHOULDER_H
-        self.shell.set_size_request(WINDOW_WIDTH, window_height)
-        self.set_default_size(WINDOW_WIDTH, window_height)
-        self.set_size_request(WINDOW_WIDTH, window_height)
-        self.resize(WINDOW_WIDTH, window_height)
+        self.shell.set_size_request(width, window_height)
+        self.set_default_size(width, window_height)
+        self.set_size_request(width, window_height)
+        self.resize(width, window_height)
 
     def resize_to_rows(self, row_count: int):
         visible_rows = max(1, min(row_count, VISIBLE_ROWS))
@@ -600,8 +593,9 @@ class KeepassPopup(Gtk.Window):
 
     def set_auth_busy(self, busy: bool):
         self.password_entry.set_sensitive(not busy)
-        self.unlock_button.set_sensitive(not busy)
-        self.unlock_button.set_label("Unlocking…" if busy else "Unlock")
+        self.password_entry.set_placeholder_text(
+            "unlocking…" if busy else "master password"
+        )
 
     def on_unlock_clicked(self, *_args):
         if self._unlocking:
@@ -647,6 +641,7 @@ class KeepassPopup(Gtk.Window):
         self.password_entry.set_text("")
         self.populate_entries(entries)
         self.stack.set_visible_child_name("list")
+        self.position_window(WINDOW_WIDTH)
         self.resize_to_rows(max(1, len(entries)))
         return GLib.SOURCE_REMOVE
 

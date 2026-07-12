@@ -229,6 +229,10 @@ class BrightnessPopup(Gtk.Window):
         self.slider.set_hexpand(True)
         self.slider.set_round_digits(0)
         self.slider.set_size_request(-1, 10)
+        # Nudge the trough+handle down/right within the row — the row has
+        # slack below the info box, so this doesn't grow the popup.
+        self.slider.set_margin_top(10)
+        self.slider.set_margin_start(5)
         # change-value fires only for USER interaction (drag/click/keys);
         # value-changed also fires on programmatic set_value during refresh,
         # which must never write back to the backlight — a refresh racing a
@@ -240,6 +244,10 @@ class BrightnessPopup(Gtk.Window):
         self.percent_label.set_width_chars(3)
         self.percent_label.set_xalign(1.0)
         self.percent_label.get_style_context().add_class("volume-value")
+        # Match the slider's own margin_top so the value text sits at the
+        # same vertical center as the trough/handle instead of the row's
+        # original (pre-nudge) center.
+        self.percent_label.set_margin_top(10)
 
         row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         row.get_style_context().add_class("sink-row")
