@@ -266,6 +266,7 @@ VNC_PORT=$vnc_port
 SSH_PORT=$ssh_port
 DISPLAY_SIZE=1600x900
 PROFILE=desktop-manager
+SHM_SIZE=1g
 EOF
 }
 
@@ -277,6 +278,10 @@ load_instance_env() {
   env_path="$(instance_env_path "$instance_name")"
   # shellcheck disable=SC1090
   source "$env_path"
+  # Instances created before SHM_SIZE existed have no entry in their env file.
+  # Podman's 64m default is too small for Chromium/Electron (a single page load
+  # exhausts it and the GPU process dies with SIGTRAP), so default it here.
+  SHM_SIZE="${SHM_SIZE:-1g}"
 }
 
 save_instance_env() {
@@ -291,6 +296,7 @@ VNC_PORT=$VNC_PORT
 SSH_PORT=$SSH_PORT
 DISPLAY_SIZE=$DISPLAY_SIZE
 PROFILE=$PROFILE
+SHM_SIZE=$SHM_SIZE
 EOF
 }
 
