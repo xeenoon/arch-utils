@@ -14,7 +14,7 @@
 
   "group/tray": {
     "orientation": "inherit",
-    "modules": ["custom/launcher", "custom/bluetooth", "custom/wifi", "custom/volume", "custom/brightness", "custom/battery", "custom/power"]
+    "modules": ["custom/keepass", "custom/launcher", "custom/bluetooth", "custom/wifi", "custom/volume", "custom/brightness", "custom/battery", "custom/power"]
   },
   "modules-right": [],
 
@@ -46,6 +46,15 @@
     "tooltip": false
   },
 
+  "custom/keepass": {
+    "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-keepass.json",
+    "return-type": "json",
+    "interval": "once",
+    "signal": 9,
+    "format": "{}",
+    "on-click": "__REPO_DIR__/popupctl toggle keepass",
+    "tooltip": false
+  },
   "custom/launcher": {
     "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-launcher.json",
     "return-type": "json",

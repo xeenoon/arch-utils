@@ -1,0 +1,6 @@
+{
+  "database": "~/.local/share/keepass/dummy.kdbx",
+  "tag": "quickaccess",
+  "max_entries": 8,
+  "clip_timeout_seconds": 12
+}
