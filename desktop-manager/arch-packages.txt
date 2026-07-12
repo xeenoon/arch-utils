@@ -19,6 +19,7 @@ networkmanager
 bluez
 bluez-utils
 poweralertd
+keepassxc
 python
 python-gobject
 python-cairo

@@ -99,8 +99,14 @@ install_plain "$REPO_DIR/config/wofi/style.css" "$HOME/.config/wofi/style.css" 6
 install_plain "$REPO_DIR/config/foot/foot.ini" "$HOME/.config/foot/foot.ini" 644
 render_template "$REPO_DIR/config/tmux/tmux.conf" "$HOME/.tmux.conf" 644
 install_plain "$REPO_DIR/config/apps/battery-saver.json" "$HOME/.config/battery-saver.json" 644
+install_plain "$REPO_DIR/config/apps/keepass-popup.json" "$HOME/.config/keepass-popup.json" 644
 install_plain "$REPO_DIR/config/local-bin/swayidle-lock" "$HOME/.local/bin/swayidle-lock" 755
 install_plain "$REPO_DIR/assets/wallpapers/catppuccin_wallpaper_1.png" "$HOME/.img/wallpapers/catppuccin_wallpaper_1.png" 644
+# Demo vault only — never overwrite a real database the user has pointed
+# keepass-popup.json at. Master password: demo1234 (see README).
+if [[ ! -e "$HOME/.local/share/keepass/dummy.kdbx" ]]; then
+  install -Dm600 "$REPO_DIR/assets/keepass/dummy.kdbx" "$HOME/.local/share/keepass/dummy.kdbx"
+fi
 
 "$REPO_DIR/chromium_session/bin/install" --browser chromium >/dev/null
 
