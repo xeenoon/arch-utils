@@ -136,8 +136,9 @@ run_args=(
   # Podman's default /dev/shm is 64m. Chromium (and Electron) allocate wl_shm
   # display buffers and renderer transport buffers there; with the software
   # renderer a single ordinary page load exhausts 64m and the browser dies with
-  # SIGTRAP ("Trace/breakpoint trap", GPU process exit_code=133).
-  --shm-size "$SHM_SIZE"
+  # SIGTRAP ("Trace/breakpoint trap", GPU process exit_code=133). The default
+  # ("auto") sizes it like a real machine: half of RAM, allocated lazily.
+  --shm-size "$(resolve_shm_size "$SHM_SIZE")"
   --name "$CONTAINER_NAME"
   --label io.ccw100.sway-sandbox=1
   --label "io.ccw100.sway-sandbox.instance=$INSTANCE_NAME"

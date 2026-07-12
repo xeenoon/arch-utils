@@ -266,7 +266,7 @@ VNC_PORT=$vnc_port
 SSH_PORT=$ssh_port
 DISPLAY_SIZE=1600x900
 PROFILE=desktop-manager
-SHM_SIZE=1g
+SHM_SIZE=auto
 EOF
 }
 
@@ -281,7 +281,24 @@ load_instance_env() {
   # Instances created before SHM_SIZE existed have no entry in their env file.
   # Podman's 64m default is too small for Chromium/Electron (a single page load
   # exhausts it and the GPU process dies with SIGTRAP), so default it here.
-  SHM_SIZE="${SHM_SIZE:-1g}"
+  SHM_SIZE="${SHM_SIZE:-auto}"
+}
+
+# Translate an instance's SHM_SIZE setting into a concrete value for podman's
+# --shm-size. "auto" mirrors the kernel's own default for /dev/shm on a real
+# machine (half of physical RAM), so browsers never hit an artificial ceiling
+# that would not exist outside the sandbox. tmpfs pages are allocated lazily,
+# so the unused headroom costs no memory.
+resolve_shm_size() {
+  local configured="${1:-auto}"
+  local half_ram
+
+  if [[ "$configured" != auto ]]; then
+    printf '%s\n' "$configured"
+    return
+  fi
+  half_ram="$(awk '/^MemTotal:/ {printf "%dk", $2 / 2}' /proc/meminfo 2>/dev/null || true)"
+  printf '%s\n' "${half_ram:-1g}"
 }
 
 save_instance_env() {
