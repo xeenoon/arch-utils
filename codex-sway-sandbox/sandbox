@@ -15,14 +15,95 @@ SCRIPT_DIR="$ROOT_DIR/scripts"
 usage() {
   cat <<'EOF'
 usage:
-  ./sandbox <dir>            open an agent on a git repo: fresh sandbox, clone,
-                            inject AGENTS.md, ssh in and pick claude/codex
-  ./sandbox [instance]       create/reuse a named sandbox and ssh in
-  ./sandbox kill [instance|all]
-  ./sandbox list
-  ./sandbox logs [instance]
+  ./sandbox [options] <dir>       open an agent on a git repo: fresh sandbox, clone,
+                                   inject AGENTS.md, ssh in and pick claude/codex
+  ./sandbox [options] [instance]  create/reuse a named sandbox and ssh in
+  ./sandbox kill [instance|all]   stop and remove a sandbox instance (or all of them)
+  ./sandbox list                  list known sandbox instances
+  ./sandbox logs [instance]       tail the container logs for an instance
+  ./sandbox -h | --help           show this help
+
+options (apply to the create/reuse forms above):
+  --profile=<name>             sway profile: desktop-manager (default) or minimal
+  --display-size=<WxH>         headless display resolution (default: 1600x900)
+  --web-port=<port>            host port for the noVNC web UI (default: auto-allocated)
+  --vnc-port=<port>            host port for raw VNC (default: auto-allocated)
+  --ssh-port=<port>            host port for SSH into the sandbox (default: auto-allocated)
+  --host-network                give the sandbox full host network access: host
+                                 network namespace, NET_RAW/NET_ADMIN, /dev/net/tun
+                                 (default)
+  --no-host-network             isolate the sandbox on Podman's NAT bridge instead,
+                                 without the extra network capabilities
+  --podman-userns=<mode>       podman --userns mode (default: keep-id)
+  --container-user=<uid:gid>   podman --user (default: 1000:1000)
+  --no-ssh                     provision/start only, skip the interactive ssh
+                                 session (prints instance=<name>); for scripting
+  --audio                       pass through the host's PipeWire/PulseAudio
+                                 socket (off by default)
+  --bluetooth                   pass through the host's system D-Bus so bluez
+                                 tools work (off by default; grants access to
+                                 the whole system bus, not just bluetooth)
+  --battery                     mount /sys/class/power_supply read-only, for
+                                 battery/AC status (off by default)
 EOF
 }
+
+profile_opt=""
+display_size_opt=""
+web_port_opt=""
+vnc_port_opt=""
+ssh_port_opt=""
+full_network_opt=""
+podman_userns_opt=""
+container_user_opt=""
+no_ssh_opt=""
+audio_opt=""
+bluetooth_opt=""
+battery_opt=""
+args=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --profile=*) profile_opt="${1#*=}"; shift ;;
+    --profile) profile_opt="${2:?--profile requires a value}"; shift 2 ;;
+    --display-size=*) display_size_opt="${1#*=}"; shift ;;
+    --display-size) display_size_opt="${2:?--display-size requires a value}"; shift 2 ;;
+    --web-port=*) web_port_opt="${1#*=}"; shift ;;
+    --web-port) web_port_opt="${2:?--web-port requires a value}"; shift 2 ;;
+    --vnc-port=*) vnc_port_opt="${1#*=}"; shift ;;
+    --vnc-port) vnc_port_opt="${2:?--vnc-port requires a value}"; shift 2 ;;
+    --ssh-port=*) ssh_port_opt="${1#*=}"; shift ;;
+    --ssh-port) ssh_port_opt="${2:?--ssh-port requires a value}"; shift 2 ;;
+    --host-network) full_network_opt=1; shift ;;
+    --no-host-network) full_network_opt=0; shift ;;
+    --podman-userns=*) podman_userns_opt="${1#*=}"; shift ;;
+    --podman-userns) podman_userns_opt="${2:?--podman-userns requires a value}"; shift 2 ;;
+    --container-user=*) container_user_opt="${1#*=}"; shift ;;
+    --container-user) container_user_opt="${2:?--container-user requires a value}"; shift 2 ;;
+    --no-ssh) no_ssh_opt=1; shift ;;
+    --audio) audio_opt=1; shift ;;
+    --bluetooth) bluetooth_opt=1; shift ;;
+    --battery) battery_opt=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    --) shift; args+=("$@"); break ;;
+    -*) echo "unknown option: $1" >&2; usage >&2; exit 1 ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+set -- "${args[@]}"
+
+[[ -n "$profile_opt" ]] && export SANDBOX_PROFILE="$profile_opt"
+[[ -n "$display_size_opt" ]] && export SWAY_DISPLAY_SIZE="$display_size_opt"
+[[ -n "$web_port_opt" ]] && export SANDBOX_WEB_PORT="$web_port_opt"
+[[ -n "$vnc_port_opt" ]] && export SANDBOX_VNC_PORT="$vnc_port_opt"
+[[ -n "$ssh_port_opt" ]] && export SANDBOX_SSH_PORT="$ssh_port_opt"
+[[ -n "$full_network_opt" ]] && export SANDBOX_FULL_NETWORK="$full_network_opt"
+[[ -n "$podman_userns_opt" ]] && export SANDBOX_PODMAN_USERNS="$podman_userns_opt"
+[[ -n "$container_user_opt" ]] && export SANDBOX_CONTAINER_USER="$container_user_opt"
+[[ -n "$no_ssh_opt" ]] && export SANDBOX_NO_SSH=1
+[[ -n "$audio_opt" ]] && export SANDBOX_AUDIO=1
+[[ -n "$bluetooth_opt" ]] && export SANDBOX_BLUETOOTH=1
+[[ -n "$battery_opt" ]] && export SANDBOX_BATTERY=1
 
 case "${1:-default}" in
   kill)
@@ -37,7 +118,7 @@ case "${1:-default}" in
     shift
     exec "$SCRIPT_DIR/logs" "${1:-default}"
     ;;
-  -h|--help|help)
+  help)
     usage
     exit 0
     ;;
@@ -55,6 +136,10 @@ case "${1:-default}" in
     fi
     name="${1:-default}"
     "$SCRIPT_DIR/start" "$name"
+    if [[ -n "${SANDBOX_NO_SSH:-}" ]]; then
+      echo "instance=$name"
+      exit 0
+    fi
     exec "$SCRIPT_DIR/ssh" "$name"
     ;;
 esac

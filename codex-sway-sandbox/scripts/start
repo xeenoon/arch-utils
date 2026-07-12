@@ -19,6 +19,17 @@ fi
 if [[ $# -ge 4 ]]; then
   SSH_PORT="$4"
 fi
+# SANDBOX_{WEB,VNC,SSH}_PORT let `./sandbox --web-port=... ` etc. override the
+# instance's allocated ports without needing positional args to this script.
+if [[ -n "${SANDBOX_WEB_PORT:-}" ]]; then
+  WEB_PORT="$SANDBOX_WEB_PORT"
+fi
+if [[ -n "${SANDBOX_VNC_PORT:-}" ]]; then
+  VNC_PORT="$SANDBOX_VNC_PORT"
+fi
+if [[ -n "${SANDBOX_SSH_PORT:-}" ]]; then
+  SSH_PORT="$SANDBOX_SSH_PORT"
+fi
 if [[ -n "${SWAY_DISPLAY_SIZE:-}" ]]; then
   DISPLAY_SIZE="$SWAY_DISPLAY_SIZE"
 fi
@@ -75,6 +86,35 @@ if [[ -d "$HOST_HOME/.claude" ]]; then
 fi
 if [[ -f "$HOST_HOME/.claude.json" ]]; then
   mount_args+=(--volume "$HOST_HOME/.claude.json:/run/host-auth/claude.json:ro")
+fi
+
+# Opt-in host device passthrough (--audio/--bluetooth/--battery), off by
+# default. Mounted at staging paths under /run/sandbox-* -- entrypoint.sh
+# picks them up if present rather than us relying on paths it creates itself.
+if audio_enabled; then
+  HOST_XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+  if [[ -S "$HOST_XDG_RUNTIME_DIR/pipewire-0" ]]; then
+    mount_args+=(--volume "$HOST_XDG_RUNTIME_DIR/pipewire-0:/run/sandbox-audio/pipewire-0")
+  else
+    echo "warning: --audio requested but no pipewire socket at $HOST_XDG_RUNTIME_DIR/pipewire-0" >&2
+  fi
+  if [[ -S "$HOST_XDG_RUNTIME_DIR/pulse/native" ]]; then
+    mount_args+=(--volume "$HOST_XDG_RUNTIME_DIR/pulse:/run/sandbox-audio/pulse")
+  fi
+fi
+if bluetooth_enabled; then
+  if [[ -S /run/dbus/system_bus_socket ]]; then
+    mount_args+=(--volume /run/dbus/system_bus_socket:/run/dbus/system_bus_socket)
+  else
+    echo "warning: --bluetooth requested but no system D-Bus socket at /run/dbus/system_bus_socket" >&2
+  fi
+fi
+if battery_enabled; then
+  if [[ -d /sys/class/power_supply ]]; then
+    mount_args+=(--volume /sys/class/power_supply:/sys/class/power_supply:ro)
+  else
+    echo "warning: --battery requested but /sys/class/power_supply not found" >&2
+  fi
 fi
 
 run_args=(

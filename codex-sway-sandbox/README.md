@@ -69,20 +69,47 @@ Create or reuse the default sandbox and enter it:
 ./sandbox
 ```
 
-To put the sandbox directly on the host network stack instead of Podman NAT:
+By default the sandbox gets full host network access (host network namespace,
+`NET_RAW`/`NET_ADMIN`, `/dev/net/tun`) — it shares the host's wifi/ethernet
+namespace while still listening on the per-instance ports printed by the
+launcher. Opt out to isolate it on Podman's NAT bridge instead:
 
 ```bash
-SANDBOX_NETWORK=host ./sandbox
+./sandbox --no-host-network
 ```
-
-In `host` mode the sandbox shares the host's wifi/ethernet namespace, while
-still listening on the per-instance ports printed by the launcher.
 
 Create or reuse a named sandbox and enter it:
 
 ```bash
 ./sandbox claude-test
 ```
+
+Other settings are also flags instead of env vars prefixed on the command:
+
+```bash
+./sandbox --profile=minimal --display-size=1920x1080 --ssh-port=2300 claude-test
+```
+
+Run `./sandbox --help` for the full list (profile, display size, ports,
+host network toggle, podman userns/user, `--no-ssh` for scripting).
+
+Host audio, bluetooth, and battery/AC info are off by default (unlike
+networking, none are needed for the core agent workflow, and bluetooth in
+particular hands the sandbox the whole host system D-Bus, not just bluez).
+Opt in per sandbox:
+
+```bash
+./sandbox --audio --bluetooth --battery claude-test
+```
+
+- `--audio` passes through the host's PipeWire socket (and the Pulse
+  compatibility socket if present).
+- `--bluetooth` passes through `/run/dbus/system_bus_socket` so `bluetoothctl`
+  and other bluez clients work against the host's `bluetoothd`.
+- `--battery` bind-mounts `/sys/class/power_supply` read-only.
+
+Each is skipped with a warning if the underlying host socket/path isn't
+present, rather than failing the launch.
 
 Kill the default sandbox:
 
@@ -121,4 +148,4 @@ imports your host clipboard into the sandbox.
 - Rebuild the image after changing host packages with `./scripts/build`.
 - `instances/<name>/home` persists container-side home state for that sandbox.
 - `instances/<name>/workspace` is the working directory you can share across agents.
-- If rootless Podman user namespace setup is constrained, override it per launch with `SANDBOX_PODMAN_USERNS=host ./sandbox`.
+- If rootless Podman user namespace setup is constrained, override it per launch with `./sandbox --podman-userns=host`.
