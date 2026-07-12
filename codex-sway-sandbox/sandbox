@@ -50,9 +50,9 @@ options (apply to the create/reuse forms above):
                                  the whole system bus, not just bluetooth)
   --battery                     mount /sys/class/power_supply read-only, for
                                  battery/AC status (off by default)
-  --wine                        install Wine (plus wine-mono/wine-gecko/
-                                 winetricks) into the sandbox at boot, for
-                                 running Windows GUI apps (off by default)
+  --wine                        boot the Wine-enabled image variant, for
+                                 running Windows GUI apps (off by default;
+                                 build it first with `./scripts/build --wine`)
   --output=<name>               (attach only) host output to mirror onto,
                                  e.g. DP-1 (default: the focused output)
 EOF

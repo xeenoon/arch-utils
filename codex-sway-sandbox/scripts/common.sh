@@ -3,6 +3,9 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE_NAME="${IMAGE_NAME:-localhost/codex-sway-sandbox:latest}"
+# Built by `./scripts/build --wine`: same image with Wine baked in at build
+# time, selected at boot by `./sandbox --wine` (see wine_enabled() below).
+WINE_IMAGE_NAME="${WINE_IMAGE_NAME:-${IMAGE_NAME%:*}:wine}"
 HOST_HOME="${HOST_HOME:-/home/ccw100}"
 DESKTOP_MANAGER_DIR="${DESKTOP_MANAGER_DIR:-$HOST_HOME/repos/desktop-manager}"
 # Self-hosted Forgejo git server (see ~/repos/git-server). Used by `scripts/open`

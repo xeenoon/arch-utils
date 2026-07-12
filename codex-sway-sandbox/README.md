@@ -135,23 +135,25 @@ Opt in per sandbox:
 Each is skipped with a warning if the underlying host socket/path isn't
 present, rather than failing the launch.
 
-Windows GUI/console apps (via Wine) are also off by default. Opt in per
-sandbox:
+Windows GUI/console apps (via Wine) are also off by default, and need a
+separate image build since Wine (`wine`, `wine-mono`, `wine-gecko`,
+`winetricks`, `cabextract`) is baked into the image rather than installed at
+boot — installing at boot would mean re-running a ~1GB pacman install on
+every freshly-created container, since only `instances/<name>/home` and
+`workspace` persist across container recreation, not `/usr`:
 
 ```bash
+./scripts/build --wine   # one-time (or after a rebase/update): builds the
+                          # codex-sway-sandbox:wine image variant
 ./sandbox --wine claude-test
 ```
 
-`--wine` installs `wine`, `wine-mono`, `wine-gecko`, `winetricks`, and
-`cabextract` into the container at boot. Wine lives under `/usr`, which isn't
-part of the persistent `instances/<name>/home` or `workspace` volumes, so a
-freshly recreated container reinstalls it on every boot (a reattach to a
-still-running container skips this, since it's already installed); a shared
-host-side pacman cache (the same one `./scripts/build` uses) makes repeat
-installs a cache hit instead of a re-download. Once installed, `wine` and
-`winetricks` are just regular commands in the sandbox — app-specific
-prerequisites (e.g. `winetricks vcrun2008` for an older MFC app) are on you to
-install same as anything else, `--wine` only guarantees Wine itself is there.
+`./sandbox --wine` boots that image variant instead of the default one — it
+errors out up front, before touching any container, if you haven't built it
+yet. Once running, `wine` and `winetricks` are just regular commands in the
+sandbox — app-specific prerequisites (e.g. `winetricks vcrun2008` for an
+older MFC app) are on you to install same as anything else; `--wine` only
+guarantees Wine itself is there.
 
 Kill the default sandbox:
 
