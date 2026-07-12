@@ -146,6 +146,18 @@ case "${1:-default}" in
       echo "instance=$name"
       exit 0
     fi
-    exec "$SCRIPT_DIR/ssh" "$name"
+    # `|| rc=$?` so `set -e` doesn't abort on the session's non-zero exit (42 = close).
+    rc=0
+    "$SCRIPT_DIR/ssh" "$name" || rc=$?
+    # `close` inside the sandbox exits the session with code 42 -> tear it all
+    # down so throwaway instances don't pile up. Plain `exit`/disconnect leaves
+    # it running. `stop` removes both the container and the instance directory.
+    if [[ "$rc" -eq 42 ]]; then
+      echo "==> closing sandbox '$name'"
+      "$SCRIPT_DIR/stop" "$name" >/dev/null 2>&1 || true
+      echo "    container killed and instance removed."
+      rc=0
+    fi
+    exit "$rc"
     ;;
 esac

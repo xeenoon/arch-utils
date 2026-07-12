@@ -47,6 +47,10 @@ with `./sandbox <name>` (see `sandbox list` for the name) or clean up later with
 `sandbox kill <name>`. A reattached session gets the same `new-task`/`open-pr`
 tooling and `close` command as the original session.
 
+`close` also works from any plain named sandbox (`./sandbox <name>`), not just
+`<dir>` repo sandboxes — there it just warns if `/workspace` has files in it
+instead of checking git state.
+
 Run **`sandbox --help`** from inside the sandbox at any time for a directory of
 the commands available in there (`sandbox-url`, `wlpointer`, `wtype`, `claude`,
 `codex`, plus `new-task`/`open-pr`/`close` when the sandbox was opened on a
@@ -155,11 +159,17 @@ Kill the default sandbox:
 ./sandbox kill
 ```
 
-Kill every sandbox container managed by this project:
+Kill every sandbox managed by this project:
 
 ```bash
 ./sandbox kill all
 ```
+
+`sandbox kill <name>` (and `kill all`) removes both the container **and** the
+`instances/<name>/` directory, so killed sandboxes stop showing up in
+`sandbox list`. Same for `close` run from inside a sandbox — it's available in
+every sandbox session now, not just `<dir>` repo sandboxes, and always fully
+removes the instance rather than just stopping the container.
 
 List known instances:
 

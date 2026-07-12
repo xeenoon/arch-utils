@@ -20,6 +20,7 @@ Commands available inside this sandbox:
 
   sandbox --help       show this list
   sandbox-url          print this instance's browser=/vnc=/ssh= URLs
+  close                 kill this sandbox and remove the instance
   wlpointer --help      inject cursor movement, clicks, and scroll (headless seat)
   wtype                 inject keyboard input
   claude                run the host-mounted Claude Code CLI
@@ -38,6 +39,5 @@ if [[ -d /workspace/.agent/bin ]]; then
 Agent workflow (this sandbox was opened on a repo):
   new-task <desc>            sync main, branch wip/<desc>
   open-pr <branch> <title>   open a PR against main (body on stdin)
-  close                      kill this sandbox and remove the instance
 EOF
 fi
