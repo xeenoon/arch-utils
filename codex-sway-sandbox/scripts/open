@@ -45,6 +45,26 @@ if ! curl -sf -H "Authorization: token $TOKEN" \
   exit 1
 fi
 
+# --- Sync the host repo to the forge first -------------------------------------
+# The forge's git storage is a separate copy (podman volume), not a bind-mount of
+# $HOST_REPO -- local commits are invisible to it (and thus to the sandbox) until
+# pushed. Push the current branch (fast-forward only; never --force here, so we
+# never clobber history someone else pushed to the forge) so the clone below is
+# never stale.
+host_hostport="${FORGE_HOST_URL#*://}"
+sync_url="http://${FORGE_OWNER}:${TOKEN}@${host_hostport}/${owner}/${reponame}.git"
+host_branch="$(git -C "$HOST_REPO" symbolic-ref --quiet --short HEAD || true)"
+if [[ -n "$host_branch" ]]; then
+  echo "==> syncing $host_branch to the forge"
+  if ! git -C "$HOST_REPO" push -q "$sync_url" "HEAD:refs/heads/$host_branch" 2>&1; then
+    echo "warning: couldn't fast-forward '$host_branch' on the forge (diverged?)." >&2
+    echo "  the sandbox may not see your latest local commits. Resolve with:" >&2
+    echo "    git -C \"$HOST_REPO\" pull, then re-run sandbox" >&2
+  fi
+else
+  echo "warning: $HOST_REPO is in detached HEAD; skipping pre-sandbox sync." >&2
+fi
+
 # --- Fresh instance -----------------------------------------------------------
 name="$reponame-$(openssl rand -hex 2 2>/dev/null || printf '%04x' $RANDOM)"
 ensure_instance_layout "$name"
@@ -52,8 +72,7 @@ ws="$(instance_dir "$name")/workspace"
 dest="$ws/$reponame"
 agent_dir="$ws/.agent"
 
-host_hostport="${FORGE_HOST_URL#*://}"
-clone_url="http://${FORGE_OWNER}:${TOKEN}@${host_hostport}/${owner}/${reponame}.git"
+clone_url="$sync_url"
 effective_forge_url="$(container_forge_url)"
 cont_hostport="${effective_forge_url#*://}"
 container_origin="http://${FORGE_OWNER}:${TOKEN}@${cont_hostport}/${owner}/${reponame}.git"
