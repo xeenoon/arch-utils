@@ -120,12 +120,26 @@ prepare_desktop_manager_profile() {
   fi
 }
 
+prepare_audio_access() {
+  # Mounted by scripts/start at these staging paths when --audio was passed
+  # (see the "opt-in host device passthrough" block there). Point client
+  # libraries at them explicitly instead of the default $XDG_RUNTIME_DIR
+  # lookup path, since that directory is created fresh by this script below.
+  if [[ -S /run/sandbox-audio/pipewire-0 ]]; then
+    export PIPEWIRE_REMOTE=/run/sandbox-audio/pipewire-0
+  fi
+  if [[ -S /run/sandbox-audio/pulse/native ]]; then
+    export PULSE_SERVER=unix:/run/sandbox-audio/pulse/native
+  fi
+}
+
 prepare_ssh_access() {
   if [[ -f /run/sandbox-client-key.pub ]]; then
     install -m 600 /run/sandbox-client-key.pub "$HOME/.ssh/authorized_keys"
   fi
 
-  cat > "$HOME/.ssh/environment" <<EOF
+  {
+    cat <<EOF
 HOME=$HOME
 SWAYSOCK=$SWAYSOCK
 WAYLAND_DISPLAY=$WAYLAND_DISPLAY
@@ -136,6 +150,9 @@ SANDBOX_WEB_LISTEN_PORT=$SANDBOX_WEB_LISTEN_PORT
 SANDBOX_VNC_LISTEN_PORT=$SANDBOX_VNC_LISTEN_PORT
 SANDBOX_SSH_LISTEN_PORT=$SANDBOX_SSH_LISTEN_PORT
 EOF
+    [[ -n "${PIPEWIRE_REMOTE:-}" ]] && echo "PIPEWIRE_REMOTE=$PIPEWIRE_REMOTE"
+    [[ -n "${PULSE_SERVER:-}" ]] && echo "PULSE_SERVER=$PULSE_SERVER"
+  } > "$HOME/.ssh/environment"
   chmod 600 "$HOME/.ssh/environment"
 
   if [[ -f /run/sandbox-ssh/host_ed25519_key ]]; then
@@ -143,6 +160,23 @@ EOF
   fi
   if [[ -f /run/sandbox-ssh/host_ed25519_key.pub ]]; then
     install -m 644 /run/sandbox-ssh/host_ed25519_key.pub /tmp/ssh-host-keys/ssh_host_ed25519_key.pub
+  fi
+}
+
+prepare_shell_profile() {
+  # `ssh host command` runs a non-login, non-interactive shell (how
+  # scripts/open's /workspace/.agent/enter gets invoked -- it explicitly
+  # re-execs itself as `bash --rcfile .../bashrc -i` at the end for that
+  # session). But a plain `ssh host` with no command -- e.g. reattaching to an
+  # existing instance via `./sandbox <name>` -- starts a login shell instead,
+  # which reads ~/.bash_profile, not ~/.bashrc. Without this, that session
+  # never gets .agent/bin on PATH or the `close` function. Only write it once
+  # so we don't clobber anything the agent or a later session adds here.
+  if [[ ! -f "$HOME/.bash_profile" ]]; then
+    cat > "$HOME/.bash_profile" <<'EOF'
+[ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc"
+[ -f /workspace/.agent/bashrc ] && . /workspace/.agent/bashrc
+EOF
   fi
 }
 
@@ -159,7 +193,9 @@ start_sshd() {
 }
 
 prepare_headless_overlay
+prepare_audio_access
 prepare_ssh_access
+prepare_shell_profile
 
 case "$SANDBOX_PROFILE" in
   desktop-manager)

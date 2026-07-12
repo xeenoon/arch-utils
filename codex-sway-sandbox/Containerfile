@@ -39,14 +39,18 @@ RUN pacman-key --init \
 RUN mapfile -t packages < <( \
       { \
         printf '%s\n' \
+          bluez-utils \
           dbus \
           foot \
           git \
           jack2 \
           libcap \
+          libpulse \
           nodejs \
           npm \
           openssh \
+          pipewire \
+          pipewire-pulse \
           python \
           crun \
           sudo \

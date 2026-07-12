@@ -86,7 +86,12 @@ already authenticated. Your job is to make a change and open a **pull request** 
 review — never commit to \`main\` directly.
 
 ## Steps for every task
-1. **Branch off main:** \`git checkout -b wip/<short-description>\`
+1. **Start the task:** \`new-task <short-description>\`
+   This fetches \`origin\`, fast-forwards local \`main\` to match it (so any of
+   your earlier PRs that were merged on Forgejo in the meantime are picked
+   up), then creates \`wip/<short-description>\` off that synced \`main\`. Always
+   use this instead of a raw \`git checkout -b\` — branching off a stale local
+   \`main\` risks redoing already-merged work or missing conflicts.
 2. **Work:** make focused changes for the task.
 3. **Verify:** actually build/run/test the change and capture the command(s) and
    their output — you must put this proof in the PR.
@@ -163,6 +168,22 @@ PY
 EOF
 chmod +x "$agent_dir/bin/open-pr"
 
+cat > "$agent_dir/bin/new-task" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+source /workspace/.agent/config
+DESC="${1:?usage: new-task <short-description>}"
+cd "$REPO_DIR"
+# Sync main with origin before branching, so a PR merged on Forgejo since this
+# sandbox was created (or since your last task in it) is actually reflected --
+# a raw `git checkout -b` off a stale local main would miss that.
+git fetch origin main --quiet
+git checkout main --quiet
+git merge --ff-only origin/main --quiet
+git checkout -b "wip/$DESC"
+EOF
+chmod +x "$agent_dir/bin/new-task"
+
 cat > "$agent_dir/enter" <<'EOF'
 #!/usr/bin/env bash
 source /workspace/.agent/config
@@ -171,7 +192,7 @@ cd "$REPO_DIR" 2>/dev/null || { echo "repo dir missing: $REPO_DIR"; exec bash -l
 cat <<BANNER
 
   sandbox ready: $FORGE_REPO  ($REPO_DIR)
-  workflow is in AGENTS.md  ->  wip/* branch, commit, push, then: open-pr
+  workflow is in AGENTS.md  ->  new-task <desc>, commit, push, then: open-pr
   type 'close' to kill this sandbox and exit  ('exit' just detaches, leaves it running)
 
 BANNER

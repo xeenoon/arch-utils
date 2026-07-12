@@ -60,6 +60,30 @@ sandbox_network_mode() {
   printf '%s\n' ''
 }
 
+# Opt-in host device passthrough. Unlike networking, none of these are needed
+# for the core agent workflow, and bluetooth in particular grants access to
+# the whole host system D-Bus (not just bluez), so these default off.
+truthy() {
+  case "${1:-}" in
+    1|true|True|TRUE|yes|Yes|YES|on|On|ON)
+      return 0
+      ;;
+  esac
+  return 1
+}
+
+audio_enabled() {
+  truthy "${SANDBOX_AUDIO:-}"
+}
+
+bluetooth_enabled() {
+  truthy "${SANDBOX_BLUETOOTH:-}"
+}
+
+battery_enabled() {
+  truthy "${SANDBOX_BATTERY:-}"
+}
+
 container_forge_url() {
   local network_mode
 
