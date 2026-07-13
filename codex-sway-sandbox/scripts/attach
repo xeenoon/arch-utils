@@ -12,12 +12,12 @@ usage:
   ./scripts/attach detach [instance]
   ./scripts/attach status [instance]
 
-Puts a sandbox's sway desktop fullscreen onto a real host monitor as a
-NATIVE window -- no VNC in the loop. The sandbox's sway runs a second,
+Puts a sandbox's sway desktop into a monitor-filling borderless NATIVE
+window -- no VNC in the loop. The sandbox's sway runs a second,
 windowless wayland backend against the host compositor (mounted in by
 scripts/start unless --no-host-display); attach asks it to create an output
 there (`swaymsg create_output`), which appears as a window the host sway
-then fullscreens on the chosen output. The sandbox's headless output is
+then fits to the chosen output. The sandbox's headless output is
 disabled so its workspaces move to the monitor, and the http://noVNC view
 is turned OFF while attached (back on at detach). Detach -- `./sandbox
 detach` on the host, `sandbox detach` inside, or just closing the window --
@@ -228,21 +228,38 @@ do_attach() {
     die "sandbox '$NAME' has no host-display channel; recreate it (./sandbox kill $NAME; ./sandbox $NAME) after rebuilding the image (./scripts/build)"
   fi
 
-  swaymsg "[con_id=$con_id] move container to output '$OUTPUT', fullscreen enable" >/dev/null 2>&1 \
-    || echo "warning: could not auto-fullscreen the sandbox window on '$OUTPUT'; place it manually" >&2
   # Render the nested desktop as a proper integer-HiDPI Wayland client. The
   # patched wlroots backend declares buffer_scale=2 to the host, so a 2x buffer
   # maps exactly onto the host output's logical rect instead of being linearly
   # interpolated (the source of blurry text). The guest output also uses scale
   # 2, preserving the host-sized logical UI rather than zooming it in. Re-assert
-  # until the nested compositor has processed the fullscreen configure.
+  # until the nested compositor has processed the monitor-sized configure.
   # Persist the physical mode as DISPLAY_SIZE so detach and later boots keep
   # using the resolution of the most recently attached monitor.
-  local mode_w mode_h rect_w rect_h render_w render_h wl_output
-  read -r mode_w mode_h rect_w rect_h < <(swaymsg -t get_outputs -r \
+  local mode_w mode_h rect_x rect_y rect_w rect_h render_w render_h wl_output
+  read -r mode_w mode_h rect_x rect_y rect_w rect_h < <(swaymsg -t get_outputs -r \
     | jq -r --arg n "$OUTPUT" \
-        '.[] | select(.name == $n) | "\(.current_mode.width) \(.current_mode.height) \(.rect.width) \(.rect.height)"')
+        '.[] | select(.name == $n) | "\(.current_mode.width) \(.current_mode.height) \(.rect.x) \(.rect.y) \(.rect.width) \(.rect.height)"')
   if [[ -n "${mode_w:-}" && -n "${mode_h:-}" && -n "${rect_w:-}" && -n "${rect_h:-}" ]]; then
+    # A true Sway fullscreen container covers TOP layer-shell surfaces. Use a
+    # monitor-sized borderless floating container instead: it looks fullscreen,
+    # while normal popups remain above it and waybar's OVERLAY layer remains
+    # above the popups.
+    swaymsg "[con_id=$con_id] move container to output '$OUTPUT', floating enable, border none, resize set width ${rect_w}px height ${rect_h}px, move position ${rect_x}px ${rect_y}px, focus" >/dev/null 2>&1 \
+      || echo "warning: could not fit the sandbox window to '$OUTPUT'; place it manually" >&2
+    # wlroots' nested XDG surface can report a non-zero window-geometry inset
+    # (9px with the current backend). Sway's first absolute move positions that
+    # geometry rather than the outer surface, leaving the surface shifted. Read
+    # the actual container rect and compensate so it covers the monitor exactly.
+    local placed_x placed_y corrected_x corrected_y
+    read -r placed_x placed_y < <(swaymsg -t get_tree -r \
+      | jq -r --argjson id "$con_id" \
+          '[.. | objects | select(.id? == $id)][0] | "\(.rect.x) \(.rect.y)"')
+    if [[ "${placed_x:-}" =~ ^-?[0-9]+$ && "${placed_y:-}" =~ ^-?[0-9]+$ ]]; then
+      corrected_x=$((2 * rect_x - placed_x))
+      corrected_y=$((2 * rect_y - placed_y))
+      swaymsg "[con_id=$con_id] move position ${corrected_x}px ${corrected_y}px" >/dev/null 2>&1 || true
+    fi
     render_w=$((rect_w * 2))
     render_h=$((rect_h * 2))
     wl_output="$(sandbox_ssh "swaymsg -t get_outputs -r" 2>/dev/null \

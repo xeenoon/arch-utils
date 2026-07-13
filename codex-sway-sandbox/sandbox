@@ -18,8 +18,8 @@ usage:
   ./sandbox [options] <dir>       open an agent on a git repo: fresh sandbox, clone,
                                    inject AGENTS.md, ssh in and pick claude/codex
   ./sandbox [options] [instance]  create/reuse a named sandbox and ssh in
-  ./sandbox attach [instance]     put the sandbox desktop fullscreen on a host monitor
-                                   as a native window, no VNC (--output <name> to pick
+  ./sandbox attach [instance]     put the sandbox desktop in a monitor-filling native
+                                   window, no VNC (--output <name> to pick
                                    one; defaults to the focused output). The http://
                                    browser view is off while attached.
   ./sandbox detach [instance]     release the monitor and turn the browser view back

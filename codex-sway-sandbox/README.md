@@ -4,7 +4,7 @@ This gives you a reusable `sway` desktop sandbox inside Podman with:
 
 - one headless `sway` output
 - browser access through `noVNC`
-- native fullscreen attach of the desktop onto a host monitor (`./sandbox attach`)
+- native monitor-filling attach of the desktop (`./sandbox attach`)
 - `wtype` (keyboard) and `wlpointer` (cursor/clicks) for scripting the headless seat
 - SSH or local exec access to the sandbox shell
 - one-way clipboard export from sandbox to host
@@ -193,9 +193,9 @@ imports your host clipboard into the sandbox.
 
 ## Monitor View (attach / detach)
 
-The browser view is not the only way in: the whole sandbox desktop can be put
-fullscreen onto a real host monitor as a **native window — no VNC in the
-loop** — and released again without stopping anything.
+The browser view is not the only way in: the whole sandbox desktop can fill a
+real host monitor as a **borderless native window — no VNC in the loop** — and
+be released again without stopping anything.
 
 ```bash
 ./sandbox attach                 # put the default sandbox on the focused output
@@ -214,8 +214,10 @@ mounted in (`--no-host-display` to opt out), and sway inside boots with a
 second, initially windowless wayland backend against it next to the headless
 one. `attach` asks that sway for a new output (`swaymsg create_output`), which
 materializes as a native window on the host compositor; the host sway then
-moves it to the chosen output and fullscreens it, and the sandbox's headless
-output is disabled so all workspaces land on the monitor. Frames are handed
+makes it a borderless floating window covering the chosen output, and the
+sandbox's headless output is disabled so all workspaces land on the monitor.
+Unlike compositor fullscreen, this keeps normal TOP popups above the sandbox
+and waybar's OVERLAY layer above the popups. Frames are handed
 over as wayland buffers and input goes in directly — none of the
 encode/stream/decode latency of the VNC path.
 
