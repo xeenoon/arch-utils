@@ -106,7 +106,6 @@ restart_sandbox_waybar() {
     done
     mkdir -p /tmp/sandbox-logs
     nohup waybar -b mainbar </dev/null >/tmp/sandbox-logs/waybar-main.log 2>&1 &
-    nohup waybar -b bottombar </dev/null >/tmp/sandbox-logs/waybar-bottom.log 2>&1 &
   ' >/dev/null 2>&1 || true
 }
 

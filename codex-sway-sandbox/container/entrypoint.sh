@@ -14,6 +14,7 @@ export SWAYSOCK="${SWAYSOCK:-$XDG_RUNTIME_DIR/sway-ipc.sock}"
 export SWAY_DISPLAY_SIZE="${SWAY_DISPLAY_SIZE:-1600x900}"
 export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
 export SANDBOX_PROFILE="${SANDBOX_PROFILE:-desktop-manager}"
+export SANDBOX_SESSION=1
 export SANDBOX_DESKTOP_MANAGER_DIR="${SANDBOX_DESKTOP_MANAGER_DIR:-/opt/desktop-manager}"
 export SANDBOX_WEB_LISTEN_PORT="${SANDBOX_WEB_LISTEN_PORT:-6080}"
 export SANDBOX_VNC_LISTEN_PORT="${SANDBOX_VNC_LISTEN_PORT:-5900}"
@@ -122,11 +123,13 @@ for bar in config:
     tray = bar.get("group/tray")
     if not tray:
         continue
-    hidden = {"custom/keepass"}
+    hidden = {"custom/keepass", "custom/launcher", "custom/brightness"}
     if not battery_enabled:
         hidden.add("custom/battery")
     tray["modules"] = [module for module in tray.get("modules", [])
                        if module not in hidden]
+# The sandbox's bottom bar contains only the host-oriented date/time display.
+config = [bar for bar in config if bar.get("id") != "bottombar"]
 with open(path, "w", encoding="utf-8") as stream:
     json.dump(config, stream, indent=2)
     stream.write("\n")
@@ -178,6 +181,7 @@ XDG_SESSION_TYPE=$XDG_SESSION_TYPE
 SANDBOX_WEB_LISTEN_PORT=$SANDBOX_WEB_LISTEN_PORT
 SANDBOX_VNC_LISTEN_PORT=$SANDBOX_VNC_LISTEN_PORT
 SANDBOX_SSH_LISTEN_PORT=$SANDBOX_SSH_LISTEN_PORT
+SANDBOX_SESSION=$SANDBOX_SESSION
 SANDBOX_BATTERY=${SANDBOX_BATTERY:-0}
 SANDBOX_WIFI=${SANDBOX_WIFI:-0}
 EOF

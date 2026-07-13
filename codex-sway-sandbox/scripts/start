@@ -68,6 +68,7 @@ fi
 # stale container is recovered instead of being handed back as if healthy.
 if container_responsive "$CONTAINER_NAME"; then
   "$SCRIPT_DIR/clipboard" start "$NAME"
+  "$SCRIPT_DIR/session-control" start "$NAME"
   printf 'instance=%s\nbrowser=http://127.0.0.1:%s/vnc.html?autoconnect=true&resize=scale\nvnc=127.0.0.1:%s\nssh=sandbox@127.0.0.1:%s\n' \
     "$INSTANCE_NAME" "$WEB_PORT" "$VNC_PORT" "$SSH_PORT"
   exit 0
@@ -209,6 +210,7 @@ podman_cmd run \
   "${mount_args[@]}" \
   --env SANDBOX_DESKTOP_MANAGER_DIR=/opt/desktop-manager \
   --env SANDBOX_PROFILE="$PROFILE" \
+  --env SANDBOX_SESSION=1 \
   --env SANDBOX_BATTERY="${SANDBOX_BATTERY:-0}" \
   --env SANDBOX_WIFI="${SANDBOX_WIFI:-0}" \
   --env SANDBOX_WEB_LISTEN_PORT="$WEB_PORT" \
@@ -218,6 +220,7 @@ podman_cmd run \
   "$TARGET_IMAGE"
 
 "$SCRIPT_DIR/clipboard" start "$NAME"
+"$SCRIPT_DIR/session-control" start "$NAME"
 
 printf 'instance=%s\nbrowser=http://127.0.0.1:%s/vnc.html?autoconnect=true&resize=scale\nvnc=127.0.0.1:%s\nssh=sandbox@127.0.0.1:%s\n' \
   "$INSTANCE_NAME" "$WEB_PORT" "$VNC_PORT" "$SSH_PORT"

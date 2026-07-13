@@ -48,6 +48,7 @@ case "$ACTION" in
       || { echo "sandbox '$NAME' stopped unsafely and cannot be resumed" >&2; exit 1; }
     podman_cmd unpause "$CONTAINER_NAME" >/dev/null
     "$SCRIPT_DIR/clipboard" start "$NAME"
+    "$SCRIPT_DIR/session-control" start "$NAME"
     echo "running=$NAME"
     ;;
   *)
