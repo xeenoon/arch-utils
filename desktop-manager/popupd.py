@@ -55,9 +55,9 @@ LOG_PREFIX = "popupd:"
 METRICS_PATH = os.environ.get("POPUPD_METRICS", "")
 
 POPUP_NAMES = ("launcher", "keepass", "volume", "brightness", "wifi",
-               "bluetooth", "battery", "power")
+               "bluetooth", "battery", "power", "sandbox")
 PREBUILT = ("launcher", "volume", "brightness", "power")
-TRANSIENT = ("wifi", "bluetooth", "battery", "keepass")
+TRANSIENT = ("wifi", "bluetooth", "battery", "keepass", "sandbox")
 ENABLE_WALLPAPER = True
 
 
@@ -117,6 +117,9 @@ def build_window(name: str):
     elif name == "power":
         import power_popup
         win = power_popup.PowerPopup(args)
+    elif name == "sandbox":
+        import sandbox_popup
+        win = sandbox_popup.SandboxPopup(args)
     else:
         raise ValueError(f"unknown popup: {name}")
 
@@ -211,7 +214,7 @@ def clear_active() -> None:
 # ---------------------------------------------------------------------------
 
 MODULE_NAMES = ("launcher", "keepass", "bluetooth", "wifi", "volume",
-                "brightness", "battery", "power")
+                "brightness", "battery", "power", "sandbox")
 # literal glyphs (copied from the old waybar config) — codepoint
 # escapes already caused one wrong-icon bug
 MODULE_ICON = {
@@ -221,6 +224,7 @@ MODULE_ICON = {
     "volume": "󰕾",
     "brightness": "󰃠",
     "power": "󰐥",
+    "sandbox": "󰆧",
 }
 BATTERY_ICONS = ["󰁺", "󰁻", "󰁼", "󰁽", "󰁾", "󰁿", "󰂀", "󰂁", "󰂂", "󰁹"]
 BATTERY_CHARGING_ICON = "󰂄"
@@ -428,6 +432,13 @@ def hide_others(current: str) -> None:
 def show_popup(name: str, flash: bool) -> None:
     set_active(name)
     hide_others(name)
+    # For transients the bar must be told to show BEFORE the window is
+    # built: their bar watch polls from the constructor, and one glimpse of
+    # a hidden bar closes the popup. The first build is slow enough (module
+    # imports) to mask that race; rebuilds are ~30ms and lose it -- the
+    # popup then only ever appears on its first open.
+    if name in TRANSIENT:
+        sway_bar("show")
     win = ensure_window(name)
     install_css(win)
     if name == "launcher":
@@ -439,7 +450,6 @@ def show_popup(name: str, flash: bool) -> None:
         elif not popup_is_visible(name):
             win.toggle_signal()  # shows persistent (no flash deadline)
     else:
-        sway_bar("show")
         win.show_all()
 
 

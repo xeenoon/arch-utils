@@ -62,17 +62,18 @@ tooltip {
   border-radius: 0px 15px 15px 0px;
 }
 
-#custom-keepass, #custom-launcher, #custom-bluetooth, #custom-wifi,
-#custom-volume, #custom-brightness, #custom-battery, #custom-power {
+#custom-keepass, #custom-launcher, #custom-sandbox, #custom-bluetooth,
+#custom-wifi, #custom-volume, #custom-brightness, #custom-battery,
+#custom-power {
   padding: 0 7px;
   margin: 3px 1px;
   background: transparent;
   border-radius: 7px;
 }
 
-#custom-keepass.active, #custom-launcher.active, #custom-bluetooth.active,
-#custom-wifi.active, #custom-volume.active, #custom-brightness.active,
-#custom-battery.active, #custom-power.active {
+#custom-keepass.active, #custom-launcher.active, #custom-sandbox.active,
+#custom-bluetooth.active, #custom-wifi.active, #custom-volume.active,
+#custom-brightness.active, #custom-battery.active, #custom-power.active {
   background: #343748;
 }
 
