@@ -432,6 +432,13 @@ def hide_others(current: str) -> None:
 def show_popup(name: str, flash: bool) -> None:
     set_active(name)
     hide_others(name)
+    # For transients the bar must be told to show BEFORE the window is
+    # built: their bar watch polls from the constructor, and one glimpse of
+    # a hidden bar closes the popup. The first build is slow enough (module
+    # imports) to mask that race; rebuilds are ~30ms and lose it -- the
+    # popup then only ever appears on its first open.
+    if name in TRANSIENT:
+        sway_bar("show")
     win = ensure_window(name)
     install_css(win)
     if name == "launcher":
@@ -443,7 +450,6 @@ def show_popup(name: str, flash: bool) -> None:
         elif not popup_is_visible(name):
             win.toggle_signal()  # shows persistent (no flash deadline)
     else:
-        sway_bar("show")
         win.show_all()
 
 

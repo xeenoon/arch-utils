@@ -184,6 +184,13 @@ def pid_alive(pid_path: str) -> bool:
         return False
 
 
+def known_instance_names() -> list:
+    try:
+        return sorted(os.listdir(instances_root()))
+    except OSError:
+        return []
+
+
 def instance_attached(name: str) -> bool:
     # Mirrors scripts/attach's own bookkeeping: a live watch process plus its
     # state file mean an attach session is active.
@@ -196,11 +203,7 @@ def instance_attached(name: str) -> bool:
 
 def load_instances() -> list:
     instances = []
-    try:
-        names = sorted(os.listdir(instances_root()))
-    except OSError:
-        return instances
-    for name in names:
+    for name in known_instance_names():
         env_path = os.path.join(instance_dir(name), "meta", "instance.env")
         if not os.path.isfile(env_path):
             continue
@@ -297,11 +300,19 @@ class SandboxPopup(Gtk.Window):
             self.set_visual(visual)
 
         GtkLayerShell.init_for_window(self)
-        # OVERLAY, not TOP like the other popups: an attached sandbox is a
-        # fullscreen window, which covers the TOP layer -- and switching or
-        # detaching sandboxes is exactly what this popup is for. The waybar
-        # itself is on overlay too, so the pair stays usable while attached.
-        GtkLayerShell.set_layer(self, GtkLayerShell.Layer.OVERLAY)
+        # TOP like the other popups, so the shell's shoulder tucks under the
+        # waybar (overlay would stack on top of the bar and paint over it).
+        # Except while a sandbox is attached: that is a fullscreen window,
+        # which covers the TOP layer -- and switching or detaching is exactly
+        # what this popup is for then. Transients are rebuilt on every open,
+        # so the choice is re-made each time; when on overlay the window sits
+        # fully below the bar instead of tucking under it (see
+        # position_window), since nothing hides the shoulder up there.
+        self._overlay = any(instance_attached(name) for name in known_instance_names())
+        GtkLayerShell.set_layer(
+            self,
+            GtkLayerShell.Layer.OVERLAY if self._overlay else GtkLayerShell.Layer.TOP,
+        )
         GtkLayerShell.set_keyboard_mode(self, GtkLayerShell.KeyboardMode.ON_DEMAND)
         GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.TOP, True)
         GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.LEFT, True)
@@ -481,7 +492,9 @@ class SandboxPopup(Gtk.Window):
             if rect:
                 ox, oy, ow, _oh = rect
                 x = ox + (ow // 2) - (WINDOW_WIDTH // 2)
-                y = oy + BAR_HEIGHT - 10
+                # On TOP the shoulder tucks under the bar; on overlay the
+                # popup would paint over the bar instead, so start below it.
+                y = oy + (BAR_HEIGHT + 2 if self._overlay else BAR_HEIGHT - 10)
             else:
                 x, y = current_pointer_position()
         else:
@@ -497,6 +510,10 @@ class SandboxPopup(Gtk.Window):
         threading.Thread(target=self._bar_watch_worker, daemon=True).start()
 
     def _bar_watch_worker(self):
+        # popupd issues its async `bar show` right before building this
+        # window; give it a beat to land before the first visibility check
+        # can conclude the bar is hidden and close a popup that just opened.
+        time.sleep(0.4)
         while not self._closing:
             if os.path.exists(ACTIVE_FILE):
                 try:
@@ -705,7 +722,15 @@ class SandboxPopup(Gtk.Window):
             message = result.stderr.strip() or result.stdout.strip() or "unknown error"
             print(f"sandbox-popup: {action} {name} failed: {message}", flush=True)
         elif action == "attach":
-            # The sandbox is now fullscreen on this output; get out of its way.
+            # The sandbox is now fullscreen on this output; get out of its
+            # way. Hide the bar too: opening this popup set hidden_state
+            # "show", and a self-closing popup is the one path where nothing
+            # else puts it back -- the bar would stay pinned over the
+            # attached sandbox no matter what the modifier key does.
+            subprocess.Popen(
+                ["swaymsg", f"bar {BAR_ID} hidden_state hide"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
             GLib.idle_add(self.close)
             return GLib.SOURCE_REMOVE
         self.refresh_instances()
