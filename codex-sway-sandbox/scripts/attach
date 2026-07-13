@@ -220,6 +220,24 @@ do_attach() {
 
   swaymsg "[con_id=$con_id] move container to output '$OUTPUT', fullscreen enable" >/dev/null 2>&1 \
     || echo "warning: could not auto-fullscreen the sandbox window on '$OUTPUT'; place it manually" >&2
+  # Match the sandbox's nested output to the real monitor's logical size.
+  # Without this the sandbox desktop stays at the instance's configured
+  # headless size (default 1600x900) and gets stretched over whatever
+  # monitor it lands on -- wrong aspect, blurry. The monitor's logical
+  # rect (its physical mode divided by the host's scale) makes the
+  # fullscreen window fit the output exactly. Scale is left at 1: matching
+  # the host's fractional scale instead makes wlroots pick oversized (2x)
+  # cursor textures inside the sandbox.
+  local rect_w rect_h wl_output
+  read -r rect_w rect_h < <(swaymsg -t get_outputs -r \
+    | jq -r --arg n "$OUTPUT" \
+        '.[] | select(.name == $n) | "\(.rect.width) \(.rect.height)"')
+  wl_output="$(sandbox_ssh "swaymsg -t get_outputs -r" 2>/dev/null \
+    | jq -r '[.[] | select(.name | startswith("WL-"))][0].name // empty')"
+  if [[ -n "$wl_output" && -n "${rect_w:-}" && -n "${rect_h:-}" ]]; then
+    sandbox_swaymsg "output $wl_output mode --custom ${rect_w}x${rect_h}" >/dev/null 2>&1 \
+      || echo "warning: could not set sandbox output mode ${rect_w}x${rect_h}" >&2
+  fi
   # With the monitor window up, move the desktop onto it and go dark on the
   # remote view: workspaces evacuate to the native output when the headless
   # one is disabled, and stopping sandbox-view turns off http:// (and raw
