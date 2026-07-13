@@ -110,6 +110,27 @@ prepare_desktop_manager_profile() {
   fi
 
   "$SANDBOX_DESKTOP_MANAGER_DIR/deploy.sh" > /tmp/sandbox-logs/deploy.log 2>&1
+  python3 - "$HOME/.config/waybar/config" "${SANDBOX_BATTERY:-0}" <<'PY'
+import json
+import sys
+
+path = sys.argv[1]
+battery_enabled = sys.argv[2].lower() in {"1", "true", "yes", "on"}
+with open(path, encoding="utf-8") as stream:
+    config = json.load(stream)
+for bar in config:
+    tray = bar.get("group/tray")
+    if not tray:
+        continue
+    hidden = {"custom/keepass"}
+    if not battery_enabled:
+        hidden.add("custom/battery")
+    tray["modules"] = [module for module in tray.get("modules", [])
+                       if module not in hidden]
+with open(path, "w", encoding="utf-8") as stream:
+    json.dump(config, stream, indent=2)
+    stream.write("\n")
+PY
   if ! grep -Fq "$HOME/.config/sway/sandbox-headless.conf" "$HOME/.config/sway/config"; then
     printf '\ninclude %s\n' "$HOME/.config/sway/sandbox-headless.conf" >> "$HOME/.config/sway/config"
   fi
@@ -157,6 +178,8 @@ XDG_SESSION_TYPE=$XDG_SESSION_TYPE
 SANDBOX_WEB_LISTEN_PORT=$SANDBOX_WEB_LISTEN_PORT
 SANDBOX_VNC_LISTEN_PORT=$SANDBOX_VNC_LISTEN_PORT
 SANDBOX_SSH_LISTEN_PORT=$SANDBOX_SSH_LISTEN_PORT
+SANDBOX_BATTERY=${SANDBOX_BATTERY:-0}
+SANDBOX_WIFI=${SANDBOX_WIFI:-0}
 EOF
     [[ -n "${PIPEWIRE_REMOTE:-}" ]] && echo "PIPEWIRE_REMOTE=$PIPEWIRE_REMOTE"
     [[ -n "${PULSE_SERVER:-}" ]] && echo "PULSE_SERVER=$PULSE_SERVER"

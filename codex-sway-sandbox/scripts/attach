@@ -196,6 +196,7 @@ cleanup_attach() {
   fi
   restart_sandbox_waybar
   sandbox_ssh "sandbox-view start" >/dev/null 2>&1 || true
+  "$SCRIPT_DIR/clipboard" start "$NAME" >/dev/null 2>&1 || true
   rm -f "$STATE_FILE" "$WATCH_PID_FILE"
 }
 
@@ -350,6 +351,8 @@ CON_ID=$con_id
 GUEST_OUTPUT=$wl_output
 RESTORE_SIZE=$DISPLAY_SIZE
 EOF
+
+  "$SCRIPT_DIR/clipboard" share "$NAME" >/dev/null 2>&1 || true
 
   nohup "$0" __watch "$NAME" >>"$LOG_FILE" 2>&1 </dev/null &
   echo $! > "$WATCH_PID_FILE"

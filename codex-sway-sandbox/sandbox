@@ -53,6 +53,9 @@ options (apply to the create/reuse forms above):
   --bluetooth                   pass through the host's system D-Bus so bluez
                                  tools work (off by default; grants access to
                                  the whole system bus, not just bluetooth)
+  --wifi                        pass through the host's NetworkManager over
+                                 system D-Bus, allowing nmcli and the Wi-Fi
+                                 popup to view/change host networks (off by default)
   --battery                     mount /sys/class/power_supply read-only, for
                                  battery/AC status (off by default)
   --wine                        boot the Wine-enabled image variant, for
@@ -78,6 +81,7 @@ container_user_opt=""
 no_ssh_opt=""
 audio_opt=""
 bluetooth_opt=""
+wifi_opt=""
 battery_opt=""
 wine_opt=""
 host_display_opt=""
@@ -105,6 +109,7 @@ while [[ $# -gt 0 ]]; do
     --no-ssh) no_ssh_opt=1; shift ;;
     --audio) audio_opt=1; shift ;;
     --bluetooth) bluetooth_opt=1; shift ;;
+    --wifi) wifi_opt=1; shift ;;
     --battery) battery_opt=1; shift ;;
     --wine) wine_opt=1; shift ;;
     --no-host-display) host_display_opt=0; shift ;;
@@ -130,6 +135,7 @@ set -- "${args[@]}"
 [[ -n "$no_ssh_opt" ]] && export SANDBOX_NO_SSH=1
 [[ -n "$audio_opt" ]] && export SANDBOX_AUDIO=1
 [[ -n "$bluetooth_opt" ]] && export SANDBOX_BLUETOOTH=1
+[[ -n "$wifi_opt" ]] && export SANDBOX_WIFI=1
 [[ -n "$battery_opt" ]] && export SANDBOX_BATTERY=1
 [[ -n "$wine_opt" ]] && export SANDBOX_WINE=1
 [[ -n "$host_display_opt" ]] && export SANDBOX_HOST_DISPLAY="$host_display_opt"

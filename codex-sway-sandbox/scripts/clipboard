@@ -9,6 +9,7 @@ usage() {
   cat <<'EOF'
 usage:
   ./scripts/clipboard start [instance]
+  ./scripts/clipboard share [instance]
   ./scripts/clipboard stop [instance]
   ./scripts/clipboard status [instance]
 EOF
@@ -21,6 +22,7 @@ load_instance_env "$NAME"
 
 META_DIR="$(instance_meta_dir "$NAME")"
 PID_FILE="$META_DIR/clipboard-sync.pid"
+MODE_FILE="$META_DIR/clipboard-sync.mode"
 LOG_FILE="$META_DIR/clipboard-sync.log"
 KNOWN_HOSTS="$META_DIR/known_hosts"
 CLIENT_KEY="$(instance_dir "$NAME")/ssh/client_ed25519"
@@ -29,6 +31,9 @@ ssh_opts=(
   -i "$CLIENT_KEY"
   -o BatchMode=yes
   -o ConnectTimeout=2
+  -o ControlMaster=auto
+  -o ControlPersist=30
+  -o "ControlPath=/tmp/codex-sandbox-clipboard-$SSH_PORT"
   -o IdentitiesOnly=yes
   -o StrictHostKeyChecking=accept-new
   -o UserKnownHostsFile="$KNOWN_HOSTS"
@@ -38,7 +43,8 @@ ssh_opts=(
 bridge_prereqs_met() {
   command -v ssh >/dev/null 2>&1 || return 1
   command -v wl-copy >/dev/null 2>&1 || return 1
-  command -v base64 >/dev/null 2>&1 || return 1
+  command -v wl-paste >/dev/null 2>&1 || return 1
+  command -v sha256sum >/dev/null 2>&1 || return 1
   [[ -n "${WAYLAND_DISPLAY:-}" || -n "${DISPLAY:-}" ]] || return 1
 }
 
@@ -58,27 +64,124 @@ bridge_running() {
   [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
 }
 
-run_loop() {
-  local last_clipboard_b64=""
-  local failed_polls=0
-  local remote_clipboard_b64
+choose_mime() {
+  local types="$1" candidate
+  # Prefer the interoperable representation of each clipboard category.
+  # wl-copy adds the standard text aliases when given a text MIME type.
+  for candidate in \
+    'image/png' 'image/jpeg' 'image/webp' 'image/gif' \
+    'text/uri-list' 'text/plain;charset=utf-8' 'text/plain' 'UTF8_STRING'; do
+    grep -Fxq "$candidate" <<<"$types" && {
+      printf '%s\n' "$candidate"
+      return 0
+    }
+  done
+  while IFS= read -r candidate; do
+    case "$candidate" in
+      ''|SAVE_TARGETS|TARGETS|MULTIPLE|TIMESTAMP) ;;
+      *) printf '%s\n' "$candidate"; return 0 ;;
+    esac
+  done <<<"$types"
+  return 1
+}
 
-  printf '[%s] clipboard bridge started for %s\n' "$(date --iso-8601=seconds)" "$NAME"
+quote_remote() {
+  printf '%q' "$1"
+}
+
+local_signature() {
+  local types mime hash
+  types="$(wl-paste --list-types 2>/dev/null)" || return 1
+  mime="$(choose_mime "$types")" || return 1
+  hash="$(wl-paste --type "$mime" 2>/dev/null | sha256sum | cut -d ' ' -f1)" || return 1
+  printf '%s\t%s\n' "$mime" "$hash"
+}
+
+remote_signature() {
+  local types mime quoted hash
+  types="$(ssh "${ssh_opts[@]}" sandbox@127.0.0.1 \
+    'wl-paste --list-types 2>/dev/null' 2>/dev/null)" || return 1
+  mime="$(choose_mime "$types")" || return 1
+  quoted="$(quote_remote "$mime")"
+  hash="$(ssh "${ssh_opts[@]}" sandbox@127.0.0.1 \
+    "set -o pipefail; wl-paste --type $quoted 2>/dev/null | sha256sum | cut -d ' ' -f1" \
+    2>/dev/null)" || return 1
+  printf '%s\t%s\n' "$mime" "$hash"
+}
+
+signature_mime() {
+  printf '%s' "${1%%$'\t'*}"
+}
+
+copy_local_to_remote() {
+  local mime quoted
+  mime="$(signature_mime "$1")"
+  quoted="$(quote_remote "$mime")"
+  wl-paste --type "$mime" 2>/dev/null \
+    | ssh "${ssh_opts[@]}" sandbox@127.0.0.1 \
+      "tmp=\$(mktemp) || exit 1; cat >\"\$tmp\"; \
+       nohup bash -c 'wl-copy --type \"\$1\" <\"\$2\"; rm -f \"\$2\"' \
+       _ $quoted \"\$tmp\" </dev/null >/dev/null 2>&1 &" 2>/dev/null
+}
+
+copy_remote_to_local() {
+  local mime quoted
+  mime="$(signature_mime "$1")"
+  quoted="$(quote_remote "$mime")"
+  ssh "${ssh_opts[@]}" sandbox@127.0.0.1 \
+    "wl-paste --type $quoted 2>/dev/null" 2>/dev/null \
+    | wl-copy --type "$mime"
+}
+
+push_local_clipboard() {
+  local signature
+  # wl-paste --watch provides the selected payload on stdin. Drain that copy,
+  # then read the preferred MIME directly so images and text use one path.
+  cat >/dev/null || true
+  signature="$(local_signature || true)"
+  [[ -n "$signature" ]] && copy_local_to_remote "$signature"
+}
+
+run_loop() {
+  local mode="${1:-export}"
+  local last_local="" last_remote=""
+  local current_local current_remote
+  local failed_polls=0
+
+  printf '[%s] clipboard bridge started for %s (%s)\n' \
+    "$(date --iso-8601=seconds)" "$NAME" "$mode"
+
+  current_local="$(local_signature || true)"
+  current_remote="$(remote_signature || true)"
+  if [[ "$mode" == "share" && -n "$current_local" ]]; then
+    copy_local_to_remote "$current_local" || true
+    sleep 0.1
+    current_remote="$(remote_signature || true)"
+  elif [[ "$mode" == "share" && -n "$current_remote" ]]; then
+    copy_remote_to_local "$current_remote" || true
+    sleep 0.1
+    current_local="$(local_signature || true)"
+  elif [[ "$mode" == "export" && -n "$current_remote" ]]; then
+    copy_remote_to_local "$current_remote" || true
+    sleep 0.1
+    current_local="$(local_signature || true)"
+  fi
+  last_local="$current_local"
+  last_remote="$current_remote"
+
+  local watcher_pid=""
+  if [[ "$mode" == "share" ]]; then
+    wl-paste --watch "$0" __push-local "$NAME" >/dev/null 2>&1 &
+    watcher_pid=$!
+    trap 'kill "$watcher_pid" 2>/dev/null || true' EXIT
+  fi
 
   while true; do
-    remote_clipboard_b64="$(
-      ssh "${ssh_opts[@]}" sandbox@127.0.0.1 \
-        "wl-paste --type text 2>/dev/null | base64 -w0" \
-        2>/dev/null || true
-    )"
+    current_local="$(local_signature || true)"
+    current_remote="$(remote_signature || true)"
 
-    if [[ -n "$remote_clipboard_b64" ]]; then
+    if [[ -n "$current_remote" ]]; then
       failed_polls=0
-      if [[ "$remote_clipboard_b64" != "$last_clipboard_b64" ]]; then
-        if printf '%s' "$remote_clipboard_b64" | base64 -d | wl-copy --type text/plain;charset=utf-8; then
-          last_clipboard_b64="$remote_clipboard_b64"
-        fi
-      fi
     else
       ((failed_polls += 1))
       if (( failed_polls >= 5 )) && ! container_running; then
@@ -87,15 +190,40 @@ run_loop() {
       fi
     fi
 
+    if [[ "$mode" == "share" && -n "$current_local" \
+        && "$current_local" != "$last_local" \
+        && "$current_remote" == "$last_remote" ]]; then
+      if copy_local_to_remote "$current_local"; then
+        last_local="$current_local"
+        sleep 0.1
+        last_remote="$(remote_signature || true)"
+      fi
+    elif [[ -n "$current_remote" && "$current_remote" != "$last_remote" ]]; then
+      if copy_remote_to_local "$current_remote"; then
+        last_remote="$current_remote"
+        sleep 0.1
+        last_local="$(local_signature || true)"
+      fi
+    else
+      # Host-only changes are intentionally ignored in detached/export mode.
+      if [[ "$mode" == "export" ]]; then
+        last_local="$current_local"
+      fi
+    fi
+
     sleep 0.3
   done
 }
 
 start_bridge() {
+  local mode="${1:-export}"
   mkdir -p "$META_DIR"
 
   if bridge_running; then
-    return 0
+    if [[ "$(cat "$MODE_FILE" 2>/dev/null || true)" == "$mode" ]]; then
+      return 0
+    fi
+    stop_bridge
   fi
 
   if ! container_running; then
@@ -103,12 +231,13 @@ start_bridge() {
   fi
 
   if ! bridge_prereqs_met; then
-    printf '[%s] clipboard bridge skipped for %s (missing ssh/wl-copy/base64 or no display session)\n' \
+    printf '[%s] clipboard bridge skipped for %s (missing ssh/wl-clipboard/sha256sum or no display session)\n' \
       "$(date --iso-8601=seconds)" "$NAME" >> "$LOG_FILE"
     return 0
   fi
 
-  nohup "$0" __run-loop "$NAME" >> "$LOG_FILE" 2>&1 </dev/null &
+  printf '%s\n' "$mode" > "$MODE_FILE"
+  nohup "$0" __run-loop "$NAME" "$mode" >> "$LOG_FILE" 2>&1 </dev/null &
   echo "$!" > "$PID_FILE"
 }
 
@@ -117,24 +246,34 @@ stop_bridge() {
   pid="$(bridge_pid)"
   if [[ -n "$pid" ]]; then
     kill "$pid" 2>/dev/null || true
-    rm -f "$PID_FILE"
+    for _ in $(seq 1 20); do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.05
+    done
   fi
+  rm -f "$PID_FILE" "$MODE_FILE"
 }
 
 status_bridge() {
   if bridge_running; then
-    printf 'running %s\n' "$(bridge_pid)"
+    printf 'running %s (%s)\n' "$(bridge_pid)" "$(cat "$MODE_FILE" 2>/dev/null || echo export)"
     return 0
   fi
   printf 'stopped\n'
 }
 
 case "$ACTION" in
+  __push-local)
+    push_local_clipboard
+    ;;
   __run-loop)
-    run_loop
+    run_loop "${3:-export}"
     ;;
   start)
-    start_bridge
+    start_bridge export
+    ;;
+  share)
+    start_bridge share
     ;;
   stop)
     stop_bridge
