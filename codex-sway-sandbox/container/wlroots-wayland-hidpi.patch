@@ -71,3 +71,51 @@ index 8594f34c..bd260e6b 100644
  
  	wlr_output_init(wlr_output, &backend->backend, &output_impl,
  		backend->event_loop, &state);
+diff --git a/backend/wayland/pointer.c b/backend/wayland/pointer.c
+index 7aad4176..a0b899a1 100644
+--- a/backend/wayland/pointer.c
++++ b/backend/wayland/pointer.c
+@@ -95,5 +95,7 @@
+-		.x = wl_fixed_to_double(sx) / wlr_output->width,
+-		.y = wl_fixed_to_double(sy) / wlr_output->height,
++		.x = wl_fixed_to_double(sx) * 2 /
++			wlr_output->width,
++		.y = wl_fixed_to_double(sy) * 2 /
++			wlr_output->height,
+-	};
++	};
+-	wl_signal_emit_mutable(&pointer->wlr_pointer.events.motion_absolute, &event);
++	wl_signal_emit_mutable(&pointer->wlr_pointer.events.motion_absolute, &event);
+ }
+diff --git a/backend/wayland/seat.c b/backend/wayland/seat.c
+index f15f2361..afff2aad 100644
+--- a/backend/wayland/seat.c
++++ b/backend/wayland/seat.c
+@@ -124,7 +124,9 @@
+-		*sx = wl_fixed_to_double(x) / output->wlr_output.width;
+-		*sy = wl_fixed_to_double(y) / output->wlr_output.height;
++		*sx = wl_fixed_to_double(x) * 2 /
++			output->wlr_output.width;
++		*sy = wl_fixed_to_double(y) * 2 /
++			output->wlr_output.height;
+-		return; // Choose the first output in the list
++		return; // Choose the first output in the list
+-	}
++	}
+-
++
+-	*sx = *sy = 0;
++	*sx = *sy = 0;
+ }
+diff --git a/backend/wayland/tablet_v2.c b/backend/wayland/tablet_v2.c
+index 04e0214c..e57ea190 100644
+--- a/backend/wayland/tablet_v2.c
++++ b/backend/wayland/tablet_v2.c
+@@ -537,3 +537,5 @@
+-	tool->x = wl_fixed_to_double(x) / output->wlr_output.width;
+-	tool->y = wl_fixed_to_double(y) / output->wlr_output.height;
++	tool->x = wl_fixed_to_double(x) * 2 /
++		output->wlr_output.width;
++	tool->y = wl_fixed_to_double(y) * 2 /
++		output->wlr_output.height;
+ }

@@ -94,6 +94,22 @@ sandbox_swaymsg() {
   sandbox_ssh "swaymsg -- '$*'"
 }
 
+# Waybar does not reliably rebuild its input regions when Sway migrates it
+# between a headless output and a hot-plugged nested Wayland output. Start new
+# processes only after that output transition has settled.
+restart_sandbox_waybar() {
+  sandbox_ssh '
+    pkill -x waybar >/dev/null 2>&1 || true
+    for _ in $(seq 1 20); do
+      pgrep -x waybar >/dev/null 2>&1 || break
+      sleep 0.05
+    done
+    mkdir -p /tmp/sandbox-logs
+    nohup waybar -b mainbar </dev/null >/tmp/sandbox-logs/waybar-main.log 2>&1 &
+    nohup waybar -b bottombar </dev/null >/tmp/sandbox-logs/waybar-bottom.log 2>&1 &
+  ' >/dev/null 2>&1 || true
+}
+
 # Focused host output, falling back to the first active one.
 pick_host_output() {
   swaymsg -t get_outputs -r \
@@ -130,24 +146,41 @@ watch_running() {
 # turn the http://noVNC view back on. Safe to call twice and with the
 # container already gone (every step is best-effort).
 cleanup_attach() {
-  local con_id restore_size host_scale host_output
+  local con_id restore_size host_scale host_output guest_output
   con_id="$(state_value CON_ID)"
   restore_size="$(state_value RESTORE_SIZE)"
   host_scale="$(state_value HOST_SCALE)"
   host_output="$(state_value OUTPUT)"
+  guest_output="$(state_value GUEST_OUTPUT)"
   rm -f "$DETACH_FLAG"
-  if [[ -n "$con_id" ]]; then
-    swaymsg "[con_id=$con_id] kill" >/dev/null 2>&1 || true
-  fi
   # Older attach versions changed the host scale and recorded it here. New
   # sessions never touch host output configuration, but retain this restore
   # path so the first detach also repairs stale pre-upgrade state.
   if [[ -n "$host_scale" && -n "$host_output" ]]; then
     swaymsg "output '$host_output' scale $host_scale" >/dev/null 2>&1 || true
   fi
-  # Re-assert the restore until the observed state is actually right rather
-  # than trusting one shot: the native output being torn down concurrently
-  # makes the sandbox's sway reconfigure outputs, so don't race it.
+  # Give workspaces somewhere to move before unplugging the native output.
+  # Closing its host window alone does not remove a wlroots Wayland output,
+  # leaving a stale WL-* output that poisons geometry and input next attach.
+  if [[ -n "$restore_size" ]]; then
+    sandbox_swaymsg "output HEADLESS-1 enable resolution --custom $restore_size" >/dev/null 2>&1 || true
+  fi
+  if [[ -n "$guest_output" ]]; then
+    sandbox_swaymsg "output $guest_output unplug" >/dev/null 2>&1 || true
+  else
+    # Compatibility cleanup for sessions created before GUEST_OUTPUT was
+    # recorded. An unattached sandbox should have no Wayland backend outputs.
+    local stale_output
+    while read -r stale_output; do
+      [[ -n "$stale_output" ]] && sandbox_swaymsg "output $stale_output unplug" >/dev/null 2>&1 || true
+    done < <(sandbox_ssh "swaymsg -t get_outputs -r" 2>/dev/null \
+      | jq -r '.[] | select(.name | startswith("WL-")) | .name' 2>/dev/null || true)
+  fi
+  if [[ -n "$con_id" ]]; then
+    swaymsg "[con_id=$con_id] kill" >/dev/null 2>&1 || true
+  fi
+  # Re-assert the restore until the output removal and workspace migration
+  # have both settled rather than racing the nested backend teardown.
   if [[ -n "$restore_size" ]]; then
     local outputs
     for _ in $(seq 1 20); do
@@ -161,6 +194,7 @@ cleanup_attach() {
       fi
     done
   fi
+  restart_sandbox_waybar
   sandbox_ssh "sandbox-view start" >/dev/null 2>&1 || true
   rm -f "$STATE_FILE" "$WATCH_PID_FILE"
 }
@@ -184,7 +218,7 @@ run_watch() {
 }
 
 do_attach() {
-  local before after con_id
+  local before after con_id wl_output
 
   command -v swaymsg >/dev/null 2>&1 || die "host swaymsg not found; attach needs a sway session on the host"
   [[ -n "${SWAYSOCK:-}${WAYLAND_DISPLAY:-}" ]] || die "no host sway session detected (SWAYSOCK/WAYLAND_DISPLAY unset)"
@@ -207,6 +241,15 @@ do_attach() {
   # must not instantly tear down the session we are about to start.
   rm -f "$DETACH_FLAG"
 
+  # A host/compositor crash can bypass the detach watcher. Remove native
+  # outputs left by such a session before taking the before/after snapshots;
+  # otherwise configuring the first WL-* output targets the stale surface.
+  local stale_output
+  while read -r stale_output; do
+    [[ -n "$stale_output" ]] && sandbox_swaymsg "output $stale_output unplug" >/dev/null 2>&1 || true
+  done < <(sandbox_ssh "swaymsg -t get_outputs -r" 2>/dev/null \
+    | jq -r '.[] | select(.name | startswith("WL-")) | .name' 2>/dev/null || true)
+
   # Ask the sandbox's sway for a new output. With the host-display wayland
   # backend present it lands there (a native window on the host compositor);
   # find it by diffing the host's wlroots-app_id windows around the call.
@@ -227,6 +270,17 @@ do_attach() {
     sandbox_swaymsg "output HEADLESS-2 unplug" >/dev/null 2>&1 || true
     die "sandbox '$NAME' has no host-display channel; recreate it (./sandbox kill $NAME; ./sandbox $NAME) after rebuilding the image (./scripts/build)"
   fi
+  wl_output=""
+  for _ in $(seq 1 50); do
+    wl_output="$(sandbox_ssh "swaymsg -t get_outputs -r" 2>/dev/null \
+      | jq -r '[.[] | select(.name | startswith("WL-"))][0].name // empty')"
+    [[ -n "$wl_output" ]] && break
+    sleep 0.1
+  done
+  if [[ -z "$wl_output" ]]; then
+    swaymsg "[con_id=$con_id] kill" >/dev/null 2>&1 || true
+    die "sandbox '$NAME' created a host window but no matching guest output appeared"
+  fi
 
   # Render the nested desktop as a proper integer-HiDPI Wayland client. The
   # patched wlroots backend declares buffer_scale=2 to the host, so a 2x buffer
@@ -236,7 +290,7 @@ do_attach() {
   # until the nested compositor has processed the monitor-sized configure.
   # Persist the physical mode as DISPLAY_SIZE so detach and later boots keep
   # using the resolution of the most recently attached monitor.
-  local mode_w mode_h rect_x rect_y rect_w rect_h render_w render_h wl_output
+  local mode_w mode_h rect_x rect_y rect_w rect_h render_w render_h
   read -r mode_w mode_h rect_x rect_y rect_w rect_h < <(swaymsg -t get_outputs -r \
     | jq -r --arg n "$OUTPUT" \
         '.[] | select(.name == $n) | "\(.current_mode.width) \(.current_mode.height) \(.rect.x) \(.rect.y) \(.rect.width) \(.rect.height)"')
@@ -262,8 +316,6 @@ do_attach() {
     fi
     render_w=$((rect_w * 2))
     render_h=$((rect_h * 2))
-    wl_output="$(sandbox_ssh "swaymsg -t get_outputs -r" 2>/dev/null \
-      | jq -r '[.[] | select(.name | startswith("WL-"))][0].name // empty')"
     if [[ -n "$wl_output" ]]; then
       local guest_outputs guest_mode guest_scale
       for _ in $(seq 1 20); do
@@ -288,12 +340,14 @@ do_attach() {
   # one is disabled, and stopping sandbox-view turns off http:// (and raw
   # VNC) until detach.
   sandbox_swaymsg "output HEADLESS-1 disable" >/dev/null 2>&1 || true
+  restart_sandbox_waybar
   sandbox_ssh "sandbox-view stop" >/dev/null 2>&1 \
     || echo "warning: could not stop the sandbox's browser view; it may still be reachable" >&2
 
   cat > "$STATE_FILE" <<EOF
 OUTPUT=$OUTPUT
 CON_ID=$con_id
+GUEST_OUTPUT=$wl_output
 RESTORE_SIZE=$DISPLAY_SIZE
 EOF
 
