@@ -1,35 +1,34 @@
 #!/usr/bin/env bash
-# `sandbox <dir>`: open an agent on a git repository.
+# `sandbox <dir> [<dir>...]`: open an agent on one or more git repositories.
 #
-# Creates a fresh sandbox instance, clones the repo (from the git server) into
+# Creates a fresh sandbox instance, clones each repo (from the git server) into
 # it, injects AGENTS.md with the branch/commit/push/PR workflow, drops an
-# `open-pr` helper, then ssh's you in landing in the repo with a claude/codex
-# chooser. The clone's `origin` is authenticated and reachable from inside the
-# sandbox, so the agent can push a wip branch and open a PR for your review.
+# `open-pr` helper, then ssh's you in landing in the first repo with a
+# claude/codex chooser. Each clone's `origin` is authenticated and reachable
+# from inside the sandbox, so the agent can push a wip branch and open a PR
+# for your review.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 source "$SCRIPT_DIR/common.sh"
 
-HOST_REPO="${1:?usage: sandbox <dir>}"
-HOST_REPO="$(cd "$HOST_REPO" && pwd)" || { echo "no such directory: $1" >&2; exit 1; }
-
-if ! git -C "$HOST_REPO" rev-parse --git-dir >/dev/null 2>&1; then
-  echo "not a git repository: $HOST_REPO" >&2
+if [[ $# -lt 1 ]]; then
+  echo "usage: sandbox <dir> [<dir>...]" >&2
   exit 1
 fi
 
-# --- Resolve which repo on the git server this is -----------------------------
-origin="$(git -C "$HOST_REPO" remote get-url origin 2>/dev/null || true)"
-if [[ "$origin" == *"://"*"/"* ]] && [[ "$origin" == *:3000/* || "$origin" == *"$FORGE_OWNER"/* ]]; then
-  path="${origin#*://}"; path="${path#*@}"; path="${path#*/}"; path="${path%.git}"
-  owner="${path%%/*}"; reponame="${path##*/}"
-else
-  owner="$FORGE_OWNER"; reponame="$(basename "$HOST_REPO")"
-fi
+HOST_REPOS=()
+for arg in "$@"; do
+  resolved="$(cd "$arg" && pwd)" || { echo "no such directory: $arg" >&2; exit 1; }
+  if ! git -C "$resolved" rev-parse --git-dir >/dev/null 2>&1; then
+    echo "not a git repository: $resolved" >&2
+    exit 1
+  fi
+  HOST_REPOS+=("$resolved")
+done
 
-# --- Token + confirm the repo is actually on the server -----------------------
+# --- Token + git server secrets (shared across all repos) ---------------------
 if [[ ! -f "$GIT_SERVER_SECRETS" ]]; then
   echo "git server secrets not found at $GIT_SERVER_SECRETS" >&2
   exit 1
@@ -38,52 +37,80 @@ fi
 source "$GIT_SERVER_SECRETS"
 TOKEN="${FORGE_TOKEN:?FORGE_TOKEN missing from $GIT_SERVER_SECRETS}"
 
-if ! curl -sf -H "Authorization: token $TOKEN" \
-     "$FORGE_HOST_URL/api/v1/repos/$owner/$reponame" >/dev/null; then
-  echo "'$owner/$reponame' is not on the git server ($FORGE_HOST_URL)." >&2
-  echo "Import it first (see ~/repos/git-server/scripts/import-repos.sh)." >&2
-  exit 1
-fi
-
-# --- Sync the host repo to the forge first -------------------------------------
-# The forge's git storage is a separate copy (podman volume), not a bind-mount of
-# $HOST_REPO -- local commits are invisible to it (and thus to the sandbox) until
-# pushed. Push the current branch (fast-forward only; never --force here, so we
-# never clobber history someone else pushed to the forge) so the clone below is
-# never stale.
-host_hostport="${FORGE_HOST_URL#*://}"
-sync_url="http://${FORGE_OWNER}:${TOKEN}@${host_hostport}/${owner}/${reponame}.git"
-host_branch="$(git -C "$HOST_REPO" symbolic-ref --quiet --short HEAD || true)"
-if [[ -n "$host_branch" ]]; then
-  echo "==> syncing $host_branch to the forge"
-  if ! git -C "$HOST_REPO" push -q "$sync_url" "HEAD:refs/heads/$host_branch" 2>&1; then
-    echo "warning: couldn't fast-forward '$host_branch' on the forge (diverged?)." >&2
-    echo "  the sandbox may not see your latest local commits. Resolve with:" >&2
-    echo "    git -C \"$HOST_REPO\" pull, then re-run sandbox" >&2
-  fi
-else
-  echo "warning: $HOST_REPO is in detached HEAD; skipping pre-sandbox sync." >&2
-fi
-
-# --- Fresh instance -----------------------------------------------------------
-name="$reponame-$(openssl rand -hex 2 2>/dev/null || printf '%04x' $RANDOM)"
-ensure_instance_layout "$name"
-ws="$(instance_dir "$name")/workspace"
-dest="$ws/$reponame"
-agent_dir="$ws/.agent"
-
-clone_url="$sync_url"
 effective_forge_url="$(container_forge_url)"
 cont_hostport="${effective_forge_url#*://}"
-container_origin="http://${FORGE_OWNER}:${TOKEN}@${cont_hostport}/${owner}/${reponame}.git"
+host_hostport="${FORGE_HOST_URL#*://}"
 
-echo "==> creating sandbox '$name' for $owner/$reponame"
-git clone -q "$clone_url" "$dest"
-git -C "$dest" remote set-url origin "$container_origin"   # reachable from inside the sandbox
+# --- Resolve, validate, and sync every repo to the forge -----------------------
+OWNERS=()
+REPONAMES=()
+SYNC_URLS=()
+CONTAINER_ORIGINS=()
+
+for HOST_REPO in "${HOST_REPOS[@]}"; do
+  origin="$(git -C "$HOST_REPO" remote get-url origin 2>/dev/null || true)"
+  if [[ "$origin" == *"://"*"/"* ]] && [[ "$origin" == *:3000/* || "$origin" == *"$FORGE_OWNER"/* ]]; then
+    path="${origin#*://}"; path="${path#*@}"; path="${path#*/}"; path="${path%.git}"
+    owner="${path%%/*}"; reponame="${path##*/}"
+  else
+    owner="$FORGE_OWNER"; reponame="$(basename "$HOST_REPO")"
+  fi
+
+  for existing in ${REPONAMES[@]+"${REPONAMES[@]}"}; do
+    if [[ "$existing" == "$reponame" ]]; then
+      echo "duplicate repo name '$reponame' (from $HOST_REPO) -- rename one of the directories" >&2
+      exit 1
+    fi
+  done
+
+  if ! curl -sf -H "Authorization: token $TOKEN" \
+       "$FORGE_HOST_URL/api/v1/repos/$owner/$reponame" >/dev/null; then
+    echo "'$owner/$reponame' is not on the git server ($FORGE_HOST_URL)." >&2
+    echo "Import it first (see ~/repos/git-server/scripts/import-repos.sh)." >&2
+    exit 1
+  fi
+
+  # The forge's git storage is a separate copy (podman volume), not a bind-mount
+  # of $HOST_REPO -- local commits are invisible to it (and thus to the sandbox)
+  # until pushed. Push the current branch (fast-forward only; never --force
+  # here, so we never clobber history someone else pushed to the forge) so the
+  # clone below is never stale.
+  sync_url="http://${FORGE_OWNER}:${TOKEN}@${host_hostport}/${owner}/${reponame}.git"
+  host_branch="$(git -C "$HOST_REPO" symbolic-ref --quiet --short HEAD || true)"
+  if [[ -n "$host_branch" ]]; then
+    echo "==> syncing $host_branch ($reponame) to the forge"
+    if ! git -C "$HOST_REPO" push -q "$sync_url" "HEAD:refs/heads/$host_branch" 2>&1; then
+      echo "warning: couldn't fast-forward '$host_branch' on the forge for $reponame (diverged?)." >&2
+      echo "  the sandbox may not see your latest local commits. Resolve with:" >&2
+      echo "    git -C \"$HOST_REPO\" pull, then re-run sandbox" >&2
+    fi
+  else
+    echo "warning: $HOST_REPO is in detached HEAD; skipping pre-sandbox sync for $reponame." >&2
+  fi
+
+  container_origin="http://${FORGE_OWNER}:${TOKEN}@${cont_hostport}/${owner}/${reponame}.git"
+
+  OWNERS+=("$owner")
+  REPONAMES+=("$reponame")
+  SYNC_URLS+=("$sync_url")
+  CONTAINER_ORIGINS+=("$container_origin")
+done
+
+# --- Fresh instance -----------------------------------------------------------
+name="${REPONAMES[0]}-$(openssl rand -hex 2 2>/dev/null || printf '%04x' $RANDOM)"
+ensure_instance_layout "$name"
+ws="$(instance_dir "$name")/workspace"
+agent_dir="$ws/.agent"
+
+repo_list=""
+for i in "${!REPONAMES[@]}"; do
+  repo_list+="${repo_list:+, }${OWNERS[$i]}/${REPONAMES[$i]}"
+done
+echo "==> creating sandbox '$name' for $repo_list"
 
 # --- Inject the agent docs (kept OUT of commits so they never reach the PR) ---
 inject_doc() {
-  local rel="$1" content="$2" file="$dest/$1"
+  local rel="$1" content="$2" dest="$3" file="$dest/$1"
   if [[ -f "$file" ]]; then
     { printf '%s\n\n---\n\n' "$content"; cat "$file"; } > "$file.tmp" && mv "$file.tmp" "$file"
   else
@@ -96,13 +123,27 @@ inject_doc() {
   fi
 }
 
-read -r -d '' AGENTS_DOC <<EOF || true
+REPO_DIRS=()
+for i in "${!REPONAMES[@]}"; do
+  reponame="${REPONAMES[$i]}"
+  dest="$ws/$reponame"
+
+  git clone -q "${SYNC_URLS[$i]}" "$dest"
+  git -C "$dest" remote set-url origin "${CONTAINER_ORIGINS[$i]}"   # reachable from inside the sandbox
+  REPO_DIRS+=("/workspace/$reponame")
+
+  read -r -d '' AGENTS_DOC <<EOF || true
 # Agent workflow (sandbox)
 
 You are working in an **isolated, throwaway sandbox clone** of the \`$reponame\`
 repository. \`origin\` points at the team's self-hosted git server (Forgejo) and is
 already authenticated. Your job is to make a change and open a **pull request** for
 review — never commit to \`main\` directly.
+$(if [[ "${#REPONAMES[@]}" -gt 1 ]]; then
+  echo
+  echo "This sandbox has multiple repos checked out under /workspace: ${REPONAMES[*]}."
+  echo "\`new-task\` and \`open-pr\` operate on whichever repo your current directory is inside."
+fi)
 
 ## Steps for every task
 1. **Start the task:** \`new-task <short-description>\`
@@ -140,7 +181,7 @@ review — never commit to \`main\` directly.
 - Do not commit \`/skills\` or other agent files.
 EOF
 
-read -r -d '' CLAUDE_DOC <<EOF || true
+  read -r -d '' CLAUDE_DOC <<EOF || true
 # Sandbox
 
 This repo is checked out in an autonomous agent sandbox. **Follow the workflow in
@@ -148,29 +189,45 @@ This repo is checked out in an autonomous agent sandbox. **Follow the workflow i
 PR description that lists all changes and proves they work.
 EOF
 
-inject_doc AGENTS.md "$AGENTS_DOC"
-inject_doc CLAUDE.md "$CLAUDE_DOC"
+  inject_doc AGENTS.md "$AGENTS_DOC" "$dest"
+  inject_doc CLAUDE.md "$CLAUDE_DOC" "$dest"
+done
 
-# --- Agent tooling in the workspace (config + open-pr + chooser) --------------
+# --- Agent tooling in the workspace (config + open-pr + new-task + chooser) ---
 mkdir -p "$agent_dir/bin"
-cat > "$agent_dir/config" <<EOF
-FORGE_URL=$effective_forge_url
-FORGE_OWNER=$owner
-FORGE_REPO=$reponame
-FORGE_TOKEN=$TOKEN
-REPO_DIR=/workspace/$reponame
-EOF
+
+{
+  printf 'REPO_DIRS=('
+  for d in "${REPO_DIRS[@]}"; do printf '%q ' "$d"; done
+  printf ')\n'
+} > "$agent_dir/config"
 chmod 600 "$agent_dir/config"
 
 cat > "$agent_dir/bin/open-pr" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-source /workspace/.agent/config
 BRANCH="${1:?usage: open-pr <branch> <title>   (PR body on stdin)}"
 TITLE="${2:?usage: open-pr <branch> <title>   (PR body on stdin)}"
 BODY="$(cat)"
-FORGE_URL="$FORGE_URL" FORGE_OWNER="$FORGE_OWNER" FORGE_REPO="$FORGE_REPO" \
-FORGE_TOKEN="$FORGE_TOKEN" PR_BRANCH="$BRANCH" PR_TITLE="$TITLE" PR_BODY="$BODY" \
+
+repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" || {
+  echo "open-pr: not inside a git repo -- cd into one of the repos under /workspace" >&2
+  exit 1
+}
+origin_url="$(git -C "$repo_root" remote get-url origin)"
+scheme="${origin_url%%://*}"
+rest="${origin_url#*://}"
+creds="${rest%%@*}"
+hostpath="${rest#*@}"
+token="${creds#*:}"
+host="${hostpath%%/*}"
+path="${hostpath#*/}"
+path="${path%.git}"
+owner="${path%%/*}"
+repo="${path##*/}"
+
+FORGE_URL="$scheme://$host" FORGE_OWNER="$owner" FORGE_REPO="$repo" \
+FORGE_TOKEN="$token" PR_BRANCH="$BRANCH" PR_TITLE="$TITLE" PR_BODY="$BODY" \
 python3 - <<'PY'
 import os, json, sys, urllib.request, urllib.error
 e = os.environ
@@ -190,16 +247,19 @@ chmod +x "$agent_dir/bin/open-pr"
 cat > "$agent_dir/bin/new-task" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-source /workspace/.agent/config
 DESC="${1:?usage: new-task <short-description>}"
-cd "$REPO_DIR"
+repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" || {
+  source /workspace/.agent/config 2>/dev/null || true
+  echo "new-task: not inside a git repo -- cd into one of: ${REPO_DIRS[*]:-/workspace/*}" >&2
+  exit 1
+}
 # Sync main with origin before branching, so a PR merged on Forgejo since this
 # sandbox was created (or since your last task in it) is actually reflected --
 # a raw `git checkout -b` off a stale local main would miss that.
-git fetch origin main --quiet
-git checkout main --quiet
-git merge --ff-only origin/main --quiet
-git checkout -b "wip/$DESC"
+git -C "$repo_root" fetch origin main --quiet
+git -C "$repo_root" checkout main --quiet
+git -C "$repo_root" merge --ff-only origin/main --quiet
+git -C "$repo_root" checkout -b "wip/$DESC"
 EOF
 chmod +x "$agent_dir/bin/new-task"
 
@@ -207,11 +267,13 @@ cat > "$agent_dir/enter" <<'EOF'
 #!/usr/bin/env bash
 source /workspace/.agent/config
 export PATH="/workspace/.agent/bin:$PATH"
-cd "$REPO_DIR" 2>/dev/null || { echo "repo dir missing: $REPO_DIR"; exec bash -l; }
+first="${REPO_DIRS[0]:-}"
+cd "$first" 2>/dev/null || { echo "repo dir missing: $first"; exec bash -l; }
 cat <<BANNER
 
-  sandbox ready: $FORGE_REPO  ($REPO_DIR)
-  workflow is in AGENTS.md  ->  new-task <desc>, commit, push, then: open-pr
+  sandbox ready: ${#REPO_DIRS[@]} repo(s) under /workspace
+$(printf '    - %s\n' "${REPO_DIRS[@]}")
+  workflow is in each repo's AGENTS.md  ->  cd into a repo, new-task <desc>, commit, push, then: open-pr
   type 'close' to kill this sandbox and exit  ('exit' just detaches, leaves it running)
   run 'sandbox --help' for a list of commands available in here
 
@@ -226,7 +288,7 @@ select c in claude codex shell; do
   esac
 done
 echo
-echo "  shell in $REPO_DIR  ('close' kills this sandbox, 'exit' just detaches)"
+echo "  shell in $first  ('close' kills this sandbox, 'exit' just detaches)"
 # Interactive shell with our rc so `close` is defined. Not exec'd, so its exit
 # code (42 when the user runs `close`) propagates out to the host launcher.
 bash --rcfile /workspace/.agent/bashrc -i
@@ -240,15 +302,25 @@ cat > "$agent_dir/bashrc" <<'EOF'
 [ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc"
 source /workspace/.agent/config 2>/dev/null || true
 export PATH="/workspace/.agent/bin:$PATH"
-cd "$REPO_DIR" 2>/dev/null || true
+cd "${REPO_DIRS[0]:-/workspace}" 2>/dev/null || true
 close() {
   local force=""
   [ "${1:-}" = "-f" ] && force=1
-  if [ -z "$force" ] && { [ -n "$(git -C "$REPO_DIR" status --porcelain 2>/dev/null)" ] \
-        || [ -n "$(git -C "$REPO_DIR" log --branches --not --remotes --oneline 2>/dev/null)" ]; }; then
-    echo "You have uncommitted changes or unpushed commits in $REPO_DIR."
-    read -r -p "Close and discard this sandbox anyway? [y/N] " ans
-    case "$ans" in [Yy]*) ;; *) echo "close cancelled (use 'close -f' to force)"; return 1 ;; esac
+  if [ -z "$force" ]; then
+    local dirty=()
+    local d
+    for d in "${REPO_DIRS[@]}"; do
+      if [ -n "$(git -C "$d" status --porcelain 2>/dev/null)" ] \
+          || [ -n "$(git -C "$d" log --branches --not --remotes --oneline 2>/dev/null)" ]; then
+        dirty+=("$d")
+      fi
+    done
+    if [ "${#dirty[@]}" -gt 0 ]; then
+      echo "You have uncommitted changes or unpushed commits in:"
+      printf '  %s\n' "${dirty[@]}"
+      read -r -p "Close and discard this sandbox anyway? [y/N] " ans
+      case "$ans" in [Yy]*) ;; *) echo "close cancelled (use 'close -f' to force)"; return 1 ;; esac
+    fi
   fi
   echo "closing sandbox..."
   exit 42

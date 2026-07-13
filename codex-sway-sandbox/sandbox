@@ -15,8 +15,10 @@ SCRIPT_DIR="$ROOT_DIR/scripts"
 usage() {
   cat <<'EOF'
 usage:
-  ./sandbox [options] <dir>       open an agent on a git repo: fresh sandbox, clone,
-                                   inject AGENTS.md, ssh in and pick claude/codex
+  ./sandbox [options] <dir> [<dir>...]
+                                   open an agent on one or more git repos: fresh
+                                   sandbox, clone each, inject AGENTS.md into each,
+                                   ssh in and pick claude/codex
   ./sandbox [options] [instance]  create/reuse a named sandbox and ssh in
   ./sandbox attach [instance]     put the sandbox desktop in a monitor-filling native
                                    window, no VNC (--output <name> to pick
@@ -172,10 +174,17 @@ case "${1:-default}" in
     exit 0
     ;;
   *)
-    # `sandbox <dir>`: if the argument is a directory, treat it as a git repo to
-    # open an agent on (fresh sandbox + clone + AGENTS.md + chooser).
+    # `sandbox <dir> [<dir>...]`: if the first argument is a directory, treat all
+    # remaining positional args as git repos to open an agent on (fresh sandbox +
+    # clone each + AGENTS.md each + chooser).
     if [[ -n "${1:-}" && -d "$1" ]]; then
-      exec "$SCRIPT_DIR/open" "$1"
+      for repo_arg in "$@"; do
+        if [[ ! -d "$repo_arg" ]]; then
+          echo "no such directory: $repo_arg" >&2
+          exit 1
+        fi
+      done
+      exec "$SCRIPT_DIR/open" "$@"
     fi
     # Path-like argument that isn't a directory: almost certainly a typo, not an
     # instance name — fail clearly instead of creating a junk instance.
