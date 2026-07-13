@@ -45,7 +45,8 @@ import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
+gi.require_version("GtkLayerShell", "0.1")
+from gi.repository import Gdk, Gio, GLib, Gtk, GtkLayerShell  # noqa: E402
 
 RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
 FIFO_PATH = f"{RUNTIME_DIR}/popupd.fifo"
@@ -59,6 +60,7 @@ POPUP_NAMES = ("launcher", "keepass", "volume", "brightness", "wifi",
 PREBUILT = ("launcher", "volume", "brightness", "power")
 TRANSIENT = ("wifi", "bluetooth", "battery", "keepass", "sandbox")
 ENABLE_WALLPAPER = True
+WAYBAR_HEIGHT = 30
 
 
 @dataclass(frozen=True)
@@ -429,6 +431,51 @@ def hide_others(current: str) -> None:
             hide_popup(name, hide_bar=False)
 
 
+def sandbox_fullscreen_rect() -> dict | None:
+    """Return the host rect occupied by a fullscreen native sandbox."""
+    result = subprocess.run(
+        ["swaymsg", "-t", "get_tree", "-r"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return None
+    try:
+        import json
+        tree = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return None
+
+    pending = [tree]
+    while pending:
+        node = pending.pop()
+        if (node.get("app_id") == "wlroots"
+                and node.get("fullscreen_mode", 0) != 0):
+            return node.get("rect", {})
+        pending.extend(node.get("nodes", ()))
+        pending.extend(node.get("floating_nodes", ()))
+    return None
+
+
+def sandbox_fullscreen_present() -> bool:
+    return sandbox_fullscreen_rect() is not None
+
+
+def set_popup_layer(win) -> int | None:
+    # Sway renders ordinary TOP layer-shell surfaces below fullscreen clients.
+    # There is no layer between fullscreen and waybar's OVERLAY layer. Elevate
+    # the popup too, then place its top edge at the bottom of waybar so the two
+    # surfaces never overlap and waybar remains visually in front.
+    rect = sandbox_fullscreen_rect()
+    layer = (GtkLayerShell.Layer.OVERLAY if rect is not None
+             else GtkLayerShell.Layer.TOP)
+    GtkLayerShell.set_layer(win, layer)
+    if rect is None:
+        return None
+    return int(rect.get("y", 0)) + WAYBAR_HEIGHT
+
+
 def show_popup(name: str, flash: bool) -> None:
     set_active(name)
     hide_others(name)
@@ -441,6 +488,7 @@ def show_popup(name: str, flash: bool) -> None:
         sway_bar("show")
     win = ensure_window(name)
     install_css(win)
+    overlay_top = set_popup_layer(win)
     if name == "launcher":
         if not popup_is_visible(name):
             win.toggle_visibility()  # shows; owns bar state itself
@@ -451,6 +499,15 @@ def show_popup(name: str, flash: bool) -> None:
             win.toggle_signal()  # shows persistent (no flash deadline)
     else:
         win.show_all()
+    # Persistent popup classes re-run their own positioning while showing, so
+    # apply the fullscreen-safe margin on the following GTK loop iteration.
+    if overlay_top is not None:
+        GLib.idle_add(
+            GtkLayerShell.set_margin,
+            win,
+            GtkLayerShell.Edge.TOP,
+            overlay_top,
+        )
 
 
 def toggle_popup(name: str) -> None:
