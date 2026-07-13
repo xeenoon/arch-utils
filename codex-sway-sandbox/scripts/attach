@@ -353,7 +353,7 @@ EOF
 
   "$SCRIPT_DIR/clipboard" share "$NAME" >/dev/null 2>&1 || true
 
-  nohup "$0" __watch "$NAME" >>"$LOG_FILE" 2>&1 </dev/null &
+  nohup setsid "$0" __watch "$NAME" >>"$LOG_FILE" 2>&1 </dev/null &
   echo $! > "$WATCH_PID_FILE"
 
   cat <<EOF

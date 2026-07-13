@@ -134,6 +134,12 @@ with open(path, "w", encoding="utf-8") as stream:
     json.dump(config, stream, indent=2)
     stream.write("\n")
 PY
+  cat >> "$HOME/.config/waybar/style.css" <<'EOF'
+
+/* Give the sandbox strip 10px more shoulder on each outer edge. */
+#workspaces { padding-left: 18px; }
+#tray { padding-right: 12px; }
+EOF
   if ! grep -Fq "$HOME/.config/sway/sandbox-headless.conf" "$HOME/.config/sway/config"; then
     printf '\ninclude %s\n' "$HOME/.config/sway/sandbox-headless.conf" >> "$HOME/.config/sway/config"
   fi

@@ -93,7 +93,7 @@ local_signature() {
   local types mime hash
   types="$(wl-paste --list-types 2>/dev/null)" || return 1
   mime="$(choose_mime "$types")" || return 1
-  hash="$(wl-paste --type "$mime" 2>/dev/null | sha256sum | cut -d ' ' -f1)" || return 1
+  hash="$(wl-paste --no-newline --type "$mime" 2>/dev/null | sha256sum | cut -d ' ' -f1)" || return 1
   printf '%s\t%s\n' "$mime" "$hash"
 }
 
@@ -104,7 +104,7 @@ remote_signature() {
   mime="$(choose_mime "$types")" || return 1
   quoted="$(quote_remote "$mime")"
   hash="$(ssh "${ssh_opts[@]}" sandbox@127.0.0.1 \
-    "set -o pipefail; wl-paste --type $quoted 2>/dev/null | sha256sum | cut -d ' ' -f1" \
+    "set -o pipefail; wl-paste --no-newline --type $quoted 2>/dev/null | sha256sum | cut -d ' ' -f1" \
     2>/dev/null)" || return 1
   printf '%s\t%s\n' "$mime" "$hash"
 }
@@ -117,7 +117,7 @@ copy_local_to_remote() {
   local mime quoted
   mime="$(signature_mime "$1")"
   quoted="$(quote_remote "$mime")"
-  wl-paste --type "$mime" 2>/dev/null \
+  wl-paste --no-newline --type "$mime" 2>/dev/null \
     | ssh "${ssh_opts[@]}" sandbox@127.0.0.1 \
       "tmp=\$(mktemp) || exit 1; cat >\"\$tmp\"; \
        nohup bash -c 'wl-copy --type \"\$1\" <\"\$2\"; rm -f \"\$2\"' \
@@ -129,23 +129,15 @@ copy_remote_to_local() {
   mime="$(signature_mime "$1")"
   quoted="$(quote_remote "$mime")"
   ssh "${ssh_opts[@]}" sandbox@127.0.0.1 \
-    "wl-paste --type $quoted 2>/dev/null" 2>/dev/null \
+    "wl-paste --no-newline --type $quoted 2>/dev/null" 2>/dev/null \
     | wl-copy --type "$mime"
-}
-
-push_local_clipboard() {
-  local signature
-  # wl-paste --watch provides the selected payload on stdin. Drain that copy,
-  # then read the preferred MIME directly so images and text use one path.
-  cat >/dev/null || true
-  signature="$(local_signature || true)"
-  [[ -n "$signature" ]] && copy_local_to_remote "$signature"
 }
 
 run_loop() {
   local mode="${1:-export}"
   local last_local="" last_remote=""
   local current_local current_remote
+  local local_changed remote_changed
   local failed_polls=0
 
   printf '[%s] clipboard bridge started for %s (%s)\n' \
@@ -169,13 +161,8 @@ run_loop() {
   last_local="$current_local"
   last_remote="$current_remote"
 
-  local watcher_pid=""
-  if [[ "$mode" == "share" ]]; then
-    wl-paste --watch "$0" __push-local "$NAME" >/dev/null 2>&1 &
-    watcher_pid=$!
-    trap 'kill "$watcher_pid" 2>/dev/null || true' EXIT
-  fi
-
+  # Compare content rather than clipboard ownership. A wl-paste --watch hook
+  # here creates a feedback loop when the opposite side becomes the owner.
   while true; do
     current_local="$(local_signature || true)"
     current_remote="$(remote_signature || true)"
@@ -190,26 +177,40 @@ run_loop() {
       fi
     fi
 
-    if [[ "$mode" == "share" && -n "$current_local" \
-        && "$current_local" != "$last_local" \
-        && "$current_remote" == "$last_remote" ]]; then
-      if copy_local_to_remote "$current_local"; then
-        last_local="$current_local"
+    local_changed=0
+    remote_changed=0
+    [[ "$current_local" != "$last_local" ]] && local_changed=1
+    [[ "$current_remote" != "$last_remote" ]] && remote_changed=1
+
+    if [[ "$mode" == "share" && "$local_changed" -eq 1 \
+        && "$remote_changed" -eq 0 && -n "$current_local" ]]; then
+      copy_local_to_remote "$current_local" || true
+      sleep 0.1
+      current_remote="$(remote_signature || true)"
+    elif [[ "$remote_changed" -eq 1 && "$local_changed" -eq 0 \
+        && -n "$current_remote" ]]; then
+      copy_remote_to_local "$current_remote" || true
+      sleep 0.1
+      current_local="$(local_signature || true)"
+    elif [[ "$mode" == "share" && "$local_changed" -eq 1 \
+        && "$remote_changed" -eq 1 && "$current_local" != "$current_remote" ]]; then
+      # A real simultaneous edit is ambiguous. Prefer the attached host when
+      # it has content; otherwise retain the sandbox's new content.
+      if [[ -n "$current_local" ]]; then
+        copy_local_to_remote "$current_local" || true
         sleep 0.1
-        last_remote="$(remote_signature || true)"
-      fi
-    elif [[ -n "$current_remote" && "$current_remote" != "$last_remote" ]]; then
-      if copy_remote_to_local "$current_remote"; then
-        last_remote="$current_remote"
+        current_remote="$(remote_signature || true)"
+      elif [[ -n "$current_remote" ]]; then
+        copy_remote_to_local "$current_remote" || true
         sleep 0.1
-        last_local="$(local_signature || true)"
-      fi
-    else
-      # Host-only changes are intentionally ignored in detached/export mode.
-      if [[ "$mode" == "export" ]]; then
-        last_local="$current_local"
+        current_local="$(local_signature || true)"
       fi
     fi
+
+    # Empty selections are state too. Advancing both baselines prevents a
+    # clear on either side from permanently blocking the next real payload.
+    last_local="$current_local"
+    last_remote="$current_remote"
 
     sleep 0.3
   done
@@ -237,7 +238,7 @@ start_bridge() {
   fi
 
   printf '%s\n' "$mode" > "$MODE_FILE"
-  nohup "$0" __run-loop "$NAME" "$mode" >> "$LOG_FILE" 2>&1 </dev/null &
+  nohup setsid "$0" __run-loop "$NAME" "$mode" >> "$LOG_FILE" 2>&1 </dev/null &
   echo "$!" > "$PID_FILE"
 }
 
@@ -263,9 +264,6 @@ status_bridge() {
 }
 
 case "$ACTION" in
-  __push-local)
-    push_local_clipboard
-    ;;
   __run-loop)
     run_loop "${3:-export}"
     ;;
