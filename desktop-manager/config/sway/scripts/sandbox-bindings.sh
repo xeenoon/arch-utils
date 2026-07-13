@@ -10,7 +10,7 @@ set -euo pipefail
 # The host deliberately binds nothing on Ctrl+Alt (see config comments), so in
 # here everything moves onto Ctrl+Alt and the Mod4 equivalents are unbound:
 #
-#   waybar peek       ONLY the Ctrl+Alt chord (holding Mod4 no longer reveals)
+#   waybar peek       ONLY while the Ctrl+Alt chord is physically held
 #   new terminal      ONLY Ctrl+Alt+Return
 #   new browser       ONLY Ctrl+Alt+C
 #   switch workspace  ONLY Ctrl+Alt+1..9 (and 0 -> workspace 10)
@@ -23,13 +23,20 @@ set -euo pipefail
 term="${1:-foot}"
 browser="${2:-chromium}"
 
-# Waybar peek: only the Ctrl+Alt chord. Bound for either press order since
-# sway only matches on the last keysym pressed while the other is held.
-swaymsg "bindsym --no-repeat Control+Alt_L  exec ~/.config/sway/scripts/waybar-reveal.sh ping"
-swaymsg "bindsym --no-repeat Mod1+Control_L exec ~/.config/sway/scripts/waybar-reveal.sh ping"
-# ... and NOT the Mod4 hold the bar blocks configure for real machines.
+# Sway's native bar modifier accepts a single modifier, not a Ctrl+Alt chord.
+# Install matching press and release bindings for both key orders instead.
+# These include the still-held modifier, so ordinary Ctrl/Alt key use remains
+# unbound and continues through to applications.
 swaymsg "bar mainbar modifier none" || true
 swaymsg "bar bottombar modifier none" || true
+for chord in Control+Alt_L Control+Alt_R Mod1+Control_L Mod1+Control_R; do
+  swaymsg "bindsym --no-repeat $chord exec ~/.config/sway/scripts/waybar-reveal.sh hold"
+done
+# Keep release bindings distinct from the press bindings in Sway's binding
+# table by using XKB keycodes (Alt_L=64, Alt_R=108, Ctrl_L=37, Ctrl_R=105).
+for chord in Control+64 Control+108 Mod1+37 Mod1+105; do
+  swaymsg "bindcode --release $chord exec ~/.config/sway/scripts/waybar-reveal.sh release"
+done
 
 # New windows: only Ctrl+Alt+Return (terminal) / Ctrl+Alt+C (browser).
 swaymsg "bindsym Control+Mod1+Return exec $term"

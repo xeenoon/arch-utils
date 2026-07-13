@@ -69,22 +69,22 @@ ACTIVE_FILE = f"{RUNTIME_DIR}/waybar-popup-active"
 POPUP_NAME = "power"
 BAR_ID = "mainbar"
 
-# id, label, symbolic icon, mode (direct/reconstruct/exact), whether it is a
+# id, label, glyph, mode (direct/reconstruct/exact), whether it is a
 # "destructive" (red-on-hover) action, and the command to run.
 POWER_ACTIONS = [
-    ("suspend", "Suspend (RAM; instant wake)", "weather-clear-night-symbolic", "direct", False,
+    ("suspend", "Suspend (RAM; instant wake)", "☾", "direct", False,
      ["systemctl", "suspend"]),
-    ("hybrid-sleep", "Hybrid sleep — exact + fallback", "document-save-symbolic", "exact", False,
+    ("hybrid-sleep", "Hybrid sleep — exact + fallback", "▣", "exact", False,
      ["systemctl", "hybrid-sleep"]),
-    ("hibernate", "Hibernate — resume exactly", "document-save-symbolic", "exact", False,
+    ("hibernate", "Hibernate — resume exactly", "▣", "exact", False,
      ["systemctl", "hibernate"]),
-    ("restart", "Restart (clean)", "system-reboot-symbolic", "direct", False,
+    ("restart", "Restart (clean)", "↻", "direct", False,
      ["systemctl", "reboot"]),
-    ("shutdown", "Power off (clean)", "system-shutdown-symbolic", "direct", True,
+    ("shutdown", "Power off (clean)", "⏻", "direct", True,
      ["systemctl", "poweroff"]),
-    ("restart-reconstruct", "Restart — reconstruct session", "system-reboot-symbolic",
+    ("restart-reconstruct", "Restart — reconstruct session", "↻",
      "reconstruct", False, ["systemctl", "reboot"]),
-    ("shutdown-reconstruct", "Power off — reconstruct session", "system-shutdown-symbolic",
+    ("shutdown-reconstruct", "Power off — reconstruct session", "⏻",
      "reconstruct", True, ["systemctl", "poweroff"]),
 ]
 
@@ -305,7 +305,7 @@ class PowerPopup(Gtk.Window):
 
     # -- action rows -------------------------------------------------------
     def make_action_row(self, action):
-        _id, label_text, icon_name, mode, danger, _cmd = action
+        _id, label_text, icon_text, mode, danger, _cmd = action
         btn = Gtk.Button()
         ctx = btn.get_style_context()
         ctx.add_class("power-row")
@@ -317,7 +317,7 @@ class PowerPopup(Gtk.Window):
         row.set_margin_start(8)
         row.set_margin_end(8)
 
-        icon = Gtk.Image.new_from_icon_name(icon_name, Gtk.IconSize.MENU)
+        icon = Gtk.Label(label=icon_text)
         icon.get_style_context().add_class("power-icon")
         row.pack_start(icon, False, False, 0)
 
@@ -327,8 +327,7 @@ class PowerPopup(Gtk.Window):
         row.pack_start(label, True, True, 0)
 
         if mode in ("reconstruct", "exact"):
-            badge = Gtk.Image.new_from_icon_name("document-save-symbolic",
-                                                 Gtk.IconSize.MENU)
+            badge = Gtk.Label(label="◆")
             badge.get_style_context().add_class("power-badge")
             row.pack_end(badge, False, False, 0)
 
@@ -492,8 +491,8 @@ class PowerPopup(Gtk.Window):
         .power-row.danger:hover { background: #4a2f38; }
         .power-row.danger:hover .power-label { color: #f5c9d1; }
         .power-label { color: #dfe3f0; font: 11px "Adwaita Sans"; }
-        .power-icon { color: #cdd6f4; }
-        .power-badge { color: #838a9e; }
+        .power-icon { color: #cdd6f4; font: 13px "DejaVu Sans"; min-width: 16px; }
+        .power-badge { color: #838a9e; font: 10px "DejaVu Sans"; }
         .power-status {
           color: #f5c2c7;
           font: 10px "Adwaita Sans";

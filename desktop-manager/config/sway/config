@@ -211,7 +211,8 @@ exec_always sh -c 'pkill -x poweralertd; exec poweralertd -s -i usb'
 exec_always python3 __REPO_DIR__/clipboard/clipboard_popup.py daemon >/dev/null 2>&1
 exec_always ~/.config/sway/scripts/waybar-reveal.sh listen
 # Inside the sandbox (its user is literally "sandbox") the whole binding map
-# shifts onto Ctrl+Alt: waybar peek, new windows (Ctrl+Alt+Return / Ctrl+Alt+C)
+# shifts onto Ctrl+Alt: native hold-to-show waybar, new windows
+# (Ctrl+Alt+Return / Ctrl+Alt+C)
 # and workspace switching (Ctrl+Alt+1..9) — with the Mod4 equivalents unbound,
 # because an attached sandbox's Mod4 chords are swallowed by the host
 # compositor. On a real machine this is a no-op: Ctrl+Alt is commonly claimed
