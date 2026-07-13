@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Power menu popup with exact-resume and reconstructed-session actions.
+"""Power menu popup for the host or an isolated sandbox session.
 
 Unlike volume/brightness/launcher this one does not use the centred
 bar area: it drops straight down from wherever the power button was
@@ -71,7 +71,7 @@ BAR_ID = "mainbar"
 
 # id, label, symbolic icon, mode (direct/reconstruct/exact), whether it is a
 # "destructive" (red-on-hover) action, and the command to run.
-POWER_ACTIONS = [
+HOST_POWER_ACTIONS = [
     ("suspend", "Suspend (RAM; instant wake)", "weather-clear-night-symbolic", "direct", False,
      ["systemctl", "suspend"]),
     ("hybrid-sleep", "Hybrid sleep — exact + fallback", "document-save-symbolic", "exact", False,
@@ -88,10 +88,28 @@ POWER_ACTIONS = [
      "reconstruct", True, ["systemctl", "poweroff"]),
 ]
 
+SANDBOX_POWER_ACTIONS = [
+    ("pause-session", "Pause session", "text:󰏤",
+     "direct", False, ["sandbox", "session", "pause"]),
+    ("close-session", "Close session", "text:󰅖",
+     "direct", True, ["sandbox", "session", "close"]),
+]
+
+
+def power_actions(sandbox_session=None):
+    if sandbox_session is None:
+        sandbox_session = os.environ.get("SANDBOX_SESSION", "").lower() in {
+            "1", "true", "yes", "on",
+        }
+    return SANDBOX_POWER_ACTIONS if sandbox_session else HOST_POWER_ACTIONS
+
+
+POWER_ACTIONS = power_actions()
+
 LIST_HEIGHT = len(POWER_ACTIONS) * ROW_HEIGHT + (len(POWER_ACTIONS) - 1) * ROW_SPACING
 WINDOW_WIDTH = BODY_WIDTH + SIDE_INSET * 2
 STATUS_HEIGHT = 26
-WINDOW_HEIGHT = LIST_HEIGHT + BODY_HEIGHT_PAD + SHOULDER_H + STATUS_HEIGHT
+WINDOW_HEIGHT = LIST_HEIGHT + BODY_HEIGHT_PAD + SHOULDER_H
 
 
 def parse_args():
@@ -280,6 +298,8 @@ class PowerPopup(Gtk.Window):
         self.status_label.set_tooltip_text("")
         self.status_label.get_style_context().add_class("power-status")
         self.status_label.set_size_request(-1, STATUS_HEIGHT)
+        self.status_label.set_no_show_all(True)
+        self.status_label.hide()
 
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         content.set_margin_top(SHOULDER_H + 6)
@@ -317,7 +337,10 @@ class PowerPopup(Gtk.Window):
         row.set_margin_start(8)
         row.set_margin_end(8)
 
-        icon = Gtk.Image.new_from_icon_name(icon_name, Gtk.IconSize.MENU)
+        if icon_name.startswith("text:"):
+            icon = Gtk.Label(label=icon_name.removeprefix("text:"))
+        else:
+            icon = Gtk.Image.new_from_icon_name(icon_name, Gtk.IconSize.MENU)
         icon.get_style_context().add_class("power-icon")
         row.pack_start(icon, False, False, 0)
 
@@ -375,6 +398,14 @@ class PowerPopup(Gtk.Window):
             button.set_sensitive(not busy)
         self.status_label.set_text(message)
         self.status_label.set_tooltip_text(message)
+        show_status = bool(message)
+        self.status_label.set_no_show_all(not show_status)
+        self.status_label.set_visible(show_status)
+        height = WINDOW_HEIGHT + (STATUS_HEIGHT if show_status else 0)
+        self.shell.set_size_request(WINDOW_WIDTH, height)
+        self.set_default_size(WINDOW_WIDTH, height)
+        self.set_size_request(WINDOW_WIDTH, height)
+        self.resize(WINDOW_WIDTH, height)
 
     def _show_action_failure(self, message):
         self._set_action_busy(False, message)

@@ -80,10 +80,24 @@ class PowerActionTests(unittest.TestCase):
         self.assertEqual(argv[-2:], ["systemctl", "reboot"])
 
     def test_menu_labels_distinguish_exact_and_reconstructed_state(self):
-        labels = {action[0]: action[1] for action in power_popup.POWER_ACTIONS}
+        labels = {action[0]: action[1]
+                  for action in power_popup.power_actions(False)}
         self.assertIn("resume exactly", labels["hibernate"])
         self.assertIn("reconstruct session", labels["restart-reconstruct"])
         self.assertIn("clean", labels["shutdown"])
+
+    def test_sandbox_menu_only_controls_the_session(self):
+        actions = power_popup.power_actions(True)
+        self.assertEqual(
+            [(action[1], action[5]) for action in actions],
+            [
+                ("Pause session", ["sandbox", "session", "pause"]),
+                ("Close session", ["sandbox", "session", "close"]),
+            ],
+        )
+        self.assertTrue(all(action[2].startswith("text:") for action in actions))
+        self.assertFalse(actions[0][4])
+        self.assertTrue(actions[1][4])
 
 
 if __name__ == "__main__":
