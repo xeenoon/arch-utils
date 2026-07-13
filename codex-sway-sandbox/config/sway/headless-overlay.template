@@ -77,8 +77,7 @@ bindsym Control+Mod1+minus scratchpad show
 # Resize mode
 bindsym Control+Mod1+r mode "resize"
 
-# Waybar reveal: swap the hidden-bar reveal modifier from Mod4 to Ctrl+Alt
-# (Control+Mod1) for both bars. sway allows only one modifier per bar, so this
-# replaces Mod4 reveal inside the sandbox.
-bar mainbar modifier Control+Mod1
-bar bottombar modifier Control+Mod1
+# Waybar's native reveal accepts only one modifier. The deployed
+# sandbox-bindings.sh installs exact Ctrl+Alt press/release bindings instead.
+bar mainbar modifier none
+bar bottombar modifier none

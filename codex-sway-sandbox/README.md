@@ -250,6 +250,9 @@ surfaces and input, like any wayland client. If the host compositor restarts,
 that connection (and with it the sandbox's sway) dies — treat sandboxes as
 per-login-session when using attach. As with the browser view, the host WM
 still grabs Super/Mod4, so use the Ctrl+Alt alias bindings inside.
+Holding Ctrl+Alt keeps both bars visible until either modifier is released.
+The bars remain pointer-interactive; clicking a popup button keeps the bar and
+popup open after release, matching the host desktop's popup behavior.
 
 ## Driving the UI (clicks)
 
