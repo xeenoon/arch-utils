@@ -6,10 +6,10 @@ bar area: it drops straight down from wherever the power button was
 clicked (the pointer position at open time). Same shell design as the
 other popups, a fixed vertical list of actions instead of a live list.
 
-Suspend/hibernate preserve the running kernel userspace; restart/power-off
-"reconstruct" actions commit the browser/tmux/Sway snapshot first.  Exact
-disk resume is guarded by hibernate_setup.py, so an unsafe or unconfigured
-host never receives a blind ``systemctl hibernate`` request.
+The menu is a flat list of the five power transitions (suspend, hybrid
+sleep, hibernate, restart, power off). Exact disk resume for the two sleep
+actions is guarded by hibernate_setup.py, so an unsafe or unconfigured host
+never receives a blind ``systemctl hibernate`` request.
 """
 import argparse
 import json
@@ -47,9 +47,9 @@ SESSION_SCRIPT = os.path.join(APP_DIR, "sway_session.py")
 HIBERNATE_SETUP_SCRIPT = os.path.join(APP_DIR, "hibernate_setup.py")
 
 # The session-restore stack is opt-in at deploy time (./deploy.sh
-# --session-restore writes this sentinel). When it is absent the reconstruct and
-# exact-resume actions are still shown but refuse to run, so a clean desktop
-# never captures or replays a session.
+# --session-restore writes this sentinel). When it is absent the exact-resume
+# actions are still shown but refuse to run, so a clean desktop never captures
+# or replays a session.
 _STATE_ROOT = os.path.join(
     os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
     "desktop-manager",
@@ -69,23 +69,27 @@ ACTIVE_FILE = f"{RUNTIME_DIR}/waybar-popup-active"
 POPUP_NAME = "power"
 BAR_ID = "mainbar"
 
-# id, label, symbolic icon, mode (direct/reconstruct/exact), whether it is a
+# Nerd Font (Material Design) glyphs, same text-glyph approach the sandbox
+# menu uses — symbolic SVG icons don't render everywhere, plain glyphs do.
+ICON_SUSPEND = chr(0xF0904)      # power-sleep (crescent moon)
+ICON_HYBRID_SLEEP = chr(0xF04B2)  # sleep (moon + Zz)
+ICON_HIBERNATE = chr(0xF0717)    # snowflake (freeze to disk)
+ICON_RESTART = chr(0xF0709)      # restart (circular arrow)
+ICON_POWER = chr(0xF0425)        # power
+
+# id, label, text glyph icon, mode (direct/exact), whether it is a
 # "destructive" (red-on-hover) action, and the command to run.
 HOST_POWER_ACTIONS = [
-    ("suspend", "Suspend (RAM; instant wake)", "weather-clear-night-symbolic", "direct", False,
+    ("suspend", "Suspend", f"text:{ICON_SUSPEND}", "direct", False,
      ["systemctl", "suspend"]),
-    ("hybrid-sleep", "Hybrid sleep — exact + fallback", "document-save-symbolic", "exact", False,
+    ("hybrid-sleep", "Hybrid sleep", f"text:{ICON_HYBRID_SLEEP}", "exact", False,
      ["systemctl", "hybrid-sleep"]),
-    ("hibernate", "Hibernate — resume exactly", "document-save-symbolic", "exact", False,
+    ("hibernate", "Hibernate", f"text:{ICON_HIBERNATE}", "exact", False,
      ["systemctl", "hibernate"]),
-    ("restart", "Restart (clean)", "system-reboot-symbolic", "direct", False,
+    ("restart", "Restart", f"text:{ICON_RESTART}", "direct", False,
      ["systemctl", "reboot"]),
-    ("shutdown", "Power off (clean)", "system-shutdown-symbolic", "direct", True,
+    ("shutdown", "Power off", f"text:{ICON_POWER}", "direct", True,
      ["systemctl", "poweroff"]),
-    ("restart-reconstruct", "Restart — reconstruct session", "system-reboot-symbolic",
-     "reconstruct", False, ["systemctl", "reboot"]),
-    ("shutdown-reconstruct", "Power off — reconstruct session", "system-shutdown-symbolic",
-     "reconstruct", True, ["systemctl", "poweroff"]),
 ]
 
 SANDBOX_POWER_ACTIONS = [
@@ -325,7 +329,7 @@ class PowerPopup(Gtk.Window):
 
     # -- action rows -------------------------------------------------------
     def make_action_row(self, action):
-        _id, label_text, icon_name, mode, danger, _cmd = action
+        _id, label_text, icon_name, _mode, danger, _cmd = action
         btn = Gtk.Button()
         ctx = btn.get_style_context()
         ctx.add_class("power-row")
@@ -348,12 +352,6 @@ class PowerPopup(Gtk.Window):
         label.set_xalign(0)
         label.get_style_context().add_class("power-label")
         row.pack_start(label, True, True, 0)
-
-        if mode in ("reconstruct", "exact"):
-            badge = Gtk.Image.new_from_icon_name("document-save-symbolic",
-                                                 Gtk.IconSize.MENU)
-            badge.get_style_context().add_class("power-badge")
-            row.pack_end(badge, False, False, 0)
 
         btn.add(row)
         btn.connect("clicked", lambda *_: self.run_action(action))
@@ -524,7 +522,6 @@ class PowerPopup(Gtk.Window):
         .power-row.danger:hover .power-label { color: #f5c9d1; }
         .power-label { color: #dfe3f0; font: 11px "Adwaita Sans"; }
         .power-icon { color: #cdd6f4; }
-        .power-badge { color: #838a9e; }
         .power-status {
           color: #f5c2c7;
           font: 10px "Adwaita Sans";

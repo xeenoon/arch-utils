@@ -79,12 +79,29 @@ class PowerActionTests(unittest.TestCase):
         self.assertIn("--then", argv)
         self.assertEqual(argv[-2:], ["systemctl", "reboot"])
 
-    def test_menu_labels_distinguish_exact_and_reconstructed_state(self):
-        labels = {action[0]: action[1]
-                  for action in power_popup.power_actions(False)}
-        self.assertIn("resume exactly", labels["hibernate"])
-        self.assertIn("reconstruct session", labels["restart-reconstruct"])
-        self.assertIn("clean", labels["shutdown"])
+    def test_host_menu_is_five_clean_transitions(self):
+        actions = power_popup.power_actions(False)
+        self.assertEqual(
+            [(action[0], action[1], action[3]) for action in actions],
+            [
+                ("suspend", "Suspend", "direct"),
+                ("hybrid-sleep", "Hybrid sleep", "exact"),
+                ("hibernate", "Hibernate", "exact"),
+                ("restart", "Restart", "direct"),
+                ("shutdown", "Power off", "direct"),
+            ],
+        )
+        # No reconstruct rows remain, and no label carries a description blurb.
+        self.assertFalse(any(action[3] == "reconstruct" for action in actions))
+        self.assertTrue(
+            all("(" not in action[1] and "—" not in action[1] for action in actions)
+        )
+        # Every row uses a plain text glyph, so there is no save-icon badge and
+        # nothing depends on symbolic SVG icons being available.
+        self.assertTrue(all(action[2].startswith("text:") for action in actions))
+        # Power off is the only destructive (red-on-hover) row.
+        self.assertTrue(actions[-1][4])
+        self.assertFalse(any(action[4] for action in actions[:-1]))
 
     def test_sandbox_menu_only_controls_the_session(self):
         actions = power_popup.power_actions(True)
