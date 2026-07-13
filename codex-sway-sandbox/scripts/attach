@@ -130,12 +130,19 @@ watch_running() {
 # turn the http://noVNC view back on. Safe to call twice and with the
 # container already gone (every step is best-effort).
 cleanup_attach() {
-  local con_id restore_size
+  local con_id restore_size host_scale host_output
   con_id="$(state_value CON_ID)"
   restore_size="$(state_value RESTORE_SIZE)"
+  host_scale="$(state_value HOST_SCALE)"
+  host_output="$(state_value OUTPUT)"
   rm -f "$DETACH_FLAG"
   if [[ -n "$con_id" ]]; then
     swaymsg "[con_id=$con_id] kill" >/dev/null 2>&1 || true
+  fi
+  # attach dropped the host output to scale 1 for a pixel-perfect session;
+  # give the host its scale back first so the desktop returns immediately.
+  if [[ -n "$host_scale" && -n "$host_output" ]]; then
+    swaymsg "output '$host_output' scale $host_scale" >/dev/null 2>&1 || true
   fi
   # Re-assert the restore until the observed state is actually right rather
   # than trusting one shot: the native output being torn down concurrently
@@ -220,23 +227,36 @@ do_attach() {
 
   swaymsg "[con_id=$con_id] move container to output '$OUTPUT', fullscreen enable" >/dev/null 2>&1 \
     || echo "warning: could not auto-fullscreen the sandbox window on '$OUTPUT'; place it manually" >&2
-  # Match the sandbox's nested output to the real monitor's logical size.
-  # Without this the sandbox desktop stays at the instance's configured
-  # headless size (default 1600x900) and gets stretched over whatever
-  # monitor it lands on -- wrong aspect, blurry. The monitor's logical
-  # rect (its physical mode divided by the host's scale) makes the
-  # fullscreen window fit the output exactly. Scale is left at 1: matching
-  # the host's fractional scale instead makes wlroots pick oversized (2x)
-  # cursor textures inside the sandbox.
-  local rect_w rect_h wl_output
-  read -r rect_w rect_h < <(swaymsg -t get_outputs -r \
+  # Re-render the sandbox at the monitor's PHYSICAL resolution, 1:1 with
+  # its pixels, so text is as crisp as native windows. The host dictates
+  # the nested window's size in LOGICAL pixels (its fullscreen configure
+  # overrides any custom mode set inside), and wlroots' nested wayland
+  # backend does not use the parent's wp_fractional_scale support -- so on
+  # a scaled output the sandbox could only ever render a logical-size
+  # buffer that the host then upscales into a blur. The one path to 1:1 is
+  # to drop the host output to scale 1 while attached: the fullscreen
+  # configure then hands the sandbox the full pixel grid. detach restores
+  # the host scale. The resolution STICKS on the sandbox side: it is
+  # persisted as the instance's DISPLAY_SIZE, so detach keeps rendering at
+  # it and container recreation boots with it; attaching from a different
+  # monitor re-runs this and adopts that monitor's resolution.
+  local mode_w mode_h host_scale
+  read -r mode_w mode_h host_scale < <(swaymsg -t get_outputs -r \
     | jq -r --arg n "$OUTPUT" \
-        '.[] | select(.name == $n) | "\(.rect.width) \(.rect.height)"')
-  wl_output="$(sandbox_ssh "swaymsg -t get_outputs -r" 2>/dev/null \
-    | jq -r '[.[] | select(.name | startswith("WL-"))][0].name // empty')"
-  if [[ -n "$wl_output" && -n "${rect_w:-}" && -n "${rect_h:-}" ]]; then
-    sandbox_swaymsg "output $wl_output mode --custom ${rect_w}x${rect_h}" >/dev/null 2>&1 \
-      || echo "warning: could not set sandbox output mode ${rect_w}x${rect_h}" >&2
+        '.[] | select(.name == $n) | "\(.current_mode.width) \(.current_mode.height) \(.scale)"')
+  HOST_SCALE_CHANGED=""
+  if [[ -n "${mode_w:-}" && -n "${mode_h:-}" ]]; then
+    if [[ -n "${host_scale:-}" && "$host_scale" != "1" && "$host_scale" != "1.0" ]]; then
+      if swaymsg "output '$OUTPUT' scale 1" >/dev/null 2>&1; then
+        HOST_SCALE_CHANGED="$host_scale"
+      else
+        echo "warning: could not set host output '$OUTPUT' to scale 1; sandbox will render soft" >&2
+      fi
+    fi
+    if [[ "$DISPLAY_SIZE" != "${mode_w}x${mode_h}" ]]; then
+      DISPLAY_SIZE="${mode_w}x${mode_h}"
+      save_instance_env "$NAME"
+    fi
   fi
   # With the monitor window up, move the desktop onto it and go dark on the
   # remote view: workspaces evacuate to the native output when the headless
@@ -250,6 +270,7 @@ do_attach() {
 OUTPUT=$OUTPUT
 CON_ID=$con_id
 RESTORE_SIZE=$DISPLAY_SIZE
+HOST_SCALE=$HOST_SCALE_CHANGED
 EOF
 
   nohup "$0" __watch "$NAME" >>"$LOG_FILE" 2>&1 </dev/null &
