@@ -329,7 +329,7 @@ class SandboxPopup(Gtk.Window):
         self.scroller = scroller
 
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        content.set_margin_top(SHOULDER_H + 6)
+        content.set_margin_top(6 if self._overlay else SHOULDER_H + 6)
         content.set_margin_bottom(6)
         content.set_margin_start(SIDE_INSET + 6)
         content.set_margin_end(SIDE_INSET + 6)
@@ -378,6 +378,28 @@ class SandboxPopup(Gtk.Window):
         return False
 
     def _path_shell(self, cr, w, h):
+        # Overlay mode (some sandbox attached): the window renders ABOVE the
+        # waybar, so the wide shoulder that normally hides behind the bar
+        # would sit on top of it. Draw only the body -- a plain rounded rect
+        # at the same x-inset -- and position_window aligns it so the
+        # content lands at the same height as every other popup's.
+        if self._overlay:
+            f_r = float(FILLET_R)
+            btm_r = float(BOTTOM_R)
+            left = float(SIDE_INSET)
+            right = w - float(SIDE_INSET)
+            cr.new_path()
+            cr.move_to(left + f_r, 0.0)
+            cr.line_to(right - f_r, 0.0)
+            cr.arc(right - f_r, f_r, f_r, -math.pi / 2, 0.0)
+            cr.line_to(right, h - btm_r)
+            cr.arc(right - btm_r, h - btm_r, btm_r, 0.0, math.pi / 2)
+            cr.line_to(left + btm_r, h)
+            cr.arc(left + btm_r, h - btm_r, btm_r, math.pi / 2, math.pi)
+            cr.line_to(left, f_r)
+            cr.arc(left + f_r, f_r, f_r, math.pi, 3 * math.pi / 2)
+            cr.close_path()
+            return
         o_r = float(OUTER_R)
         btm_r = float(BOTTOM_R)
         f_r = float(FILLET_R)
@@ -492,9 +514,12 @@ class SandboxPopup(Gtk.Window):
             if rect:
                 ox, oy, ow, _oh = rect
                 x = ox + (ow // 2) - (WINDOW_WIDTH // 2)
-                # On TOP the shoulder tucks under the bar; on overlay the
-                # popup would paint over the bar instead, so start below it.
-                y = oy + (BAR_HEIGHT + 2 if self._overlay else BAR_HEIGHT - 10)
+                # On TOP the window starts 10px behind the bar so its wide
+                # shoulder tucks underneath, putting the body top at
+                # BAR_HEIGHT + SHOULDER_H - 10. Overlay mode draws the body
+                # only, so start the window right at that same line -- the
+                # rows land at exactly the height they have everywhere else.
+                y = oy + BAR_HEIGHT - 10 + (SHOULDER_H if self._overlay else 0)
             else:
                 x, y = current_pointer_position()
         else:
@@ -539,7 +564,7 @@ class SandboxPopup(Gtk.Window):
             + max(0, visible_rows - 1) * ROW_SPACING
         )
         list_height = min(MAX_LIST_HEIGHT, rows_height)
-        window_height = list_height + BODY_HEIGHT_PAD + SHOULDER_H
+        window_height = list_height + BODY_HEIGHT_PAD + (0 if self._overlay else SHOULDER_H)
         self.scroller.set_min_content_height(list_height)
         self.scroller.set_max_content_height(MAX_LIST_HEIGHT)
         self.scroller.set_size_request(-1, list_height)
