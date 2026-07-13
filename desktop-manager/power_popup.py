@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Power menu popup with exact-resume and reconstructed-session actions.
+"""Power menu popup for the host or an isolated sandbox session.
 
 Unlike volume/brightness/launcher this one does not use the centred
 bar area: it drops straight down from wherever the power button was
@@ -71,7 +71,7 @@ BAR_ID = "mainbar"
 
 # id, label, symbolic icon, mode (direct/reconstruct/exact), whether it is a
 # "destructive" (red-on-hover) action, and the command to run.
-POWER_ACTIONS = [
+HOST_POWER_ACTIONS = [
     ("suspend", "Suspend (RAM; instant wake)", "weather-clear-night-symbolic", "direct", False,
      ["systemctl", "suspend"]),
     ("hybrid-sleep", "Hybrid sleep — exact + fallback", "document-save-symbolic", "exact", False,
@@ -87,6 +87,24 @@ POWER_ACTIONS = [
     ("shutdown-reconstruct", "Power off — reconstruct session", "system-shutdown-symbolic",
      "reconstruct", True, ["systemctl", "poweroff"]),
 ]
+
+SANDBOX_POWER_ACTIONS = [
+    ("pause-session", "Pause session", "text:󰏤",
+     "direct", False, ["sandbox", "session", "pause"]),
+    ("close-session", "Close session", "text:󰅖",
+     "direct", True, ["sandbox", "session", "close"]),
+]
+
+
+def power_actions(sandbox_session=None):
+    if sandbox_session is None:
+        sandbox_session = os.environ.get("SANDBOX_SESSION", "").lower() in {
+            "1", "true", "yes", "on",
+        }
+    return SANDBOX_POWER_ACTIONS if sandbox_session else HOST_POWER_ACTIONS
+
+
+POWER_ACTIONS = power_actions()
 
 LIST_HEIGHT = len(POWER_ACTIONS) * ROW_HEIGHT + (len(POWER_ACTIONS) - 1) * ROW_SPACING
 WINDOW_WIDTH = BODY_WIDTH + SIDE_INSET * 2
@@ -317,7 +335,10 @@ class PowerPopup(Gtk.Window):
         row.set_margin_start(8)
         row.set_margin_end(8)
 
-        icon = Gtk.Image.new_from_icon_name(icon_name, Gtk.IconSize.MENU)
+        if icon_name.startswith("text:"):
+            icon = Gtk.Label(label=icon_name.removeprefix("text:"))
+        else:
+            icon = Gtk.Image.new_from_icon_name(icon_name, Gtk.IconSize.MENU)
         icon.get_style_context().add_class("power-icon")
         row.pack_start(icon, False, False, 0)
 
