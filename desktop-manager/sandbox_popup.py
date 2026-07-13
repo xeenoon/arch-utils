@@ -301,16 +301,7 @@ class SandboxPopup(Gtk.Window):
             self.set_visual(visual)
 
         GtkLayerShell.init_for_window(self)
-        # A fullscreen sandbox covers TOP surfaces. In that case use OVERLAY,
-        # but omit the shoulder that normally tucks behind waybar: layer-shell
-        # has no layer between fullscreen and waybar's OVERLAY layer, so a
-        # body-only popup starting below the bar preserves the same visual
-        # stacking without painting over the bar.
-        self._overlay = any(instance_attached(name) for name in known_instance_names())
-        GtkLayerShell.set_layer(
-            self,
-            GtkLayerShell.Layer.OVERLAY if self._overlay else GtkLayerShell.Layer.TOP,
-        )
+        GtkLayerShell.set_layer(self, GtkLayerShell.Layer.TOP)
         GtkLayerShell.set_keyboard_mode(self, GtkLayerShell.KeyboardMode.ON_DEMAND)
         GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.TOP, True)
         GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.LEFT, True)
@@ -327,7 +318,7 @@ class SandboxPopup(Gtk.Window):
         self.scroller = scroller
 
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        content.set_margin_top(6 if self._overlay else SHOULDER_H + 6)
+        content.set_margin_top(SHOULDER_H + 6)
         content.set_margin_bottom(6)
         content.set_margin_start(SIDE_INSET + 6)
         content.set_margin_end(SIDE_INSET + 6)
@@ -376,23 +367,6 @@ class SandboxPopup(Gtk.Window):
         return False
 
     def _path_shell(self, cr, w, h):
-        if self._overlay:
-            f_r = float(FILLET_R)
-            btm_r = float(BOTTOM_R)
-            left = float(SIDE_INSET)
-            right = w - float(SIDE_INSET)
-            cr.new_path()
-            cr.move_to(left + f_r, 0.0)
-            cr.line_to(right - f_r, 0.0)
-            cr.arc(right - f_r, f_r, f_r, -math.pi / 2, 0.0)
-            cr.line_to(right, h - btm_r)
-            cr.arc(right - btm_r, h - btm_r, btm_r, 0.0, math.pi / 2)
-            cr.line_to(left + btm_r, h)
-            cr.arc(left + btm_r, h - btm_r, btm_r, math.pi / 2, math.pi)
-            cr.line_to(left, f_r)
-            cr.arc(left + f_r, f_r, f_r, math.pi, 3 * math.pi / 2)
-            cr.close_path()
-            return
         o_r = float(OUTER_R)
         btm_r = float(BOTTOM_R)
         f_r = float(FILLET_R)
@@ -516,7 +490,7 @@ class SandboxPopup(Gtk.Window):
             if rect:
                 ox, oy, ow, _oh = rect
                 x = ox + (ow // 2) - (WINDOW_WIDTH // 2)
-                y = oy + BAR_HEIGHT - 10 + (SHOULDER_H if self._overlay else 0)
+                y = oy + BAR_HEIGHT - 10
             else:
                 x, y = current_pointer_position()
         else:
@@ -561,7 +535,7 @@ class SandboxPopup(Gtk.Window):
             + max(0, visible_rows - 1) * ROW_SPACING
         )
         list_height = min(MAX_LIST_HEIGHT, rows_height)
-        window_height = list_height + BODY_HEIGHT_PAD + (0 if self._overlay else SHOULDER_H)
+        window_height = list_height + BODY_HEIGHT_PAD + SHOULDER_H
         self.scroller.set_min_content_height(list_height)
         self.scroller.set_max_content_height(MAX_LIST_HEIGHT)
         self.scroller.set_size_request(-1, list_height)
