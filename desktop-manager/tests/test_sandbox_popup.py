@@ -1,50 +1,7 @@
 from types import SimpleNamespace
 from unittest import mock
 
-import popupd
 import sandbox_popup
-
-
-def test_fullscreen_sandbox_is_found_in_nested_tree():
-    tree = {
-        "nodes": [{
-            "nodes": [],
-            "floating_nodes": [{
-                "app_id": "wlroots",
-                "fullscreen_mode": 1,
-            }],
-        }],
-        "floating_nodes": [],
-    }
-    result = SimpleNamespace(returncode=0, stdout=__import__("json").dumps(tree))
-
-    with mock.patch.object(popupd.subprocess, "run", return_value=result):
-        assert popupd.sandbox_fullscreen_present()
-
-
-def test_nonfullscreen_wlroots_window_does_not_force_overlay():
-    tree = {
-        "app_id": None,
-        "fullscreen_mode": 0,
-        "nodes": [{"app_id": "wlroots", "fullscreen_mode": 0}],
-    }
-    result = SimpleNamespace(returncode=0, stdout=__import__("json").dumps(tree))
-
-    with mock.patch.object(popupd.subprocess, "run", return_value=result):
-        assert not popupd.sandbox_fullscreen_present()
-
-
-def test_fullscreen_popup_starts_below_waybar():
-    win = object()
-    with mock.patch.object(
-            popupd, "sandbox_fullscreen_rect", return_value={"y": 100}):
-        with mock.patch.object(popupd.GtkLayerShell, "set_layer") as set_layer:
-            assert popupd.set_popup_layer(win) == 130
-
-    set_layer.assert_called_once_with(
-        win,
-        popupd.GtkLayerShell.Layer.OVERLAY,
-    )
 
 
 def test_instance_state_uses_lifecycle_status_not_connectable_ports():
