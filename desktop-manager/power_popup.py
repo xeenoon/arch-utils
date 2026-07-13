@@ -109,7 +109,7 @@ POWER_ACTIONS = power_actions()
 LIST_HEIGHT = len(POWER_ACTIONS) * ROW_HEIGHT + (len(POWER_ACTIONS) - 1) * ROW_SPACING
 WINDOW_WIDTH = BODY_WIDTH + SIDE_INSET * 2
 STATUS_HEIGHT = 26
-WINDOW_HEIGHT = LIST_HEIGHT + BODY_HEIGHT_PAD + SHOULDER_H + STATUS_HEIGHT
+WINDOW_HEIGHT = LIST_HEIGHT + BODY_HEIGHT_PAD + SHOULDER_H
 
 
 def parse_args():
@@ -298,6 +298,8 @@ class PowerPopup(Gtk.Window):
         self.status_label.set_tooltip_text("")
         self.status_label.get_style_context().add_class("power-status")
         self.status_label.set_size_request(-1, STATUS_HEIGHT)
+        self.status_label.set_no_show_all(True)
+        self.status_label.hide()
 
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         content.set_margin_top(SHOULDER_H + 6)
@@ -396,6 +398,14 @@ class PowerPopup(Gtk.Window):
             button.set_sensitive(not busy)
         self.status_label.set_text(message)
         self.status_label.set_tooltip_text(message)
+        show_status = bool(message)
+        self.status_label.set_no_show_all(not show_status)
+        self.status_label.set_visible(show_status)
+        height = WINDOW_HEIGHT + (STATUS_HEIGHT if show_status else 0)
+        self.shell.set_size_request(WINDOW_WIDTH, height)
+        self.set_default_size(WINDOW_WIDTH, height)
+        self.set_size_request(WINDOW_WIDTH, height)
+        self.resize(WINDOW_WIDTH, height)
 
     def _show_action_failure(self, message):
         self._set_action_busy(False, message)

@@ -52,6 +52,11 @@ TERMINAL_APP_IDS = (
     "contour",
 )
 
+SANDBOX_MANAGER_DIR = Path(os.environ.get(
+    "SANDBOX_MANAGER_DIR",
+    Path.home() / "repos" / "codex-sway-sandbox",
+))
+
 
 def is_terminal_app(app: Optional[str]) -> bool:
     if not app:
@@ -141,8 +146,16 @@ class HistoryStore:
 
     def add(self, entry: ClipEntry) -> bool:
         with self.lock:
-            if self.entries and self.entries[0].sha256 == entry.sha256 and self.entries[0].kind == entry.kind:
-                return False
+            for index, existing in enumerate(self.entries):
+                if existing.sha256 != entry.sha256 or existing.kind != entry.kind:
+                    continue
+                if index == 0:
+                    return False
+                self.entries.pop(index)
+                self.entries.insert(0, entry)
+                self._save()
+                self.version += 1
+                return True
             self.entries.insert(0, entry)
             stale = self.entries[MAX_ENTRIES:]
             self.entries = self.entries[:MAX_ENTRIES]
@@ -250,11 +263,15 @@ class ClipboardBackend:
             stderr=subprocess.DEVNULL,
         )
 
-    def paste_command(self, kind: str, terminal: bool) -> Optional[list[str]]:
+    def paste_command(self, kind: str, app: Optional[str]) -> Optional[list[str]]:
+        if (app or "").lower() == "wlroots":
+            # Host virtual-keyboard events are re-encoded by the nested
+            # compositor. Inject the paste chord on the sandbox's own seat.
+            return [str(SANDBOX_MANAGER_DIR / "scripts" / "paste-attached"), kind]
         # Terminals paste with Ctrl+Shift+V; plain Ctrl+V is a literal control
         # byte there, and TUIs like Codex bind it to image-attach. Image
         # entries still get Ctrl+V so that image-attach path keeps working.
-        use_shift = terminal and kind != "image"
+        use_shift = is_terminal_app(app) and kind != "image"
         if shutil.which("wtype"):
             if use_shift:
                 return ["wtype", "-M", "ctrl", "-M", "shift", "-k", "v", "-m", "shift", "-m", "ctrl"]
