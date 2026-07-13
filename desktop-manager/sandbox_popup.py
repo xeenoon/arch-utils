@@ -2,14 +2,16 @@
 """Sandbox manager popup: the codex-sway-sandbox instances, one row each.
 
 Hangs under the waybar like every other popup. Each row shows an
-instance's state (running/stopped, attached, VNC port) with:
+instance's state (running/paused/stopped, attached, VNC port) with:
 
   Attach   put that sandbox's desktop fullscreen on this monitor as a
            native window (`sandbox attach`); any other attached sandbox
            is detached first, so exactly one is ever on screen
   Detach   release the monitor, sandbox keeps running
-  VNC      toggle the sandbox's browser/VNC view (sandbox-view inside);
-           the button shows the VNC port while it is listening
+  VNC      the port under the instance name is green while the browser/VNC
+           view is listening and grey while attach has it switched off
+  󰏤 / 󰐊 pause a running sandbox or resume a paused one; ■ is a
+           noninteractive status for a sandbox that stopped unsafely
   󰆴        kill the sandbox: container + instance directory
 
 State comes straight from the sandbox project's own on-disk layout
@@ -62,6 +64,9 @@ POPUP_NAME = "sandbox"
 SHELL_R, SHELL_G, SHELL_B = 0x49 / 255.0, 0x4D / 255.0, 0x64 / 255.0
 REFRESH_INTERVAL_MS = 1500
 KILL_ICON = "󰆴"
+PAUSE_ICON = "󰏤"
+PLAY_ICON = "󰐊"
+STOP_ICON = "■"
 
 SANDBOX_DIR = os.environ.get(
     "SANDBOX_MANAGER_DIR",
@@ -75,15 +80,23 @@ class Instance:
     web_port: int | None
     vnc_port: int | None
     ssh_port: int | None
-    running: bool
+    state: str
     attached: bool
     vnc_on: bool
 
+    @property
+    def running(self) -> bool:
+        return self.state == "running"
+
+    @property
+    def paused(self) -> bool:
+        return self.state == "paused"
+
 
 DUMMY_INSTANCES = [
-    Instance("codex-sway-sandbox-8484", 6080, 5900, 2223, True, True, False),
-    Instance("gtk-proof", 6081, 5901, 2224, True, False, True),
-    Instance("scratch", 6082, 5902, 2225, False, False, False),
+    Instance("codex-sway-sandbox-8484", 6080, 5900, 2223, "running", True, False),
+    Instance("gtk-proof", 6081, 5901, 2224, "paused", False, False),
+    Instance("scratch", 6082, 5902, 2225, "stopped", False, False),
 ]
 
 
@@ -123,27 +136,6 @@ def instance_dir(name: str) -> str:
 def sandbox_cli(*args: str):
     return subprocess.run(
         [os.path.join(SANDBOX_DIR, "sandbox"), *args],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-
-def sandbox_ssh(inst: Instance, command: str):
-    base = instance_dir(inst.name)
-    return subprocess.run(
-        [
-            "ssh",
-            "-i", os.path.join(base, "ssh", "client_ed25519"),
-            "-o", "BatchMode=yes",
-            "-o", "ConnectTimeout=3",
-            "-o", "IdentitiesOnly=yes",
-            "-o", "StrictHostKeyChecking=accept-new",
-            "-o", f"UserKnownHostsFile={os.path.join(base, 'meta', 'known_hosts')}",
-            "-p", str(inst.ssh_port),
-            "sandbox@127.0.0.1",
-            command,
-        ],
         capture_output=True,
         text=True,
         check=False,
@@ -201,6 +193,12 @@ def instance_attached(name: str) -> bool:
     )
 
 
+def instance_state(name: str) -> str:
+    result = sandbox_cli("state", name)
+    state = result.stdout.strip()
+    return state if result.returncode == 0 and state in {"running", "paused", "stopped"} else "stopped"
+
+
 def load_instances() -> list:
     instances = []
     for name in known_instance_names():
@@ -217,15 +215,18 @@ def load_instances() -> list:
 
         ssh_port = port_of("SSH_PORT")
         vnc_port = port_of("VNC_PORT")
+        attached = instance_attached(name)
         instances.append(Instance(
             name=name,
             web_port=port_of("WEB_PORT"),
             vnc_port=vnc_port,
             ssh_port=ssh_port,
-            # sshd is the sandbox's always-on service: its port answering is
-            # what makes attach/VNC actions possible from out here.
-            running=port_open(ssh_port),
-            attached=instance_attached(name),
+            # A paused process can leave its listen socket connectable from the
+            # kernel backlog, so ports cannot distinguish paused from running.
+            # The sandbox CLI reads Podman's lifecycle state and probes stale
+            # "running" records left behind by unsafe exits.
+            state="running" if attached else instance_state(name),
+            attached=attached,
             vnc_on=port_open(vnc_port),
         ))
     return instances
@@ -300,14 +301,11 @@ class SandboxPopup(Gtk.Window):
             self.set_visual(visual)
 
         GtkLayerShell.init_for_window(self)
-        # TOP like the other popups, so the shell's shoulder tucks under the
-        # waybar (overlay would stack on top of the bar and paint over it).
-        # Except while a sandbox is attached: that is a fullscreen window,
-        # which covers the TOP layer -- and switching or detaching is exactly
-        # what this popup is for then. Transients are rebuilt on every open,
-        # so the choice is re-made each time; when on overlay the window sits
-        # fully below the bar instead of tucking under it (see
-        # position_window), since nothing hides the shoulder up there.
+        # A fullscreen sandbox covers TOP surfaces. In that case use OVERLAY,
+        # but omit the shoulder that normally tucks behind waybar: layer-shell
+        # has no layer between fullscreen and waybar's OVERLAY layer, so a
+        # body-only popup starting below the bar preserves the same visual
+        # stacking without painting over the bar.
         self._overlay = any(instance_attached(name) for name in known_instance_names())
         GtkLayerShell.set_layer(
             self,
@@ -378,11 +376,6 @@ class SandboxPopup(Gtk.Window):
         return False
 
     def _path_shell(self, cr, w, h):
-        # Overlay mode (some sandbox attached): the window renders ABOVE the
-        # waybar, so the wide shoulder that normally hides behind the bar
-        # would sit on top of it. Draw only the body -- a plain rounded rect
-        # at the same x-inset -- and position_window aligns it so the
-        # content lands at the same height as every other popup's.
         if self._overlay:
             f_r = float(FILLET_R)
             btm_r = float(BOTTOM_R)
@@ -449,7 +442,7 @@ class SandboxPopup(Gtk.Window):
           color: #aeb6c8;
           font: 10px "Adwaita Sans";
         }
-        .attached {
+        .vnc-on {
           color: #a6e3a1;
         }
         button {
@@ -478,10 +471,6 @@ class SandboxPopup(Gtk.Window):
           background: #3f5c4a;
           color: #e8f5e9;
         }
-        button.secondary {
-          background: #3b4252;
-          color: #cdd6f4;
-        }
         button.kill-btn {
           background: #5c3f45;
           color: #f5e0e4;
@@ -490,6 +479,19 @@ class SandboxPopup(Gtk.Window):
         }
         button.kill-btn:hover {
           background: #74424d;
+        }
+        button.state-btn {
+          background: #3b5261;
+          color: #d8eef5;
+          font: 600 12px "Symbols Nerd Font";
+          padding: 2px 6px;
+        }
+        button.state-btn:hover {
+          background: #476779;
+        }
+        button.state-btn.stopped {
+          background: #4a4d5c;
+          color: #8f95a8;
         }
         scrollbar slider {
           background: #6c7086;
@@ -514,11 +516,6 @@ class SandboxPopup(Gtk.Window):
             if rect:
                 ox, oy, ow, _oh = rect
                 x = ox + (ow // 2) - (WINDOW_WIDTH // 2)
-                # On TOP the window starts 10px behind the bar so its wide
-                # shoulder tucks underneath, putting the body top at
-                # BAR_HEIGHT + SHOULDER_H - 10. Overlay mode draws the body
-                # only, so start the window right at that same line -- the
-                # rows land at exactly the height they have everywhere else.
                 y = oy + BAR_HEIGHT - 10 + (SHOULDER_H if self._overlay else 0)
             else:
                 x, y = current_pointer_position()
@@ -657,21 +654,12 @@ class SandboxPopup(Gtk.Window):
         name.set_max_width_chars(16)
         name.set_hexpand(True)
 
-        meta_parts = []
-        if inst.attached:
-            meta_parts.append("attached")
-        elif inst.running:
-            meta_parts.append("running")
-        else:
-            meta_parts.append("stopped")
-        if inst.vnc_on and inst.vnc_port:
-            meta_parts.append(f"vnc :{inst.vnc_port}")
         meta = Gtk.Label()
         meta.set_xalign(0)
-        meta.set_text(" · ".join(meta_parts))
+        meta.set_text(f"VNC :{inst.vnc_port}" if inst.vnc_port else "VNC unavailable")
         meta.get_style_context().add_class("meta")
-        if inst.attached:
-            meta.get_style_context().add_class("attached")
+        if inst.vnc_on:
+            meta.get_style_context().add_class("vnc-on")
         meta.set_hexpand(True)
 
         info.pack_start(name, False, False, 0)
@@ -687,19 +675,25 @@ class SandboxPopup(Gtk.Window):
 
         kill_btn = Gtk.Button(label=KILL_ICON)
         kill_btn.get_style_context().add_class("kill-btn")
-        kill_btn.set_tooltip_text("Kill sandbox")
         kill_btn.connect("clicked", lambda *_: self.run_action(inst, "Killing...", self._kill_worker))
         outer.pack_end(kill_btn, False, False, 0)
 
         if inst.running:
-            vnc_label = f"VNC :{inst.vnc_port}" if inst.vnc_on else "VNC off"
-            vnc_btn = Gtk.Button(label=vnc_label)
-            vnc_btn.get_style_context().add_class("secondary")
-            vnc_btn.set_tooltip_text("Toggle the browser/VNC view")
-            vnc_btn.connect("clicked", lambda *_: self.run_action(
-                inst, "VNC...", self._vnc_toggle_worker))
-            outer.pack_end(vnc_btn, False, False, 0)
+            state_btn = Gtk.Button(label=PAUSE_ICON)
+            state_btn.connect("clicked", lambda *_: self.run_action(
+                inst, "Pausing...", self._pause_worker))
+        elif inst.paused:
+            state_btn = Gtk.Button(label=PLAY_ICON)
+            state_btn.connect("clicked", lambda *_: self.run_action(
+                inst, "Resuming...", self._resume_worker))
+        else:
+            state_btn = Gtk.Button(label=STOP_ICON)
+            state_btn.set_sensitive(False)
+            state_btn.get_style_context().add_class("stopped")
+        state_btn.get_style_context().add_class("state-btn")
+        outer.pack_end(state_btn, False, False, 0)
 
+        if inst.running:
             if inst.attached:
                 btn = Gtk.Button(label="Detach")
                 btn.get_style_context().add_class("attached-btn")
@@ -710,7 +704,6 @@ class SandboxPopup(Gtk.Window):
                 btn.connect("clicked", lambda *_: self.run_action(
                     inst, "Attaching...", self._attach_worker))
             outer.pack_end(btn, False, False, 0)
-
         return outer
 
     def run_action(self, inst: Instance, busy_label: str, worker):
@@ -736,10 +729,13 @@ class SandboxPopup(Gtk.Window):
         result = sandbox_cli("kill", inst.name)
         GLib.idle_add(self._on_action_result, inst.name, result, "kill")
 
-    def _vnc_toggle_worker(self, inst: Instance):
-        command = "sandbox-view stop" if inst.vnc_on else "sandbox-view start"
-        result = sandbox_ssh(inst, command)
-        GLib.idle_add(self._on_action_result, inst.name, result, command)
+    def _pause_worker(self, inst: Instance):
+        result = sandbox_cli("pause", inst.name)
+        GLib.idle_add(self._on_action_result, inst.name, result, "pause")
+
+    def _resume_worker(self, inst: Instance):
+        result = sandbox_cli("resume", inst.name)
+        GLib.idle_add(self._on_action_result, inst.name, result, "resume")
 
     def _on_action_result(self, name: str, result, action: str):
         self._busy_instances.pop(name, None)
