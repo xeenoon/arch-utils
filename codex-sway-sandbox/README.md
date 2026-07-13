@@ -149,6 +149,11 @@ every freshly-created container, since only `instances/<name>/home` and
 ./sandbox --wine claude-test
 ```
 
+Temporary Wine build artifacts may be staged under `/mnt/windows` while the
+image is being built. Treat anything this project places there as disposable
+and remove it once the Wine image has been rebuilt or the artifacts are no
+longer needed.
+
 `./sandbox --wine` boots that image variant instead of the default one — it
 errors out up front, before touching any container, if you haven't built it
 yet. Once running, `wine` and `winetricks` are just regular commands in the
