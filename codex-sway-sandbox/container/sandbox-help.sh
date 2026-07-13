@@ -19,6 +19,23 @@ case "${1:-}" in
     echo "the sandbox keeps running, and the browser view (sandbox-url) turns back on."
     exit 0
     ;;
+  session)
+    case "${2:-}" in
+      pause|close)
+        mkdir -p "$HOME/.sandbox"
+        request="$HOME/.sandbox/session-request"
+        request_tmp="$request.$$"
+        printf '%s\n' "$2" > "$request_tmp"
+        mv -f "$request_tmp" "$request"
+        echo "$2 session requested; the host will detach it first if needed."
+        exit 0
+        ;;
+      *)
+        echo "usage: sandbox session pause|close" >&2
+        exit 1
+        ;;
+    esac
+    ;;
   *)
     echo "sandbox: unknown option '$1'" >&2
     echo "usage: sandbox --help" >&2
@@ -33,6 +50,8 @@ Commands available inside this sandbox:
   sandbox detach       release the host monitor this sandbox is shown on and
                         turn the browser view back on (after ./sandbox attach
                         on the host; the sandbox keeps running)
+  sandbox session pause detach and pause this sandbox session
+  sandbox session close detach and remove this sandbox session
   sandbox-url          print this instance's browser=/vnc=/ssh= URLs
   close                 kill this sandbox and remove the instance
   wlpointer --help      inject cursor movement, clicks, and scroll (headless seat)

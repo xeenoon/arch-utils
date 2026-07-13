@@ -106,7 +106,6 @@ restart_sandbox_waybar() {
     done
     mkdir -p /tmp/sandbox-logs
     nohup waybar -b mainbar </dev/null >/tmp/sandbox-logs/waybar-main.log 2>&1 &
-    nohup waybar -b bottombar </dev/null >/tmp/sandbox-logs/waybar-bottom.log 2>&1 &
   ' >/dev/null 2>&1 || true
 }
 
@@ -196,6 +195,7 @@ cleanup_attach() {
   fi
   restart_sandbox_waybar
   sandbox_ssh "sandbox-view start" >/dev/null 2>&1 || true
+  "$SCRIPT_DIR/clipboard" start "$NAME" >/dev/null 2>&1 || true
   rm -f "$STATE_FILE" "$WATCH_PID_FILE"
 }
 
@@ -351,7 +351,9 @@ GUEST_OUTPUT=$wl_output
 RESTORE_SIZE=$DISPLAY_SIZE
 EOF
 
-  nohup "$0" __watch "$NAME" >>"$LOG_FILE" 2>&1 </dev/null &
+  "$SCRIPT_DIR/clipboard" share "$NAME" >/dev/null 2>&1 || true
+
+  nohup setsid "$0" __watch "$NAME" >>"$LOG_FILE" 2>&1 </dev/null &
   echo $! > "$WATCH_PID_FILE"
 
   cat <<EOF

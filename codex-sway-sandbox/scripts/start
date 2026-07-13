@@ -68,6 +68,7 @@ fi
 # stale container is recovered instead of being handed back as if healthy.
 if container_responsive "$CONTAINER_NAME"; then
   "$SCRIPT_DIR/clipboard" start "$NAME"
+  "$SCRIPT_DIR/session-control" start "$NAME"
   printf 'instance=%s\nbrowser=http://127.0.0.1:%s/vnc.html?autoconnect=true&resize=scale\nvnc=127.0.0.1:%s\nssh=sandbox@127.0.0.1:%s\n' \
     "$INSTANCE_NAME" "$WEB_PORT" "$VNC_PORT" "$SSH_PORT"
   exit 0
@@ -110,7 +111,7 @@ if [[ -f "$HOST_HOME/.claude.json" ]]; then
   mount_args+=(--volume "$HOST_HOME/.claude.json:/run/host-auth/claude.json:ro")
 fi
 
-# Opt-in host device passthrough (--audio/--bluetooth/--battery), off by
+# Opt-in host device passthrough (--audio/--bluetooth/--wifi/--battery), off by
 # default. Mounted at staging paths under /run/sandbox-* -- entrypoint.sh
 # picks them up if present rather than us relying on paths it creates itself.
 if audio_enabled; then
@@ -124,11 +125,11 @@ if audio_enabled; then
     mount_args+=(--volume "$HOST_XDG_RUNTIME_DIR/pulse:/run/sandbox-audio/pulse")
   fi
 fi
-if bluetooth_enabled; then
+if bluetooth_enabled || wifi_enabled; then
   if [[ -S /run/dbus/system_bus_socket ]]; then
     mount_args+=(--volume /run/dbus/system_bus_socket:/run/dbus/system_bus_socket)
   else
-    echo "warning: --bluetooth requested but no system D-Bus socket at /run/dbus/system_bus_socket" >&2
+    echo "warning: --bluetooth/--wifi requested but no system D-Bus socket at /run/dbus/system_bus_socket" >&2
   fi
 fi
 if battery_enabled; then
@@ -209,6 +210,9 @@ podman_cmd run \
   "${mount_args[@]}" \
   --env SANDBOX_DESKTOP_MANAGER_DIR=/opt/desktop-manager \
   --env SANDBOX_PROFILE="$PROFILE" \
+  --env SANDBOX_SESSION=1 \
+  --env SANDBOX_BATTERY="${SANDBOX_BATTERY:-0}" \
+  --env SANDBOX_WIFI="${SANDBOX_WIFI:-0}" \
   --env SANDBOX_WEB_LISTEN_PORT="$WEB_PORT" \
   --env SANDBOX_VNC_LISTEN_PORT="$VNC_PORT" \
   --env SANDBOX_SSH_LISTEN_PORT="$SSH_PORT" \
@@ -216,6 +220,7 @@ podman_cmd run \
   "$TARGET_IMAGE"
 
 "$SCRIPT_DIR/clipboard" start "$NAME"
+"$SCRIPT_DIR/session-control" start "$NAME"
 
 printf 'instance=%s\nbrowser=http://127.0.0.1:%s/vnc.html?autoconnect=true&resize=scale\nvnc=127.0.0.1:%s\nssh=sandbox@127.0.0.1:%s\n' \
   "$INSTANCE_NAME" "$WEB_PORT" "$VNC_PORT" "$SSH_PORT"

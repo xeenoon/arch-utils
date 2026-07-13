@@ -104,6 +104,10 @@ bluetooth_enabled() {
   truthy "${SANDBOX_BLUETOOTH:-}"
 }
 
+wifi_enabled() {
+  truthy "${SANDBOX_WIFI:-}"
+}
+
 battery_enabled() {
   truthy "${SANDBOX_BATTERY:-}"
 }
@@ -332,6 +336,12 @@ load_instance_env() {
   # Podman's 64m default is too small for Chromium/Electron (a single page load
   # exhausts it and the GPU process dies with SIGTRAP), so default it here.
   SHM_SIZE="${SHM_SIZE:-auto}"
+  SANDBOX_AUDIO="${SANDBOX_AUDIO:-${AUDIO:-0}}"
+  SANDBOX_BLUETOOTH="${SANDBOX_BLUETOOTH:-${BLUETOOTH:-0}}"
+  SANDBOX_WIFI="${SANDBOX_WIFI:-${WIFI:-0}}"
+  SANDBOX_BATTERY="${SANDBOX_BATTERY:-${BATTERY:-0}}"
+  SANDBOX_WINE="${SANDBOX_WINE:-${WINE:-0}}"
+  SANDBOX_HOST_DISPLAY="${SANDBOX_HOST_DISPLAY:-${HOST_DISPLAY:-1}}"
 }
 
 # Translate an instance's SHM_SIZE setting into a concrete value for podman's
@@ -364,6 +374,12 @@ SSH_PORT=$SSH_PORT
 DISPLAY_SIZE=$DISPLAY_SIZE
 PROFILE=$PROFILE
 SHM_SIZE=$SHM_SIZE
+AUDIO=${SANDBOX_AUDIO:-0}
+BLUETOOTH=${SANDBOX_BLUETOOTH:-0}
+WIFI=${SANDBOX_WIFI:-0}
+BATTERY=${SANDBOX_BATTERY:-0}
+WINE=${SANDBOX_WINE:-0}
+HOST_DISPLAY=${SANDBOX_HOST_DISPLAY:-1}
 EOF
 }
 

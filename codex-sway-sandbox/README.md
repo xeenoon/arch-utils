@@ -7,7 +7,7 @@ This gives you a reusable `sway` desktop sandbox inside Podman with:
 - native monitor-filling attach of the desktop (`./sandbox attach`)
 - `wtype` (keyboard) and `wlpointer` (cursor/clicks) for scripting the headless seat
 - SSH or local exec access to the sandbox shell
-- one-way clipboard export from sandbox to host
+- MIME-aware clipboard export, switching to two-way sharing while attached
 - your `~/desktop-manager` deployed into each instance by default
 - your host explicit Arch packages installed into the image at build time
 - host-mounted `codex` and `claude` CLIs
@@ -188,8 +188,10 @@ the launcher. From inside the sandbox (ssh or the agent shell), run
 to go back to the host terminal.
 
 When a sandbox starts, the host launches a clipboard bridge for that instance.
-It mirrors text copied inside the sandbox out to your host clipboard, but never
-imports your host clipboard into the sandbox.
+While detached, it mirrors text, images, and file URI lists copied inside the
+sandbox out to your host clipboard, but never imports the host clipboard. Native
+attach switches the bridge to bidirectional sharing and seeds the sandbox with
+the current host clipboard; detach restores one-way export.
 
 ## Monitor View (attach / detach)
 
@@ -232,6 +234,13 @@ While attached, the http://noVNC browser view (and raw VNC) is **off**: the
 `sandbox-view` controller inside the container stops wayvnc+noVNC on attach
 and restarts them on detach, so there's exactly one way in at a time.
 `sandbox-url` says so while it's off.
+
+`--wifi` mounts the host system D-Bus into a newly created sandbox so its
+NetworkManager-backed Wi-Fi popup and `nmcli` can view and change the host's
+networks. This intentionally grants access to the whole system bus, like
+`--bluetooth`. `--battery` exposes host battery data and enables the sandbox's
+battery Waybar module; without it the module is omitted. The KeePass module is
+always omitted from the sandbox Waybar.
 
 `detach` (from either side), closing the window, or killing the sandbox all
 end the session the same way: workspaces move back to the headless output at
