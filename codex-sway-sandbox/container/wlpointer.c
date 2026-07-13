@@ -143,6 +143,16 @@ static void do_move(struct state *s, long x, long y) {
 			(uint32_t)x, (uint32_t)y, s->width, s->height);
 	frame(s);
 }
+
+static void settle_pointer_focus(struct state *s) {
+	struct timespec delay = {.tv_nsec = 200 * 1000 * 1000};
+
+	/* A nested compositor needs a frame to forward motion before the click. */
+	wl_display_roundtrip(s->display);
+	while (nanosleep(&delay, &delay) < 0 && errno == EINTR) {
+	}
+}
+
 static void do_button(struct state *s, uint32_t btn, bool pressed) {
 	zwlr_virtual_pointer_v1_button(s->pointer, now_ms(), btn,
 			pressed ? WL_POINTER_BUTTON_STATE_PRESSED
@@ -244,6 +254,7 @@ int main(int argc, char **argv) {
 	} else if (strcmp(cmd, "move-click") == 0) {
 		if (argc - argi < 2) { usage(stderr); rc = 2; goto out; }
 		do_move(&s, atol(argv[argi]), atol(argv[argi + 1]));
+		settle_pointer_focus(&s);
 		uint32_t b = button_code(argc - argi >= 3 ? argv[argi + 2] : NULL);
 		do_button(&s, b, true);
 		do_button(&s, b, false);

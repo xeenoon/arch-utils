@@ -18,13 +18,16 @@ usage:
   ./sandbox [options] <dir>       open an agent on a git repo: fresh sandbox, clone,
                                    inject AGENTS.md, ssh in and pick claude/codex
   ./sandbox [options] [instance]  create/reuse a named sandbox and ssh in
-  ./sandbox attach [instance]     put the sandbox desktop fullscreen on a host monitor
-                                   as a native window, no VNC (--output <name> to pick
+  ./sandbox attach [instance]     put the sandbox desktop in a monitor-filling native
+                                   window, no VNC (--output <name> to pick
                                    one; defaults to the focused output). The http://
                                    browser view is off while attached.
   ./sandbox detach [instance]     release the monitor and turn the browser view back
                                    on; the sandbox keeps running (same as `sandbox
                                    detach` inside the sandbox, or closing the window)
+  ./sandbox pause [instance]      pause a running sandbox without deleting it
+  ./sandbox resume [instance]     resume a sandbox paused with `sandbox pause`
+  ./sandbox state [instance]      print running, paused, or stopped
   ./sandbox kill [instance|all]   stop and remove a sandbox instance (or all of them)
   ./sandbox list                  list known sandbox instances
   ./sandbox logs [instance]       tail the container logs for an instance
@@ -145,6 +148,11 @@ case "${1:-default}" in
     shift
     exec "$SCRIPT_DIR/attach" detach "${1:-default}"
     ;;
+  pause|resume|state)
+    action="$1"
+    shift
+    exec "$SCRIPT_DIR/lifecycle" "$action" "${1:-default}"
+    ;;
   list)
     find "$ROOT_DIR/instances" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort
     exit 0
@@ -167,6 +175,15 @@ case "${1:-default}" in
     # instance name — fail clearly instead of creating a junk instance.
     if [[ "${1:-}" == */* ]]; then
       echo "no such directory: $1" >&2
+      exit 1
+    fi
+    # The create/reuse form takes at most one name. Extra positional args mean
+    # the first word was meant as a subcommand this launcher doesn't know
+    # (e.g. `sandbox attach <name>` on a checkout that predates attach) — fail
+    # instead of silently provisioning a junk instance named after it.
+    if [[ $# -gt 1 ]]; then
+      echo "unknown subcommand or extra arguments: $*" >&2
+      echo "(a launcher this old may lack newer subcommands — check ./sandbox --help and git status)" >&2
       exit 1
     fi
     name="${1:-default}"

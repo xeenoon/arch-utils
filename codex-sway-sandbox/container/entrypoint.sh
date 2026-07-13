@@ -185,7 +185,10 @@ start_sshd() {
   if [[ ! -f /tmp/ssh-host-keys/ssh_host_ed25519_key ]]; then
     return
   fi
-  /usr/bin/sshd -D \
+  # -e sends sshd's own errors (e.g. "Bind to port ... failed") to stderr and
+  # thus into sshd.log; without it they go to syslog, which doesn't exist in
+  # here, and a dying sshd leaves no trace at all.
+  /usr/bin/sshd -D -e \
     -f /etc/ssh/sshd_config \
     -o "Port=$SANDBOX_SSH_LISTEN_PORT" \
     -o "ListenAddress=0.0.0.0" \
@@ -268,4 +271,17 @@ write_ssh_environment
 
 /usr/local/bin/sandbox-view start
 
-wait -n ${sshd_pid:+$sshd_pid} "$sway_pid"
+# The container lives as long as both core daemons do. When one dies, name it
+# and surface its log on stderr -- that's what `sandbox logs` shows, and a
+# sandbox that "just exited" with empty logs is undiagnosable from the host.
+rc=0
+wait -n ${sshd_pid:+$sshd_pid} "$sway_pid" || rc=$?
+if [[ -n "${sshd_pid:-}" ]] && ! kill -0 "$sshd_pid" 2>/dev/null; then
+  echo "sandbox: sshd exited with status $rc; last log lines:" >&2
+  tail -n 20 /tmp/sandbox-logs/sshd.log >&2 || true
+fi
+if ! kill -0 "$sway_pid" 2>/dev/null; then
+  echo "sandbox: sway exited with status $rc; last log lines:" >&2
+  tail -n 20 /tmp/sandbox-logs/sway.log >&2 || true
+fi
+exit "$rc"
