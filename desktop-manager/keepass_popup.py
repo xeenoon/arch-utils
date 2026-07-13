@@ -50,13 +50,14 @@ FILLET_R = 10
 BAR_HEIGHT = 30
 WINDOW_WIDTH = BODY_WIDTH + SIDE_INSET * 2
 MAX_LIST_HEIGHT = VISIBLE_ROWS * ROW_HEIGHT + (VISIBLE_ROWS - 1) * ROW_SPACING
-# Auth view is just the password entry + (usually empty) error line now that
-# the label/Unlock button are gone. The entry fills the same width as the
-# unlocked entry list (no separate narrow window), so its left/right gap to
-# the popup edge is exactly SIDE_INSET + 6, same as every list row. The
-# window height below is picked so the gap from the entry's bottom edge to
-# the popup's bottom edge matches that same left/right gap.
-AUTH_CONTENT_HEIGHT = 70
+# Auth view is just the password entry + (only-when-set) error line. The entry
+# fills the same width as the unlocked entry list, so its left/right gap to the
+# visible card edge is 6px (the SIDE_INSET + 6 content margin minus the
+# SIDE_INSET body inset). The card is sized to hug the auth content at runtime
+# (see _size_auth_view) so the gap below it matches that same 6px, and the
+# error line only takes space when there is actually an error to show. This
+# constant is just the initial entry-only height used before the first measure.
+AUTH_CONTENT_HEIGHT = 46
 BAR_ID = "mainbar"
 ACTIVE_FILE = f"{os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')}/waybar-popup-active"
 POPUP_NAME = "keepass"
@@ -357,11 +358,16 @@ class KeepassPopup(Gtk.Window):
             self.stack.set_visible_child_name("list")
             self.position_window(WINDOW_WIDTH)
             self.resize_to_rows(len(DUMMY_ENTRIES))
+        else:
+            # Shrink the initial (guessed) height to the real entry height once
+            # the widgets have been realized and styled.
+            GLib.idle_add(self._size_auth_view)
 
     # -- view construction --------------------------------------------------
 
     def _build_auth_view(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.auth_box = box
 
         self.password_entry = Gtk.Entry()
         self.password_entry.set_visibility(False)
@@ -373,6 +379,10 @@ class KeepassPopup(Gtk.Window):
         self.auth_error_label.set_xalign(0)
         self.auth_error_label.get_style_context().add_class("auth-error")
         self.auth_error_label.set_line_wrap(True)
+        # Only reserve room for the error line when there is an error; an empty
+        # label still claims a full text row, which is the gap we are removing.
+        self.auth_error_label.set_no_show_all(True)
+        self.auth_error_label.hide()
 
         box.pack_start(self.password_entry, False, False, 0)
         box.pack_start(self.auth_error_label, False, False, 0)
@@ -586,10 +596,28 @@ class KeepassPopup(Gtk.Window):
         self.scroller.set_size_request(-1, list_height)
         self.set_body_height(list_height)
 
+    def _size_auth_view(self):
+        # Hug the current auth content (entry, plus the error line only when an
+        # error is shown). set_body_height makes the inner area exactly this
+        # tall, so the content box's bottom margin (6px) is all that sits below
+        # it — matching the entry's 6px left/right gap to the card edge.
+        if self.stack.get_visible_child_name() != "auth":
+            return GLib.SOURCE_REMOVE
+        _min_h, natural_h = self.auth_box.get_preferred_height()
+        self.set_body_height(natural_h)
+        return GLib.SOURCE_REMOVE
+
     # -- auth -------------------------------------------------------------
 
     def show_auth_error(self, message: str):
-        self.auth_error_label.set_text(message)
+        if message:
+            self.auth_error_label.set_text(message)
+            self.auth_error_label.set_no_show_all(False)
+            self.auth_error_label.show()
+        else:
+            self.auth_error_label.set_text("")
+            self.auth_error_label.hide()
+        self._size_auth_view()
 
     def set_auth_busy(self, busy: bool):
         self.password_entry.set_sensitive(not busy)
