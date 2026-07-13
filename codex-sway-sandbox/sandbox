@@ -169,6 +169,15 @@ case "${1:-default}" in
       echo "no such directory: $1" >&2
       exit 1
     fi
+    # The create/reuse form takes at most one name. Extra positional args mean
+    # the first word was meant as a subcommand this launcher doesn't know
+    # (e.g. `sandbox attach <name>` on a checkout that predates attach) — fail
+    # instead of silently provisioning a junk instance named after it.
+    if [[ $# -gt 1 ]]; then
+      echo "unknown subcommand or extra arguments: $*" >&2
+      echo "(a launcher this old may lack newer subcommands — check ./sandbox --help and git status)" >&2
+      exit 1
+    fi
     name="${1:-default}"
     "$SCRIPT_DIR/start" "$name"
     if [[ -n "${SANDBOX_NO_SSH:-}" ]]; then

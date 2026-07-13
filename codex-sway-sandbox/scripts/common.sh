@@ -251,16 +251,46 @@ ensure_instance_layout() {
   mkdir -p "$base_dir/home" "$base_dir/workspace" "$base_dir/meta" "$base_dir/ssh"
 }
 
-allocate_default_ports() {
-  local instance_name="${1:-default}"
-  local count
-
-  count="$(find "$ROOT_DIR/instances" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)"
-  if [[ ! -d "$(instance_dir "$instance_name")" ]]; then
-    printf '%s %s %s\n' "$((6080 + count))" "$((5900 + count))" "$((2222 + count))"
+# True when something on the host is already listening on the port. Sandboxes
+# default to host networking, so their listeners compete with everything else
+# on the machine -- e.g. Forgejo's ssh listener sits on 2222, the old scheme's
+# base ssh port, and an sshd that can't bind kills the whole sandbox at boot.
+port_in_use() {
+  local port="$1"
+  if command -v ss >/dev/null 2>&1; then
+    [[ -n "$(ss -tlnH "sport = :$port" 2>/dev/null)" ]]
     return
   fi
-  printf '%s %s %s\n' "$((6080 + count - 1))" "$((5900 + count - 1))" "$((2222 + count - 1))"
+  (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null || return 1
+  exec 3>&- 3<&- 2>/dev/null || true
+  return 0
+}
+
+# Ports recorded by every known instance, one per line. Stopped instances
+# aren't listening, so a pure port_in_use probe would hand their ports out
+# again and the two containers would then collide when both run.
+instance_recorded_ports() {
+  sed -n 's/^\(WEB\|VNC\|SSH\)_PORT=//p' "$ROOT_DIR"/instances/*/meta/instance.env 2>/dev/null || true
+}
+
+next_free_port() {
+  local port="$1"
+  local recorded="$2"
+
+  while grep -qx "$port" <<<"$recorded" || port_in_use "$port"; do
+    port=$((port + 1))
+  done
+  printf '%s\n' "$port"
+}
+
+allocate_default_ports() {
+  local recorded
+
+  recorded="$(instance_recorded_ports)"
+  printf '%s %s %s\n' \
+    "$(next_free_port 6080 "$recorded")" \
+    "$(next_free_port 5900 "$recorded")" \
+    "$(next_free_port 2222 "$recorded")"
 }
 
 ensure_instance_env() {
@@ -276,7 +306,7 @@ ensure_instance_env() {
     return
   fi
 
-  read -r web_port vnc_port ssh_port < <(allocate_default_ports "$instance_name")
+  read -r web_port vnc_port ssh_port < <(allocate_default_ports)
   cat > "$env_path" <<EOF
 INSTANCE_NAME=$instance_name
 CONTAINER_NAME=$(container_name "$instance_name")

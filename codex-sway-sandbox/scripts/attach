@@ -46,6 +46,14 @@ while [[ $# -gt 0 ]]; do
 done
 NAME="${NAME:-default}"
 
+# load_instance_env would create the instance's directory and env file as a
+# side effect; attach/detach must only ever target instances that already
+# exist, not mint junk entries for typo'd names.
+if [[ ! -d "$(instance_dir "$NAME")" ]]; then
+  echo "no such sandbox instance: $NAME (see ./sandbox list)" >&2
+  exit 1
+fi
+
 load_instance_env "$NAME"
 
 META_DIR="$(instance_meta_dir "$NAME")"
@@ -239,6 +247,10 @@ EOF
 
 do_detach() {
   if watch_running; then
+    # Only the in-container `sandbox detach` helper creates ~/.sandbox; a
+    # host-side detach may run before it ever did, and a failed touch under
+    # set -e would abort here and leave the monitor attached.
+    mkdir -p "$(dirname "$DETACH_FLAG")"
     touch "$DETACH_FLAG"
     for _ in $(seq 1 50); do
       watch_running || break
