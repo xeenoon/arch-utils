@@ -14,7 +14,7 @@
 
   "group/tray": {
     "orientation": "inherit",
-    "modules": ["custom/keepass", "custom/launcher", "custom/bluetooth", "custom/wifi", "custom/volume", "custom/brightness", "custom/battery", "custom/power"]
+    "modules": ["custom/keepass", "custom/launcher", "custom/sandbox", "custom/bluetooth", "custom/wifi", "custom/volume", "custom/brightness", "custom/battery", "custom/power"]
   },
   "modules-right": [],
 
@@ -33,6 +33,17 @@
     "exec": "python3 __REPO_DIR__/focused_window_stream.py",
     "max-length": 24,
     "restart-interval": 3,
+    "tooltip": false
+  },
+
+  "custom/sandbox": {
+    "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-sandbox.json",
+    "exec-if": "test \"$(id -un)\" != sandbox",
+    "return-type": "json",
+    "interval": "once",
+    "signal": 9,
+    "format": "{}",
+    "on-click": "__REPO_DIR__/popupctl toggle sandbox",
     "tooltip": false
   },
 

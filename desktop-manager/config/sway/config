@@ -210,15 +210,15 @@ exec_always dunst
 exec_always sh -c 'pkill -x poweralertd; exec poweralertd -s -i usb'
 exec_always python3 __REPO_DIR__/clipboard/clipboard_popup.py daemon >/dev/null 2>&1
 exec_always ~/.config/sway/scripts/waybar-reveal.sh listen
-# Ctrl+Alt also peeks the waybar, but only inside the sandbox (its user is
-# literally "sandbox") — on a real machine Ctrl+Alt is commonly claimed by
-# other things (IME/layout switching, terminal emulators, ...), so there the
-# bar stays on holding $mod alone (see the `bar { modifier $mod }` blocks
-# below, which apply everywhere). Bound for either press order since sway
-# only matches on the last keysym pressed while the other is held.
-exec_always sh -c '[ "$(whoami)" = "sandbox" ] || exit 0; \
-  swaymsg "bindsym --no-repeat Control+Alt_L  exec ~/.config/sway/scripts/waybar-reveal.sh ping"; \
-  swaymsg "bindsym --no-repeat Mod1+Control_L exec ~/.config/sway/scripts/waybar-reveal.sh ping"'
+# Inside the sandbox (its user is literally "sandbox") the whole binding map
+# shifts onto Ctrl+Alt: waybar peek, new windows (Ctrl+Alt+Return / Ctrl+Alt+C)
+# and workspace switching (Ctrl+Alt+1..9) — with the Mod4 equivalents unbound,
+# because an attached sandbox's Mod4 chords are swallowed by the host
+# compositor. On a real machine this is a no-op: Ctrl+Alt is commonly claimed
+# by other things (IME/layout switching, terminal emulators, ...), so there
+# the bar stays on holding $mod alone (see the `bar { modifier $mod }` blocks
+# below) and every Mod4 binding above stays live.
+exec_always ~/.config/sway/scripts/sandbox-bindings.sh '$term' '$browser'
 # Pre-spawn popup daemons (launcher/volume/brightness) so first use is instant
 exec_always __REPO_DIR__/popupctl warm
 # Transactional one-shot reconstruction of the previous session. Only deployed
