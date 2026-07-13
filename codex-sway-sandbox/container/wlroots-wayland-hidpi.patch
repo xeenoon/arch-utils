@@ -1,0 +1,73 @@
+diff --git a/backend/wayland/output.c b/backend/wayland/output.c
+index 8594f34c..bd260e6b 100644
+--- a/backend/wayland/output.c
++++ b/backend/wayland/output.c
+@@ -36,6 +36,14 @@ static const uint32_t SUPPORTED_OUTPUT_STATE =
+ 	WLR_OUTPUT_STATE_WAIT_TIMELINE |
+ 	WLR_OUTPUT_STATE_SIGNAL_TIMELINE;
+ 
++/*
++ * The sandbox's nested output is a fullscreen client of a fractionally
++ * scaled host output. Render it as an integer-HiDPI Wayland client so the
++ * host receives a correctly scaled buffer instead of interpolating a
++ * scale-1 framebuffer and blurring text.
++ */
++#define SANDBOX_WL_BUFFER_SCALE 2
++static const char sandbox_hidpi_marker[] __attribute__((used)) = "sandbox-wl-buffer-scale-v1";
++
+ static size_t last_output_num = 0;
+ 
+ static const char *surface_tag = "wlr_wl_output";
+@@ -790,6 +798,7 @@ static bool output_commit(struct wlr_output *wlr_output,
+ 			return false;
+ 		}
+ 
++		wl_surface_set_buffer_scale(output->surface, SANDBOX_WL_BUFFER_SCALE);
+ 		wl_surface_attach(output->surface, buffer->wl_buffer, 0, 0);
+ 		damage_surface(output->surface, damage);
+ 	}
+@@ -915,6 +924,7 @@ static bool output_set_cursor(struct wlr_output *wlr_output,
+ 		output->cursor.surface =
+ 			wl_compositor_create_surface(backend->compositor);
+ 	}
+ 	struct wl_surface *surface = output->cursor.surface;
++	wl_surface_set_buffer_scale(surface, SANDBOX_WL_BUFFER_SCALE);
+ 
+ 	if (wlr_buffer != NULL) {
+ 		struct wlr_wl_buffer *buffer =
+@@ -1007,8 +1017,9 @@ void update_wl_output_cursor(struct wlr_wl_output *output) {
+ 
+ 		struct wlr_wl_seat *seat = pointer->seat;
+ 		wl_pointer_set_cursor(seat->wl_pointer, output->enter_serial,
+-			output->cursor.surface, output->cursor.hotspot_x,
+-			output->cursor.hotspot_y);
++			output->cursor.surface,
++			output->cursor.hotspot_x / SANDBOX_WL_BUFFER_SCALE,
++			output->cursor.hotspot_y / SANDBOX_WL_BUFFER_SCALE);
+ 	}
+ }
+ 
+@@ -1039,12 +1050,12 @@ static void xdg_surface_handle_configure(void *data,
+ 	int32_t req_width = output->wlr_output.width;
+ 	int32_t req_height = output->wlr_output.height;
+ 	if (output->requested_width > 0) {
+-		req_width = output->requested_width;
++		req_width = output->requested_width * SANDBOX_WL_BUFFER_SCALE;
+ 		output->requested_width = 0;
+ 	}
+ 	if (output->requested_height > 0) {
+-		req_height = output->requested_height;
++		req_height = output->requested_height * SANDBOX_WL_BUFFER_SCALE;
+ 		output->requested_height = 0;
+ 	}
+ 
+@@ -1109,7 +1120,8 @@ static struct wlr_wl_output *output_create(struct wlr_wl_backend *backend,
+ 
+ 	struct wlr_output_state state;
+ 	wlr_output_state_init(&state);
+-	wlr_output_state_set_custom_mode(&state, 1280, 720, 0);
++	wlr_output_state_set_custom_mode(&state,
++		1280 * SANDBOX_WL_BUFFER_SCALE, 720 * SANDBOX_WL_BUFFER_SCALE, 0);
+ 
+ 	wlr_output_init(wlr_output, &backend->backend, &output_impl,
+ 		backend->event_loop, &state);

@@ -18,6 +18,33 @@ RUN cd /build \
       wlr-virtual-pointer-unstable-v1-protocol.c \
       $(pkg-config --cflags --libs wayland-client)
 
+# --- build stage: nested Wayland HiDPI fix ----------------------------------
+# wlroots 0.20 attaches its nested output framebuffer without a wl_surface
+# buffer scale. On a fractionally scaled host output Sway must then interpolate
+# that framebuffer to the fullscreen surface, which makes otherwise native
+# text visibly soft. Build the exact packaged ABI with a small Wayland-backend
+# patch that presents a 2x buffer at buffer_scale=2.
+FROM archlinux:base AS wlroots-hidpi
+
+SHELL ["/usr/bin/bash", "-o", "pipefail", "-c"]
+
+ARG WLROOTS_VERSION=0.20.2
+ARG WLROOTS_SHA256=972c7ac44b17828f4702bfae7cd8347346a3fb5b2c1076cfa2c3fcedac5ec343
+
+RUN pacman -Syu --noconfirm --needed \
+      base-devel curl git meson ninja sway wayland-protocols xorg-xwayland
+COPY container/wlroots-wayland-hidpi.patch /tmp/wlroots-wayland-hidpi.patch
+RUN mkdir -p /build \
+ && curl -L --fail --retry 3 \
+      "https://gitlab.freedesktop.org/wlroots/wlroots/-/archive/${WLROOTS_VERSION}/wlroots-${WLROOTS_VERSION}.tar.gz" \
+      -o /tmp/wlroots.tar.gz \
+ && echo "${WLROOTS_SHA256}  /tmp/wlroots.tar.gz" | sha256sum -c - \
+ && tar -xzf /tmp/wlroots.tar.gz -C /build \
+ && cd "/build/wlroots-${WLROOTS_VERSION}" \
+ && git apply --recount /tmp/wlroots-wayland-hidpi.patch \
+ && meson setup build -Dexamples=false \
+ && ninja -C build libwlroots-0.20.so
+
 # --- runtime image ----------------------------------------------------------
 FROM archlinux:base
 
@@ -99,6 +126,10 @@ COPY container/sandbox-help.sh /usr/local/bin/sandbox
 COPY container/sandbox-view.sh /usr/local/bin/sandbox-view
 COPY container/close-bashrc.sh /etc/sandbox/close-bashrc.sh
 COPY --from=tools /build/wlpointer /usr/local/bin/wlpointer
+COPY --from=wlroots-hidpi /build/wlroots-0.20.2/build/libwlroots-0.20.so /usr/lib/libwlroots-0.20.so
+RUN linked="$(ldd /usr/bin/sway | awk '/libwlroots/{print $3; exit}')" \
+ && test "$linked" = /usr/lib/libwlroots-0.20.so \
+ && grep -aq sandbox-wl-buffer-scale-v1 "$linked"
 COPY container/sshd_config /etc/ssh/sshd_config
 COPY config/sway/config.template /etc/sway/config.template
 COPY config/sway/headless-overlay.template /etc/sway/headless-overlay.template

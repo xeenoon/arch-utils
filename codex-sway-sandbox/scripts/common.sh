@@ -56,8 +56,9 @@ container_status() {
 # `timeout` guards against a wedged podman/runtime hanging the launcher.
 container_responsive() {
   local container_name="$1"
+  local probe_timeout="${2:-15}"
   [[ "$(container_status "$container_name")" == "running" ]] || return 1
-  timeout 15 env XDG_RUNTIME_DIR="$PODMAN_XDG_RUNTIME_DIR" \
+  timeout "$probe_timeout" env XDG_RUNTIME_DIR="$PODMAN_XDG_RUNTIME_DIR" \
     podman --root "$PODMAN_ROOT" --runroot "$PODMAN_RUNROOT" \
     exec "$container_name" true >/dev/null 2>&1
 }

@@ -219,6 +219,13 @@ output is disabled so all workspaces land on the monitor. Frames are handed
 over as wayland buffers and input goes in directly — none of the
 encode/stream/decode latency of the VNC path.
 
+The host output's mode and scale are never changed. The sandbox image includes
+a narrowly patched wlroots Wayland backend which presents the nested desktop as
+a proper integer-HiDPI client: its render buffer is twice the host output's
+logical size and is declared with Wayland buffer scale `2`. This keeps sandbox
+text at the same apparent size as host text while avoiding fractional
+interpolation blur, without rearranging or rescaling host windows.
+
 While attached, the http://noVNC browser view (and raw VNC) is **off**: the
 `sandbox-view` controller inside the container stops wayvnc+noVNC on attach
 and restarts them on detach, so there's exactly one way in at a time.
