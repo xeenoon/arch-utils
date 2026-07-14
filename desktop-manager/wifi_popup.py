@@ -21,6 +21,7 @@ from gi.repository import Gdk, GLib, Gtk, GtkLayerShell, Pango
 
 
 VISIBLE_ROWS = 5
+PANEL_LIST_ROWS = 3     # rows kept visible while the credential panel is open
 ROW_HEIGHT = 44
 ROW_SPACING = 6
 BODY_WIDTH = 310
@@ -62,16 +63,18 @@ class Network:
     connected: bool
     bars: str
     device: str | None = None
+    enterprise: bool = False
 
 
 DUMMY_NETWORKS = [
     Network("HomeNet-5G", 91, True, True, "󰤨"),
-    Network("Phone Hotspot", 84, True, False, "󰤥"),
+    Network("Campus eduroam", 84, True, False, "󰤥", enterprise=True),
+    Network("Phone Hotspot", 78, True, False, "󰤥"),
     Network("Apartment Mesh", 72, True, False, "󰤢"),
+    Network("Office-Secure", 64, True, False, "󰤢", enterprise=True),
     Network("Cafe Downstairs", 58, False, False, "󰤟"),
     Network("Neighbor-2.4G", 41, True, False, "󰤯"),
     Network("Printer Setup", 33, False, False, "󰤯"),
-    Network("Retro LAN Party", 27, True, False, "󰤯"),
     Network("IoT Closet", 18, True, False, "󰤯"),
 ]
 
@@ -215,13 +218,17 @@ def load_nmcli_networks(
             strength = int(signal or "0")
         except ValueError:
             strength = 0
+        security_norm = security.strip()
         candidate = Network(
             ssid=ssid,
             strength=strength,
-            secure=bool(security.strip() and security.strip() != "--"),
+            secure=bool(security_norm and security_norm != "--"),
             connected=in_use.strip() == "*",
             bars=strength_icon(strength),
             device=device.strip() or None,
+            # WPA/WPA2/WPA3-Enterprise advertise 802.1X in the security
+            # field and need an identity (username) on top of a password.
+            enterprise="802.1X" in security_norm.upper(),
         )
         current = networks_by_key.get(key)
         if current is None or candidate.connected or (
@@ -233,11 +240,109 @@ def load_nmcli_networks(
     return networks
 
 
-def run_connect(ssid: str, password: str | None):
+def ensure_autoconnect(name: str):
+    """Force a saved profile to auto-reconnect whenever its AP is in range.
+
+    ``autoconnect-retries 0`` means retry forever instead of giving up after a
+    few attempts (the cause of a known network sitting there showing only a
+    reconnect prompt), and ``autoconnect yes`` re-arms a profile whose
+    auto-connect NetworkManager had switched off after a failed attempt."""
+    subprocess.run(
+        [
+            "nmcli", "connection", "modify", "id", name,
+            "connection.autoconnect", "yes",
+            "connection.autoconnect-retries", "0",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def reenable_saved_autoconnect():
+    """Re-arm auto-connect on every saved Wi-Fi profile at startup.
+
+    Machines "forget" to reconnect when NetworkManager has disabled
+    auto-connect on a saved network (e.g. after an earlier auth failure or a
+    manual disconnect). Walk the saved connections and turn auto-connect back
+    on for any wireless profile where it is off so recognised networks join
+    automatically again."""
+    result = subprocess.run(
+        ["nmcli", "-t", "-f", "NAME,TYPE,AUTOCONNECT", "connection", "show"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return
+    for raw in result.stdout.splitlines():
+        if not raw.strip():
+            continue
+        parts = split_nmcli_line(raw)
+        if len(parts) < 3:
+            continue
+        name, ctype, autoconnect = parts[0], parts[1], parts[2]
+        if "wireless" not in ctype:
+            continue
+        if autoconnect.strip().lower() == "yes":
+            continue
+        ensure_autoconnect(name)
+
+
+def run_connect_enterprise(ssid: str, username: str, password: str | None,
+                           device: str | None = None):
+    """Connect to a WPA-Enterprise (802.1X) network.
+
+    ``nmcli device wifi connect`` can only carry a PSK, so it cannot join a
+    network that needs a username. Build/refresh a wpa-eap profile
+    (PEAP/MSCHAPv2, the near-universal default) with the identity and bring it
+    up. An existing profile of the same name is deleted first so freshly typed
+    credentials always win."""
+    con_name = ssid
+    subprocess.run(
+        ["nmcli", "connection", "delete", "id", con_name],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    add = [
+        "nmcli", "connection", "add", "type", "wifi",
+        "con-name", con_name, "ssid", ssid,
+        "connection.autoconnect", "yes",
+        "connection.autoconnect-retries", "0",
+        "wifi-sec.key-mgmt", "wpa-eap",
+        "802-1x.eap", "peap",
+        "802-1x.phase2-auth", "mschapv2",
+        "802-1x.identity", username,
+    ]
+    if password:
+        add.extend(["802-1x.password", password])
+    if device:
+        add.extend(["ifname", device])
+    result = subprocess.run(add, capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        return result
+    return subprocess.run(
+        ["nmcli", "connection", "up", "id", con_name],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def run_connect(ssid: str, password: str | None, username: str | None = None,
+                device: str | None = None):
+    if username:
+        return run_connect_enterprise(ssid, username, password, device)
     cmd = ["nmcli", "device", "wifi", "connect", ssid]
     if password:
         cmd.extend(["password", password])
-    return subprocess.run(cmd, capture_output=True, text=True, check=False)
+    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if result.returncode == 0:
+        # A fresh `device wifi connect` creates a saved profile; make sure it
+        # is set to rejoin automatically next time the AP is seen.
+        ensure_autoconnect(ssid)
+    return result
 
 
 def run_disconnect(device: str):
@@ -309,6 +414,7 @@ class WifiPopup(Gtk.Window):
         self._busy_networks = {}
         self._known_networks = set()
         self._last_networks = []
+        self._last_row_count = 1
         self._displayed_networks = set()
         self.set_decorated(False)
         self.set_resizable(False)
@@ -340,12 +446,20 @@ class WifiPopup(Gtk.Window):
         scroller.get_style_context().add_class("popup-scroller")
         self.scroller = scroller
 
+        # Inline credential panel that expands below the network list when a
+        # secured network needs a password (and a username, for Enterprise).
+        # Kept out of the scroller so it is always fully visible.
+        self.cred_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.cred_panel.get_style_context().add_class("cred-panel")
+        self.cred_panel.set_no_show_all(True)
+
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         content.set_margin_top(SHOULDER_H + 6)
         content.set_margin_bottom(6)
         content.set_margin_start(SIDE_INSET + 6)
         content.set_margin_end(SIDE_INSET + 6)
         content.pack_start(scroller, False, False, 0)
+        content.pack_start(self.cred_panel, False, False, 0)
         content.set_halign(Gtk.Align.FILL)
         content.set_valign(Gtk.Align.FILL)
 
@@ -475,6 +589,18 @@ class WifiPopup(Gtk.Window):
           border-radius: 8px;
           padding: 6px;
         }
+        .cred-panel {
+          padding: 8px 2px 2px 2px;
+        }
+        .cred-title {
+          color: #f5f5f5;
+          font: 600 11px "Adwaita Sans";
+        }
+        .cred-label {
+          color: #aeb6c8;
+          font: 600 10px "Adwaita Sans";
+          margin-left: 2px;
+        }
         button {
           background: #4c566a;
           color: #f5f5f5;
@@ -563,6 +689,10 @@ class WifiPopup(Gtk.Window):
     def start_network_listener(self):
         if self.args.dummy:
             return
+        # Re-arm auto-connect on saved Wi-Fi profiles so recognised networks
+        # rejoin on their own instead of getting stuck showing a reconnect
+        # prompt. Runs off the UI thread since it shells out to nmcli.
+        threading.Thread(target=reenable_saved_autoconnect, daemon=True).start()
         # The initial cached refresh is already running. Queue a forced scan;
         # each completed scan queues the next one while this window is alive.
         self.refresh_networks(force_scan=True)
@@ -580,13 +710,9 @@ class WifiPopup(Gtk.Window):
         for child in list(self.list_box.get_children()):
             self.list_box.remove(child)
 
-    def resize_to_rows(self, row_count: int):
-        visible_rows = max(1, row_count)
-        list_height = min(
-            MAX_LIST_HEIGHT,
-            visible_rows * ROW_HEIGHT + max(0, visible_rows - 1) * ROW_SPACING,
-        )
-        window_height = list_height + BODY_HEIGHT_PAD + SHOULDER_H
+    def _apply_size(self, list_height: int, extra: int = 0):
+        list_height = min(MAX_LIST_HEIGHT, list_height)
+        window_height = list_height + BODY_HEIGHT_PAD + SHOULDER_H + extra
         self.scroller.set_min_content_height(list_height)
         self.scroller.set_max_content_height(MAX_LIST_HEIGHT)
         self.scroller.set_size_request(-1, list_height)
@@ -594,6 +720,28 @@ class WifiPopup(Gtk.Window):
         self.set_default_size(WINDOW_WIDTH, window_height)
         self.set_size_request(WINDOW_WIDTH, window_height)
         self.resize(WINDOW_WIDTH, window_height)
+
+    def resize_to_rows(self, row_count: int):
+        self._last_row_count = row_count
+        visible_rows = max(1, row_count)
+        list_height = (
+            visible_rows * ROW_HEIGHT + max(0, visible_rows - 1) * ROW_SPACING
+        )
+        self._apply_size(list_height)
+
+    def _size_with_panel(self):
+        # Keep the list compact (a few rows) while the credential panel is open
+        # so the whole panel stays on screen, then grow the window by the
+        # panel's natural height.
+        if not self._password_entry_active:
+            return GLib.SOURCE_REMOVE
+        panel_rows = min(max(1, self._last_row_count), PANEL_LIST_ROWS)
+        list_height = (
+            panel_rows * ROW_HEIGHT + max(0, panel_rows - 1) * ROW_SPACING
+        )
+        _min_h, nat_h = self.cred_panel.get_preferred_height()
+        self._apply_size(list_height, nat_h + 6)
+        return GLib.SOURCE_REMOVE
 
     def refresh_networks(self, force_scan=False):
         if self._closing:
@@ -757,7 +905,7 @@ class WifiPopup(Gtk.Window):
         if network.secure and network.ssid not in self._known_networks:
             connect_btn.connect(
                 "clicked",
-                lambda *_: self.show_password_entry(outer, connect_btn, network),
+                lambda *_: self.open_credentials(network, connect_btn),
             )
         else:
             connect_btn.connect(
@@ -767,78 +915,113 @@ class WifiPopup(Gtk.Window):
         outer.pack_end(connect_btn, False, False, 0)
         return outer
 
-    def show_password_entry(self, row: Gtk.Box, button: Gtk.Button, network: Network):
-        # Layer-shell popups can't reliably host a modal Gtk.Dialog — swap the
-        # Connect button for an inline password entry that submits on Enter.
+    def _make_credential_field(self, label_text, placeholder, visible):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        label = Gtk.Label()
+        label.set_xalign(0)
+        label.set_text(label_text)
+        label.get_style_context().add_class("cred-label")
+        entry = Gtk.Entry()
+        entry.set_visibility(visible)
+        entry.set_placeholder_text(placeholder)
+        entry.set_hexpand(True)
+        box.pack_start(label, False, False, 0)
+        box.pack_start(entry, False, False, 0)
+        return box, entry
+
+    def open_credentials(self, network: Network, button: Gtk.Button):
+        # Layer-shell popups can't reliably host a modal Gtk.Dialog — expand an
+        # inline panel below the list with labelled fields instead. Enterprise
+        # (802.1X) networks get Username + Password; plain WPA networks get a
+        # single Password field.
         if self._password_entry_active:
             return
         self._password_entry_active = True
-        row.remove(button)
 
-        entry = Gtk.Entry()
-        entry.set_visibility(False)
-        entry.set_placeholder_text("password")
-        entry.set_width_chars(10)
-        entry.set_hexpand(False)
-        submitted = False
+        for child in list(self.cred_panel.get_children()):
+            self.cred_panel.remove(child)
 
-        css = b"""
-        entry {
-            font-size: 10px;
-        } 
-        """
-        provider = Gtk.CssProvider()
-        provider.load_from_data(css)
+        title = Gtk.Label()
+        title.set_xalign(0)
+        title.set_text(f"Connect to {network.ssid}")
+        title.set_ellipsize(Pango.EllipsizeMode.END)
+        title.get_style_context().add_class("cred-title")
+        self.cred_panel.pack_start(title, False, False, 0)
 
-        Gtk.StyleContext.add_provider_for_screen(
-            Gdk.Screen.get_default(),
-            provider,
-            Gtk.STYLE_PROVIDER_PRIORITY_USER
+        username_entry = None
+        if network.enterprise:
+            user_box, username_entry = self._make_credential_field(
+                "Username", "username", visible=True
+            )
+            self.cred_panel.pack_start(user_box, False, False, 0)
+
+        pass_box, password_entry = self._make_credential_field(
+            "Password", "password", visible=False
         )
+        self.cred_panel.pack_start(pass_box, False, False, 0)
 
-        def restore_button():
-            if entry.get_parent() is not row:
-                return
-            row.remove(entry)
-            row.pack_end(button, False, False, 0)
-            row.show_all()
+        actions = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        actions.set_halign(Gtk.Align.END)
+        cancel_btn = Gtk.Button(label="Cancel")
+        cancel_btn.get_style_context().add_class("secondary")
+        connect_btn = Gtk.Button(label="Connect")
+        actions.pack_start(cancel_btn, False, False, 0)
+        actions.pack_start(connect_btn, False, False, 0)
+        self.cred_panel.pack_start(actions, False, False, 0)
 
         def submit(*_):
-            nonlocal submitted
-            pw = entry.get_text()
-            if not pw:
+            password = password_entry.get_text()
+            username = username_entry.get_text() if username_entry else None
+            if network.enterprise and not username:
                 return
-            submitted = True
-            self._password_entry_active = False
-            restore_button()
-            self.connect_network(network, pw, button)
+            if not network.enterprise and not password:
+                return
+            self.close_credentials(refresh=False)
+            self.connect_network(network, password, button, username=username)
 
-        def cancel_on_focus_out(*_):
-            if submitted:
-                return False
-            self._password_entry_active = False
-            restore_button()
+        def cancel(*_):
+            self.close_credentials(refresh=True)
+
+        connect_btn.connect("clicked", submit)
+        cancel_btn.connect("clicked", cancel)
+        if username_entry is not None:
+            username_entry.connect(
+                "activate", lambda *_: password_entry.grab_focus()
+            )
+        password_entry.connect("activate", submit)
+
+        self.cred_panel.set_no_show_all(False)
+        self.cred_panel.show_all()
+        GLib.idle_add(self._size_with_panel)
+        (username_entry or password_entry).grab_focus()
+
+    def close_credentials(self, refresh):
+        self._password_entry_active = False
+        self.cred_panel.hide()
+        self.cred_panel.set_no_show_all(True)
+        for child in list(self.cred_panel.get_children()):
+            self.cred_panel.remove(child)
+        if refresh:
             self.refresh_networks()
-            return False
+        else:
+            self.resize_to_rows(max(1, self._last_row_count))
 
-        entry.connect("activate", submit)
-        entry.connect("focus-out-event", cancel_on_focus_out)
-        row.pack_end(entry, False, False, 0)
-        row.show_all()
-        entry.grab_focus()
-
-    def connect_network(self, network: Network, password, button: Gtk.Button):
+    def connect_network(self, network: Network, password, button: Gtk.Button,
+                        username=None):
         self._busy_networks[network.ssid] = "Connecting…"
         button.set_sensitive(False)
         button.set_label("Connecting…")
         threading.Thread(
             target=self._connect_worker,
-            args=(network.ssid, password),
+            args=(network.ssid, password, username, network.device),
             daemon=True,
         ).start()
 
-    def _connect_worker(self, ssid, password):
-        result = run_connect(ssid, password)
+    def _connect_worker(self, ssid, password, username, device):
+        if self.args.dummy:
+            result = subprocess.CompletedProcess([], 0, "", "")
+        else:
+            result = run_connect(ssid, password, username, device)
         GLib.idle_add(self._on_connect_result, ssid, result)
 
     def _on_connect_result(self, ssid, result):
