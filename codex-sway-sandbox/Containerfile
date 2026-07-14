@@ -1,22 +1,32 @@
-# --- build stage: compile the virtual-pointer helper ------------------------
-# wlpointer is the pointer counterpart to wtype: it injects cursor motion,
-# clicks and scroll through zwlr_virtual_pointer_manager_v1 so the headless
-# seat (which has no real input devices) can still be driven programmatically.
-# It is built here and only the resulting binary is copied into the final
-# image, keeping the compiler and protocol sources out of the runtime layer.
+# --- build stage: compile the virtual input helpers -------------------------
+# wlpointer injects cursor motion, clicks, drags and scroll through
+# zwlr_virtual_pointer_manager_v1; wlkeyboard injects key combos through
+# zwp_virtual_keyboard_manager_v1 with a full XKB keymap (wtype's minimal
+# per-invocation keymaps lose non-character keysyms like BackSpace/Tab/arrows
+# in sway). Together they let the headless seat (which has no real input
+# devices) be driven programmatically. They are built here and only the
+# resulting binaries are copied into the final image, keeping the compiler
+# and protocol sources out of the runtime layer.
 FROM archlinux:base AS tools
 
 SHELL ["/usr/bin/bash", "-o", "pipefail", "-c"]
 
-RUN pacman -Sy --noconfirm --needed gcc pkgconf wayland wlr-protocols
-COPY container/wlpointer.c /build/wlpointer.c
+RUN pacman -Sy --noconfirm --needed gcc pkgconf wayland wlr-protocols libxkbcommon
+COPY container/wlpointer.c container/wlkeyboard.c \
+     container/virtual-keyboard-unstable-v1.xml /build/
 RUN cd /build \
  && XML=/usr/share/wlr-protocols/unstable/wlr-virtual-pointer-unstable-v1.xml \
  && wayland-scanner client-header "$XML" wlr-virtual-pointer-unstable-v1-client-protocol.h \
  && wayland-scanner private-code  "$XML" wlr-virtual-pointer-unstable-v1-protocol.c \
  && cc -Wall -Wextra -O2 -o wlpointer wlpointer.c \
       wlr-virtual-pointer-unstable-v1-protocol.c \
-      $(pkg-config --cflags --libs wayland-client)
+      $(pkg-config --cflags --libs wayland-client) \
+ && XML=/build/virtual-keyboard-unstable-v1.xml \
+ && wayland-scanner client-header "$XML" virtual-keyboard-unstable-v1-client-protocol.h \
+ && wayland-scanner private-code  "$XML" virtual-keyboard-unstable-v1-protocol.c \
+ && cc -Wall -Wextra -O2 -o wlkeyboard wlkeyboard.c \
+      virtual-keyboard-unstable-v1-protocol.c \
+      $(pkg-config --cflags --libs wayland-client xkbcommon)
 
 # --- build stage: nested Wayland HiDPI fix ----------------------------------
 # wlroots 0.20 attaches its nested output framebuffer without a wl_surface
@@ -126,6 +136,8 @@ COPY container/sandbox-help.sh /usr/local/bin/sandbox
 COPY container/sandbox-view.sh /usr/local/bin/sandbox-view
 COPY container/close-bashrc.sh /etc/sandbox/close-bashrc.sh
 COPY --from=tools /build/wlpointer /usr/local/bin/wlpointer
+COPY --from=tools /build/wlkeyboard /usr/local/bin/wlkeyboard
+COPY container/ui.py /usr/local/bin/ui
 COPY --from=wlroots-hidpi /build/wlroots-0.20.2/build/libwlroots-0.20.so /usr/lib/libwlroots-0.20.so
 RUN linked="$(ldd /usr/bin/sway | awk '/libwlroots/{print $3; exit}')" \
  && test "$linked" = /usr/lib/libwlroots-0.20.so \
@@ -137,6 +149,7 @@ COPY config/waybar/config.jsonc /etc/waybar/config.jsonc
 COPY config/waybar/style.css /etc/waybar/style.css
 
 RUN chmod 755 /usr/local/bin/entrypoint.sh /usr/local/bin/codex /usr/local/bin/claude /usr/local/bin/sandbox-url /usr/local/bin/sandbox /usr/local/bin/sandbox-view /usr/local/bin/wlpointer \
+      /usr/local/bin/wlkeyboard /usr/local/bin/ui \
  && chmod 644 /etc/ssh/sshd_config /etc/sway/config.template /etc/sway/headless-overlay.template \
       /etc/waybar/config.jsonc /etc/waybar/style.css /etc/sandbox/close-bashrc.sh \
  && chown -R sandbox:sandbox /home/sandbox /workspace
