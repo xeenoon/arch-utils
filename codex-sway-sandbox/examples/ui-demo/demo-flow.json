@@ -1,0 +1,23 @@
+{
+  "name": "ui-demo full form + drag",
+  "comment": "Re-runnable test case for examples/ui-demo/demo-form.py. Run from the repo root: ui run examples/ui-demo/demo-flow.json. Fills the form, verifies the app saved it, then drags the square into the target on the Drag tab.",
+  "steps": [
+    {"do": "exec", "cmd": "python3 examples/ui-demo/demo-form.py",
+     "wait_window": "ui-demo-form", "timeout": 15},
+    {"do": "wait", "selector": "button:Submit"},
+    {"do": "click", "target": "text:Name"},
+    {"do": "type", "text": "Sir Lancelot", "clear": true, "tab": true},
+    {"do": "type", "text": "To seek the Grail", "clear": true},
+    {"do": "click", "target": "radio button:Green"},
+    {"do": "click", "target": "check box:Subscribe"},
+    {"do": "slider", "target": "slider:Volume", "value": 75},
+    {"do": "click", "target": "button:Submit"},
+    {"do": "wait",
+     "label": "Saved: name=Sir Lancelot quest=To seek the Grail color=Green volume=75 subscribed=True"},
+    {"do": "click", "target": "page tab:Drag"},
+    {"do": "wait", "selector": "drawing area:Canvas"},
+    {"do": "drag", "from": "drawing area:Canvas+52,52",
+     "to": "drawing area:Canvas+345,235"},
+    {"do": "wait", "label": "Dropped!"}
+  ]
+}

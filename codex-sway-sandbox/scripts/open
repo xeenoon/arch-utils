@@ -191,7 +191,8 @@ general knowledge that it can't show you anything:
   \`zwlr_virtual_pointer_manager_v1\` via sway's normal input path -- including
   click-to-focus on layer-shell popups (the headless seat has no real input
   devices otherwise, which is why this exists).
-- \`wtype\` injects real keyboard input into whichever surface holds focus.
+- \`wlkeyboard\` injects key combos (\`ctrl+a\`, \`BackSpace\`, arrows) and
+  \`wtype\` types unicode text into whichever surface holds focus.
 - \`grim <file>.png\` takes a real screenshot of the rendered output -- attach
   one as proof in your PR that a UI change actually rendered, not just that it
   type-checked or imported cleanly.
@@ -199,6 +200,26 @@ general knowledge that it can't show you anything:
 Layer-shell popups don't show up in \`swaymsg -t get_tree\` (they aren't
 regular windows) -- get their click targets from layout constants or a
 \`grim\` screenshot instead.
+
+## Driving app UIs: use \`ui\`, and hand over a re-runnable flow
+For clicking/typing inside application windows, **do not guess pixel
+coordinates from screenshots**. The \`ui\` tool merges sway's window geometry
+with the AT-SPI accessibility tree so widgets are addressed semantically --
+run \`ui --help\` for the full guide, and start every UI task with
+\`ui inspect\` (it prints the exact selector and center of every widget):
+
+- \`ui click 'button:Submit'\`, \`ui type 'text' --clear\`, \`ui key ctrl+z\`,
+  \`ui slider 'slider:Volume' 75\`, \`ui drag 'canvas+52,52' --to 'canvas+345,235'\`
+- \`ui wait --label 'Saved'\` / \`--window app\` / \`--focused 'text:Name'\`
+  instead of \`sleep\`; verify results with \`ui inspect\` (labels show live text).
+
+**Deliverable rule:** once you have worked out a sequence of UI actions, you
+MUST hand it over as a re-runnable test case: record it (\`ui record start
+flow.json\` ... \`ui record stop\`, or write the flow JSON by hand), replay it
+with \`ui run flow.json\`, and put the flow file plus its PASS transcript in
+the PR (the flow file committed where the repo keeps tests/examples, the
+transcript in the PR's proof section). A UI change without a passing
+\`ui run\` flow is not ready for review.
 
 ## Rules
 - Never commit on or push to \`main\`. All work goes through a \`wip/*\` branch + PR.

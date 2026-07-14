@@ -183,6 +183,12 @@ static void usage(FILE *f) {
 "  move-click X Y [BTN]    move to X,Y then click (the common case)\n"
 "  down [BTN]              press BTN\n"
 "  up [BTN]                release BTN\n"
+"  drag X1 Y1 X2 Y2 [BTN] [STEPS]\n"
+"                          press at X1,Y1, move in STEPS increments (12),\n"
+"                          release at X2,Y2 - a real drag gesture. down/up\n"
+"                          in separate invocations cannot drag: the button\n"
+"                          is auto-released when the virtual pointer of an\n"
+"                          exiting invocation is destroyed\n"
 "  scroll DX DY            scroll by DX (horiz) and DY (vert) steps\n"
 "\n"
 "BTN is left (default), right, middle, or a numeric evdev code.\n"
@@ -262,6 +268,27 @@ int main(int argc, char **argv) {
 		do_button(&s, button_code(argi < argc ? argv[argi] : NULL), true);
 	} else if (strcmp(cmd, "up") == 0) {
 		do_button(&s, button_code(argi < argc ? argv[argi] : NULL), false);
+	} else if (strcmp(cmd, "drag") == 0) {
+		if (argc - argi < 4) { usage(stderr); rc = 2; goto out; }
+		long x1 = atol(argv[argi]), y1 = atol(argv[argi + 1]);
+		long x2 = atol(argv[argi + 2]), y2 = atol(argv[argi + 3]);
+		uint32_t b = button_code(argc - argi >= 5 ? argv[argi + 4] : NULL);
+		long steps = argc - argi >= 6 ? atol(argv[argi + 5]) : 12;
+		if (steps < 1) steps = 1;
+		do_move(&s, x1, y1);
+		settle_pointer_focus(&s);
+		do_button(&s, b, true);
+		struct timespec pace = {.tv_nsec = 20 * 1000 * 1000};
+		for (long i = 1; i <= steps; i++) {
+			while (nanosleep(&pace, &pace) < 0 && errno == EINTR) {
+			}
+			pace.tv_nsec = 20 * 1000 * 1000;
+			do_move(&s, x1 + (x2 - x1) * i / steps,
+					y1 + (y2 - y1) * i / steps);
+			wl_display_roundtrip(s.display);
+		}
+		settle_pointer_focus(&s);
+		do_button(&s, b, false);
 	} else if (strcmp(cmd, "scroll") == 0) {
 		if (argc - argi < 2) { usage(stderr); rc = 2; goto out; }
 		do_scroll(&s, atof(argv[argi]), atof(argv[argi + 1]));

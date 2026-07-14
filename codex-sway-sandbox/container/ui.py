@@ -1,0 +1,1008 @@
+#!/usr/bin/env python3
+"""ui — semantic desktop automation for the sandbox (sway + AT-SPI).
+
+Gives agents structured eyes and deterministic hands for the sandbox desktop:
+widgets are addressed by role and label (selectors like `button:Submit`), not
+by guessed pixel coordinates. Coordinates are computed from the AT-SPI
+accessibility tree merged with sway's window geometry, actions are injected
+through wlpointer/wtype, and every action can be recorded into a re-runnable
+JSON flow (`ui run flow.json`).
+
+Run `ui --help` for the full guide.
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import warnings
+
+warnings.filterwarnings("ignore")
+
+import gi
+
+gi.require_version("Atspi", "2.0")
+from gi.repository import Atspi
+
+# ---------------------------------------------------------------------------
+# selectors
+
+ROLE_ALIASES = {
+    "button": "push button",
+    "entry": "text",
+    "textbox": "text",
+    "field": "text",
+    "checkbox": "check box",
+    "check": "check box",
+    "radio": "radio button",
+    "combo": "combo box",
+    "tab": "page tab",
+    "menuitem": "menu item",
+    "window": "frame",
+}
+
+# roles GTK3 actually reports (it says "push button" on some versions and
+# "button" on others; normalize both directions when matching)
+ROLE_EQUIV = {
+    "push button": {"push button", "button"},
+    "button": {"push button", "button"},
+    "text": {"text", "entry", "password text"},
+    "frame": {"frame", "window", "dialog"},
+}
+
+
+
+def parse_selector(sel):
+    """'role:Name@N' -> (role|None, name, index|None). Role part is only
+    treated as a role if it's a known role/alias, so names containing ':'
+    still work."""
+    index = None
+    if "@" in sel:
+        head, _, idx = sel.rpartition("@")
+        if idx.isdigit():
+            sel, index = head, int(idx)
+    role = None
+    name = sel
+    if ":" in sel:
+        maybe_role, _, rest = sel.partition(":")
+        r = maybe_role.strip().lower()
+        if r in ROLE_ALIASES or r in ROLE_EQUIV or " " in r or r in (
+                "label", "slider", "menu", "combo box", "check box",
+                "radio button", "page tab", "menu item", "frame", "dialog",
+                "text", "push button", "drawing area", "panel", "filler",
+                "scroll bar", "separator", "table", "tree", "icon", "image",
+                "statusbar", "tool bar", "list", "list item", "canvas"):
+            role = ROLE_ALIASES.get(r, r)
+            name = rest
+    return role, name.strip(), index
+
+
+def role_matches(want, have):
+    if want is None:
+        return True
+    return have in ROLE_EQUIV.get(want, {want})
+
+
+# ---------------------------------------------------------------------------
+# sway
+
+def sway_windows():
+    tree = json.loads(subprocess.run(
+        ["swaymsg", "-t", "get_tree"], capture_output=True, text=True,
+        check=True).stdout)
+    wins = []
+
+    def walk(node):
+        if node.get("app_id") or node.get("window_properties"):
+            r, wr = node["rect"], node["window_rect"]
+            wins.append({
+                "app_id": node.get("app_id")
+                or node.get("window_properties", {}).get("class", ""),
+                "title": node.get("name") or "",
+                "focused": node.get("focused", False),
+                "visible": node.get("visible", True),
+                "x": r["x"] + wr["x"], "y": r["y"] + wr["y"],
+                "w": wr["width"], "h": wr["height"],
+            })
+        for child in node.get("nodes", []) + node.get("floating_nodes", []):
+            walk(child)
+
+    walk(tree)
+    return wins
+
+
+# ---------------------------------------------------------------------------
+# AT-SPI
+
+def atspi_apps():
+    desktop = Atspi.get_desktop(0)
+    apps = []
+    for i in range(desktop.get_child_count()):
+        app = desktop.get_child_at_index(i)
+        if app is not None:
+            apps.append(app)
+    return apps
+
+
+def state_names(acc):
+    st = acc.get_state_set()
+    out = set()
+    for name in ("VISIBLE", "SHOWING", "SENSITIVE", "FOCUSED", "CHECKED",
+                 "SELECTED", "EXPANDED"):
+        try:
+            if st.contains(getattr(Atspi.StateType, name)):
+                out.add(name.lower())
+        except Exception:
+            pass
+    return out
+
+
+class Widget:
+    def __init__(self, acc, role, name, states, win, frame_off, ext):
+        self.acc = acc
+        self.role = role
+        self.name = name or ""
+        self.states = states
+        self.win = win  # sway window dict or None (popup/unmapped)
+        # extents relative to the frame, normalized by the frame's own offset
+        self.rx = ext.x - frame_off[0]
+        self.ry = ext.y - frame_off[1]
+        self.w = ext.width
+        self.h = ext.height
+
+    @property
+    def abs_x(self):
+        return None if self.win is None else self.win["x"] + self.rx
+
+    @property
+    def abs_y(self):
+        return None if self.win is None else self.win["y"] + self.ry
+
+    @property
+    def center(self):
+        if self.win is None:
+            return None
+        return (self.abs_x + self.w // 2, self.abs_y + self.h // 2)
+
+    def value_iface(self):
+        try:
+            return self.acc.get_value_iface()
+        except Exception:
+            return None
+
+    def text_content(self):
+        """Live text of labels/entries (accessible names can be static)."""
+        if self.role not in ("label", "text", "password text", "statusbar",
+                             "paragraph", "heading"):
+            return ""
+        try:
+            t = self.acc.get_text_iface()
+            if t:
+                n = min(Atspi.Text.get_character_count(t), 500)
+                # unbound call: t.get_text is shadowed by Accessible.get_text
+                return Atspi.Text.get_text(t, 0, n) or ""
+        except Exception:
+            pass
+        return ""
+
+    def describe(self):
+        v = self.value_iface()
+        val = ""
+        if v:
+            try:
+                val = " value=%g range %g..%g" % (
+                    v.get_current_value(), v.get_minimum_value(),
+                    v.get_maximum_value())
+            except Exception:
+                pass
+        flags = [f for f in ("checked", "selected", "focused")
+                 if f in self.states]
+        if "sensitive" not in self.states:
+            flags.append("disabled")
+        pos = ""
+        if self.center:
+            pos = " center=(%d,%d) pos=(%d,%d) size=%dx%d" % (
+                *self.center, self.abs_x, self.abs_y, self.w, self.h)
+        else:
+            pos = " (no on-screen coords: popup or unmapped; use `ui invoke`" \
+                  " or keyboard)"
+        text = self.text_content()
+        shown = " text=%r" % text if text and text != self.name else ""
+        return "%s%s%s%s" % (pos, val, shown,
+                             (" " + ",".join(flags)) if flags else "")
+
+
+def collect_widgets(app_filter=None, include_hidden=False):
+    """Walk every AT-SPI app, match its frames to sway windows, and return a
+    flat list of Widgets with absolute coordinates."""
+    wins = sway_windows()
+    widgets = []
+    for app in atspi_apps():
+        try:
+            app_name = app.get_name() or ""
+        except Exception:
+            continue
+        if app_filter and app_filter.lower() not in app_name.lower():
+            # frame titles may still match; check below per-frame
+            pass
+        for i in range(app.get_child_count()):
+            frame = app.get_child_at_index(i)
+            if frame is None:
+                continue
+            fstates = state_names(frame)
+            if "showing" not in fstates and not include_hidden:
+                continue
+            try:
+                ftitle = frame.get_name() or ""
+            except Exception:
+                ftitle = ""
+            if app_filter and app_filter.lower() not in app_name.lower() \
+                    and app_filter.lower() not in ftitle.lower():
+                continue
+            win = None
+            for w in wins:
+                if (app_name and w["app_id"] == app_name) or \
+                        (ftitle and w["title"] == ftitle):
+                    win = w
+                    break
+            frame_off = (0, 0)
+            try:
+                fext = frame.get_component_iface().get_extents(
+                    Atspi.CoordType.WINDOW)
+                frame_off = (fext.x, fext.y)
+                fw = Widget(frame, frame.get_role_name(), ftitle, fstates,
+                            win, (0, 0), fext)
+                fw.app_name = app_name
+                widgets.append(fw)
+            except Exception:
+                continue
+
+            def walk(acc, depth):
+                if depth > 25:
+                    return
+                try:
+                    n = acc.get_child_count()
+                except Exception:
+                    return
+                for j in range(min(n, 512)):
+                    c = acc.get_child_at_index(j)
+                    if c is None:
+                        continue
+                    try:
+                        cstates = state_names(c)
+                        showing = "showing" in cstates and "visible" in cstates
+                        if showing or include_hidden:
+                            comp = c.get_component_iface()
+                            if comp is not None:
+                                ext = comp.get_extents(Atspi.CoordType.WINDOW)
+                                wd = Widget(c, c.get_role_name(),
+                                            c.get_name(), cstates, win,
+                                            frame_off, ext)
+                                wd.app_name = app_name
+                                widgets.append(wd)
+                    except Exception:
+                        pass
+                    walk(c, depth + 1)
+
+            walk(frame, 0)
+    return widgets
+
+
+CONTAINER_ROLES = {"filler", "panel", "frame", "dialog", "scroll pane",
+                   "viewport", "split pane", "tool bar", "menu bar",
+                   "page tab list", "box", "grid", "separator", "scroll bar"}
+
+
+def find_widgets(selector, app_filter=None, include_hidden=False):
+    role, name, index = parse_selector(selector)
+    cands = []
+    for wd in collect_widgets(app_filter, include_hidden):
+        if not role_matches(role, wd.role):
+            continue
+        if role is None and wd.role in CONTAINER_ROLES:
+            continue
+        wname = (wd.name or "").lower()
+        wtext = wd.text_content().lower()
+        target = name.lower()
+        if target == "":
+            cands.append((2, wd))
+        elif wname == target or wtext == target:
+            cands.append((0, wd))
+        elif wname.startswith(target) or target in wname or \
+                (wtext and target in wtext):
+            cands.append((1, wd))
+    if not cands:
+        return []
+    best = min(c[0] for c in cands)
+    matches = [wd for score, wd in cands if score == best]
+    if index is not None:
+        if 1 <= index <= len(matches):
+            return [matches[index - 1]]
+        return []
+    return matches
+
+
+def resolve_one(selector, app_filter=None, timeout=5.0, need_coords=True,
+                include_hidden=False):
+    """Resolve selector to exactly one widget, retrying until timeout (UIs
+    need time to draw). Ambiguity is an error listing the candidates."""
+    deadline = time.time() + timeout
+    last = []
+    while True:
+        matches = find_widgets(selector, app_filter, include_hidden)
+        usable = [m for m in matches if not need_coords or m.center]
+        if len(usable) == 1:
+            return usable[0]
+        if len(usable) > 1:
+            lines = ["ambiguous selector %r matches %d widgets:" %
+                     (selector, len(usable))]
+            for i, m in enumerate(usable, 1):
+                lines.append("  %s@%d %s" % (fmt_selector(m), i, m.describe()))
+            lines.append("disambiguate with @N (e.g. %s@1) or --app" %
+                         selector)
+            die("\n".join(lines))
+        last = matches
+        if time.time() >= deadline:
+            break
+        time.sleep(0.2)
+    msg = "no widget matches %r" % selector
+    if last:
+        msg += " with on-screen coordinates (matches exist in popups or " \
+               "unmapped windows; try `ui invoke %s` or keyboard navigation)" \
+               % selector
+    msg += "\nrun `ui inspect` to see every widget and its exact selector"
+    die(msg)
+
+
+def fmt_selector(wd):
+    role = wd.role
+    if wd.name:
+        return "%s:%s" % (role, wd.name)
+    return "%s:" % role
+
+
+def die(msg, code=1):
+    print("ui: " + msg, file=sys.stderr)
+    sys.exit(code)
+
+
+# ---------------------------------------------------------------------------
+# low-level injection
+
+def run_cmd(argv):
+    subprocess.run(argv, check=True)
+
+
+def pointer_move(x, y):
+    run_cmd(["wlpointer", "move", str(int(x)), str(int(y))])
+
+
+def pointer_click(x, y, button="left", double=False):
+    run_cmd(["wlpointer", "move-click", str(int(x)), str(int(y)), button])
+    if double:
+        time.sleep(0.05)
+        run_cmd(["wlpointer", "click", button])
+
+
+def pointer_drag(x1, y1, x2, y2, steps=12, button="left"):
+    # a single wlpointer invocation: the virtual pointer must stay alive for
+    # the whole gesture or the button is auto-released mid-drag
+    run_cmd(["wlpointer", "drag", str(int(x1)), str(int(y1)),
+             str(int(x2)), str(int(y2)), button, str(steps)])
+
+
+def send_keys(combos):
+    # one wlkeyboard invocation = one virtual keyboard for the whole
+    # sequence, so selections survive between keystrokes
+    run_cmd(["wlkeyboard"] + list(combos))
+
+
+def type_text(text, enter=False, tab=False, clear=False):
+    ascii_ok = all(ord(c) < 128 for c in text)
+    argv = ["wlkeyboard"]
+    if clear:
+        argv += ["ctrl+a"]
+    if ascii_ok:
+        argv += ["--text", text]
+        if tab:
+            argv += ["Tab"]
+        if enter:
+            argv += ["Return"]
+        run_cmd(argv)
+        return
+    # non-ASCII: wtype synthesizes unicode keymaps for plain text fine
+    if clear:
+        run_cmd(["wlkeyboard", "ctrl+a", "BackSpace"])
+    run_cmd(["wtype", text])
+    if tab:
+        send_keys(["Tab"])
+    if enter:
+        send_keys(["Return"])
+
+
+# ---------------------------------------------------------------------------
+# recording
+
+RECORD_STATE = os.path.join(
+    os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "ui-record.path")
+
+
+def record_target():
+    p = os.environ.get("UI_RECORD")
+    if p:
+        return p
+    try:
+        with open(RECORD_STATE) as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
+
+
+def record_step(step):
+    path = record_target()
+    if not path:
+        return
+    flow = {"name": os.path.basename(path), "steps": []}
+    try:
+        with open(path) as f:
+            flow = json.load(f)
+    except (OSError, ValueError):
+        pass
+    flow.setdefault("steps", []).append(step)
+    with open(path, "w") as f:
+        json.dump(flow, f, indent=2)
+        f.write("\n")
+    print("[recorded -> %s]" % path, file=sys.stderr)
+
+
+# ---------------------------------------------------------------------------
+# actions (shared by CLI and the flow runner)
+
+def act_click(target, app=None, button="left", double=False, timeout=5.0):
+    if isinstance(target, (list, tuple)):
+        x, y = target
+        pointer_click(x, y, button, double)
+        return "clicked (%d,%d)" % (x, y)
+    wd = resolve_one(target, app, timeout)
+    if "sensitive" not in wd.states:
+        die("%r is disabled" % target)
+    x, y = wd.center
+    pointer_click(x, y, button, double)
+    return "clicked %s at (%d,%d)" % (fmt_selector(wd), x, y)
+
+
+def act_move(target, app=None, timeout=5.0):
+    if isinstance(target, (list, tuple)):
+        pointer_move(*target)
+        return "moved to (%d,%d)" % tuple(target)
+    wd = resolve_one(target, app, timeout)
+    pointer_move(*wd.center)
+    return "moved to %s (%d,%d)" % (fmt_selector(wd), *wd.center)
+
+
+def resolve_point(spec, app=None, timeout=5.0):
+    """A point is 'x,y' (absolute), 'selector' (widget center), or
+    'selector+dx,dy' (offset from the widget's top-left corner) — the last
+    form keeps flows layout-independent for canvas-style widgets."""
+    if isinstance(spec, (list, tuple)):
+        return tuple(spec)
+    parts = spec.replace(",", " ").split()
+    if len(parts) == 2 and all(p.lstrip("-").isdigit() for p in parts):
+        return (int(parts[0]), int(parts[1]))
+    m = re.match(r"^(.*)\+(-?\d+),(-?\d+)$", spec)
+    if m:
+        wd = resolve_one(m.group(1), app, timeout)
+        return (wd.abs_x + int(m.group(2)), wd.abs_y + int(m.group(3)))
+    return resolve_one(spec, app, timeout).center
+
+
+def act_drag(frm, to, app=None, steps=12, timeout=5.0):
+    x1, y1 = resolve_point(frm, app, timeout)
+    x2, y2 = resolve_point(to, app, timeout)
+    pointer_drag(x1, y1, x2, y2, steps)
+    return "dragged (%d,%d) -> (%d,%d)" % (x1, y1, x2, y2)
+
+
+def act_slider(target, value, app=None, timeout=5.0):
+    wd = resolve_one(target, app, timeout)
+    v = wd.value_iface()
+    if not v:
+        die("%r has no value interface" % target)
+    lo, hi = v.get_minimum_value(), v.get_maximum_value()
+    value = max(lo, min(hi, float(value)))
+    frac = (value - lo) / (hi - lo) if hi > lo else 0
+    # click warps the GTK slider to the pointer, then arrow keys fine-tune
+    x = wd.abs_x + int(frac * wd.w)
+    y = wd.abs_y + wd.h // 2
+    pointer_click(x, y)
+    time.sleep(0.15)
+    try:
+        step = v.get_minimum_increment() or 1
+    except Exception:
+        step = 1
+    for _ in range(60):
+        cur = v.get_current_value()
+        diff = value - cur
+        if abs(diff) < step / 2 or abs(diff) < 1e-9:
+            break
+        send_keys(["Right" if diff > 0 else "Left"])
+        time.sleep(0.03)
+    cur = v.get_current_value()
+    if abs(cur - value) > max(step, (hi - lo) / 100.0):
+        die("slider %s ended at %g, wanted %g" % (target, cur, value))
+    return "set %s to %g" % (fmt_selector(wd), cur)
+
+
+def act_invoke(target, action=None, app=None, timeout=5.0):
+    wd = resolve_one(target, app, timeout, need_coords=False,
+                     include_hidden=True)
+    try:
+        act = wd.acc.get_action_iface()
+    except Exception:
+        act = None
+    if not act:
+        die("%r has no actions" % target)
+    names = []
+    for i in range(act.get_n_actions()):
+        try:
+            names.append(act.get_action_name(i))
+        except Exception:
+            names.append(str(i))
+    idx = 0
+    if action:
+        if action not in names:
+            die("%r has actions %s, not %r" % (target, names, action))
+        idx = names.index(action)
+    act.do_action(idx)
+    return "invoked %r on %s" % (names[idx], fmt_selector(wd))
+
+
+def act_type(text, enter=False, tab=False, clear=False):
+    type_text(text, enter, tab, clear)
+    return "typed %d chars" % len(text)
+
+
+def act_key(combos):
+    send_keys(combos)
+    return "sent " + " ".join(combos)
+
+
+def act_snapshot(path):
+    run_cmd(["grim", path])
+    return "screenshot -> " + path
+
+
+def wait_condition(kind, value, timeout=10.0, app=None):
+    deadline = time.time() + timeout
+    settle_hash, settle_since = None, None
+    while True:
+        ok = False
+        if kind == "window":
+            ok = any(value.lower() in (w["app_id"] or "").lower()
+                     or value.lower() in (w["title"] or "").lower()
+                     for w in sway_windows())
+        elif kind == "gone-window":
+            ok = not any(value.lower() in (w["app_id"] or "").lower()
+                         or value.lower() in (w["title"] or "").lower()
+                         for w in sway_windows())
+        elif kind == "selector":
+            ok = bool(find_widgets(value, app))
+        elif kind == "gone":
+            ok = not find_widgets(value, app)
+        elif kind == "label":
+            ok = any(value.lower() in (wd.name or "").lower()
+                     or value.lower() in wd.text_content().lower()
+                     for wd in collect_widgets(app))
+        elif kind == "focused":
+            ok = any("focused" in wd.states
+                     for wd in find_widgets(value, app))
+        elif kind == "settle":
+            h = hash(tuple(sorted(
+                (wd.role, wd.name, wd.rx, wd.ry, wd.w, wd.h)
+                for wd in collect_widgets(app))))
+            now = time.time()
+            if h != settle_hash:
+                settle_hash, settle_since = h, now
+            elif (now - settle_since) * 1000 >= float(value):
+                return "ui settled for %sms" % value
+        if ok:
+            return "wait %s=%r satisfied" % (kind, value)
+        if time.time() >= deadline:
+            die("timeout (%gs) waiting for %s=%r" % (timeout, kind, value))
+        time.sleep(0.2)
+
+
+# ---------------------------------------------------------------------------
+# inspect
+
+def cmd_inspect(args):
+    widgets = collect_widgets(args.app, include_hidden=args.all)
+    if args.json:
+        out = []
+        for wd in widgets:
+            out.append({
+                "app": getattr(wd, "app_name", ""), "role": wd.role,
+                "name": wd.name, "selector": fmt_selector(wd),
+                "states": sorted(wd.states), "x": wd.abs_x, "y": wd.abs_y,
+                "w": wd.w, "h": wd.h,
+                "center": wd.center,
+                "text": wd.text_content() or None,
+            })
+        print(json.dumps(out, indent=2))
+        return
+    cur_frame = None
+    # count duplicate selectors so we can print the disambiguated form
+    from collections import Counter
+    counts = Counter(fmt_selector(w) for w in widgets)
+    seen = Counter()
+    for wd in widgets:
+        if wd.role in ("frame", "dialog", "window"):
+            cur_frame = wd
+            focus = " FOCUSED" if (wd.win and wd.win["focused"]) else ""
+            where = "rect=(%d,%d %dx%d)" % (wd.abs_x, wd.abs_y, wd.w, wd.h) \
+                if wd.center else "(not on screen)"
+            print("== %s window app=%s title=%r %s%s" % (
+                wd.role, getattr(wd, "app_name", ""), wd.name, where, focus))
+            continue
+        if wd.role in CONTAINER_ROLES and not args.all:
+            continue
+        if not wd.name and wd.role in ("label",):
+            continue
+        sel = fmt_selector(wd)
+        seen[sel] += 1
+        shown = sel + ("@%d" % seen[sel] if counts[sel] > 1 else "")
+        print("  [%s] %s" % (shown, wd.describe()))
+
+
+# ---------------------------------------------------------------------------
+# flow runner
+
+def run_flow(path, transcript=None):
+    with open(path) as f:
+        flow = json.load(f)
+    steps = flow.get("steps", [])
+    name = flow.get("name", os.path.basename(path))
+    log_lines = []
+
+    def log(line):
+        print(line, flush=True)
+        log_lines.append(line)
+
+    log("flow %r: %d steps" % (name, len(steps)))
+    failed = False
+    for i, step in enumerate(steps, 1):
+        do = step.get("do")
+        t0 = time.time()
+        desc = json.dumps({k: v for k, v in step.items() if k != "do"})
+        try:
+            msg = run_step(step)
+            log("[%d/%d] %-8s %s  ok: %s (%.1fs)" % (
+                i, len(steps), do, desc, msg, time.time() - t0))
+        except SystemExit as e:
+            log("[%d/%d] %-8s %s  FAILED (%.1fs)" % (
+                i, len(steps), do, desc, time.time() - t0))
+            shot = os.path.splitext(path)[0] + "-failed.png"
+            try:
+                act_snapshot(shot)
+                log("failure screenshot: " + shot)
+            except Exception:
+                pass
+            failed = True
+            break
+        time.sleep(float(step.get("sleep", 0.2)))
+    verdict = "FAIL" if failed else "PASS"
+    log("flow %r: %s" % (name, verdict))
+    if transcript:
+        with open(transcript, "w") as f:
+            f.write("\n".join(log_lines) + "\n")
+    sys.exit(1 if failed else 0)
+
+
+def run_step(step):
+    do = step.get("do")
+    app = step.get("app")
+    timeout = float(step.get("timeout", 8))
+    if do == "exec":
+        # string commands go through a shell so redirections and & behave
+        # the way people writing flows expect
+        subprocess.Popen(step["cmd"], shell=isinstance(step["cmd"], str),
+                         start_new_session=True,
+                         stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL)
+        if step.get("wait_window"):
+            return wait_condition("window", step["wait_window"], timeout)
+        return "launched"
+    if do == "click":
+        return act_click(step.get("target") or (step["x"], step["y"]), app,
+                         step.get("button", "left"),
+                         step.get("double", False), timeout)
+    if do == "move":
+        return act_move(step.get("target") or (step["x"], step["y"]), app,
+                        timeout)
+    if do == "drag":
+        return act_drag(step["from"], step["to"], app,
+                        int(step.get("steps", 12)), timeout)
+    if do == "slider":
+        return act_slider(step["target"], step["value"], app, timeout)
+    if do == "invoke":
+        return act_invoke(step["target"], step.get("action"), app, timeout)
+    if do == "type":
+        return act_type(step["text"], step.get("enter", False),
+                        step.get("tab", False), step.get("clear", False))
+    if do == "key":
+        combos = step["combo"]
+        return act_key([combos] if isinstance(combos, str) else combos)
+    if do == "wait":
+        for kind in ("window", "gone-window", "selector", "gone", "label",
+                     "focused", "settle"):
+            if kind in step:
+                return wait_condition(kind, step[kind], timeout, app)
+        die("wait step needs one of window/gone-window/selector/gone/label/"
+            "focused/settle")
+    if do == "snapshot":
+        return act_snapshot(step["file"])
+    if do == "sleep":
+        time.sleep(float(step["seconds"]))
+        return "slept %gs" % float(step["seconds"])
+    die("unknown flow step %r" % do)
+
+
+# ---------------------------------------------------------------------------
+# CLI
+
+GUIDE = """\
+ui — semantic desktop automation (sway + AT-SPI + wlpointer/wtype)
+
+SEE the screen (always start here):
+  ui inspect                 every visible window and widget, with the exact
+                             selector to use and its on-screen center
+  ui inspect --app demo      limit to apps/windows matching "demo"
+  ui inspect --json          machine-readable version
+  ui find 'button:Submit'    resolve a selector without acting on it
+
+SELECTORS are 'role:Name' as printed by `ui inspect`, e.g.
+  button:Submit   check box:Subscribe   slider:Volume   text:Name
+  radio button:Green   page tab:Drag    label:Status
+Name matching is case-insensitive (exact beats substring). If several widgets
+match, the error lists them; append @N to pick one (e.g. 'text:@2').
+
+ACT on widgets (each retries until the widget appears, default 5s):
+  ui click 'button:Submit'            click a widget's center
+  ui click 640 400                    click raw coordinates (last resort)
+  ui click 'text:Name'                focus an entry, then:
+  ui type 'Sir Lancelot' --tab        type into the focused widget;
+                                      --clear replaces existing content,
+                                      --tab / --enter to move on
+  ui key ctrl+a Delete                keyboard shortcuts / navigation
+                                      (BackSpace, Tab, arrows, ctrl+shift+t)
+  ui slider 'slider:Volume' 75        set a slider to an exact value
+  ui drag '520,300' --to '760,410'    press-move-release (real drag)
+  ui drag 'drawing area:Canvas+52,52' --to 'drawing area:Canvas+345,235'
+                                      drag points can be widget-relative:
+                                      'selector+dx,dy' offsets from the
+                                      widget's top-left, so flows survive
+                                      the window moving
+  ui invoke 'menu item:Quit'          fire a widget's AT-SPI action directly —
+                                      works for menus/popups that have no
+                                      reliable on-screen coordinates
+  ui move 'button:Reset'              just move the pointer
+
+WAIT for the UI instead of sleeping:
+  ui wait --window demo               a window exists (sway app_id/title)
+  ui wait --label 'Saved:'            some visible label contains the text
+  ui wait --selector 'button:OK'      a widget exists
+  ui wait --gone 'dialog:'            a widget disappeared
+  ui wait --focused 'text:Name'       a widget has keyboard focus
+  ui wait --settle 300                no UI changes for 300ms
+  (all take --timeout SECONDS, default 10)
+
+VERIFY: ui inspect after acting — labels/values show the app's real state.
+  ui snapshot /tmp/shot.png           screenshot for a visual check
+
+RECORD a re-runnable test case while you work:
+  ui record start /tmp/flow.json     every subsequent successful ui action is
+                                     appended as a step
+  ...do the task with ui commands...
+  ui record stop
+  ui run /tmp/flow.json              replay: PASS/(FAIL+screenshot) per step
+Flow files are plain JSON: {"steps":[{"do":"click","target":"button:OK"},
+{"do":"type","text":"hi","enter":true},{"do":"wait","label":"Saved"},
+{"do":"exec","cmd":"myapp","wait_window":"myapp"},{"do":"slider","target":
+"slider:Volume","value":75},{"do":"drag","from":"x,y","to":"x,y"}, ...]}
+Hand-edit freely; add {"do":"wait",...} steps to make replays robust.
+
+NOTES
+  - Popup surfaces (open menus, combo dropdowns) have no reliable screen
+    coordinates on wayland: prefer `ui invoke`, or keyboard (Down/Return).
+  - Typing goes to the keyboard focus: click the entry first, and
+    `ui wait --focused 'text:Name'` if unsure.
+"""
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        prog="ui", add_help=False,
+        formatter_class=argparse.RawDescriptionHelpFormatter, epilog=GUIDE)
+    ap.add_argument("--help", "-h", action="store_true")
+    sub = ap.add_subparsers(dest="cmd")
+
+    def common(p, timeout=5.0):
+        p.add_argument("--app", help="limit to apps/windows matching this")
+        p.add_argument("--timeout", type=float, default=timeout)
+
+    p = sub.add_parser("inspect")
+    p.add_argument("--app")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--all", action="store_true",
+                   help="include hidden/unmapped widgets and containers")
+
+    p = sub.add_parser("find")
+    p.add_argument("selector")
+    common(p, 0.1)
+
+    p = sub.add_parser("click")
+    p.add_argument("target", nargs="+",
+                   help="selector, or two integers X Y")
+    p.add_argument("--button", default="left",
+                   choices=["left", "right", "middle"])
+    p.add_argument("--double", action="store_true")
+    common(p)
+
+    p = sub.add_parser("move")
+    p.add_argument("target", nargs="+")
+    common(p)
+
+    p = sub.add_parser("drag")
+    p.add_argument("frm", metavar="from", help="selector or 'x,y'")
+    p.add_argument("--to", required=True, help="selector or 'x,y'")
+    p.add_argument("--steps", type=int, default=12)
+    common(p)
+
+    p = sub.add_parser("slider")
+    p.add_argument("target")
+    p.add_argument("value", type=float)
+    common(p)
+
+    p = sub.add_parser("invoke")
+    p.add_argument("target")
+    p.add_argument("action", nargs="?")
+    common(p)
+
+    p = sub.add_parser("type")
+    p.add_argument("text")
+    p.add_argument("--enter", action="store_true")
+    p.add_argument("--tab", action="store_true")
+    p.add_argument("--clear", action="store_true",
+                   help="select-all first, replacing existing content")
+
+    p = sub.add_parser("key")
+    p.add_argument("combos", nargs="+")
+
+    p = sub.add_parser("wait")
+    for opt in ("window", "gone-window", "selector", "gone", "label",
+                "focused", "settle"):
+        p.add_argument("--" + opt)
+    common(p, 10.0)
+
+    p = sub.add_parser("snapshot")
+    p.add_argument("file", nargs="?",
+                   default="/tmp/ui-snapshot.png")
+
+    p = sub.add_parser("record")
+    p.add_argument("op", choices=["start", "stop", "status"])
+    p.add_argument("file", nargs="?")
+
+    p = sub.add_parser("run")
+    p.add_argument("flow")
+    p.add_argument("--transcript")
+
+    args = ap.parse_args()
+    if args.help or not args.cmd:
+        ap.print_help()
+        return
+
+    if args.cmd == "inspect":
+        cmd_inspect(args)
+    elif args.cmd == "find":
+        matches = find_widgets(args.selector, args.app)
+        if not matches:
+            die("no widget matches %r" % args.selector)
+        for i, wd in enumerate(matches, 1):
+            suffix = "@%d" % i if len(matches) > 1 else ""
+            print("[%s%s] %s" % (fmt_selector(wd), suffix, wd.describe()))
+    elif args.cmd == "click":
+        target = parse_target(args.target)
+        print(act_click(target, args.app, args.button, args.double,
+                        args.timeout))
+        record_step(strip_none({"do": "click",
+                                "target": target if isinstance(target, str)
+                                else None,
+                                "x": target[0] if isinstance(target, tuple)
+                                else None,
+                                "y": target[1] if isinstance(target, tuple)
+                                else None,
+                                "app": args.app,
+                                "button": args.button if args.button != "left"
+                                else None,
+                                "double": args.double or None}))
+    elif args.cmd == "move":
+        target = parse_target(args.target)
+        print(act_move(target, args.app, args.timeout))
+    elif args.cmd == "drag":
+        print(act_drag(args.frm, args.to, args.app, args.steps, args.timeout))
+        record_step(strip_none({"do": "drag", "from": args.frm,
+                                "to": args.to, "app": args.app}))
+    elif args.cmd == "slider":
+        print(act_slider(args.target, args.value, args.app, args.timeout))
+        record_step(strip_none({"do": "slider", "target": args.target,
+                                "value": args.value, "app": args.app}))
+    elif args.cmd == "invoke":
+        print(act_invoke(args.target, args.action, args.app, args.timeout))
+        record_step(strip_none({"do": "invoke", "target": args.target,
+                                "action": args.action, "app": args.app}))
+    elif args.cmd == "type":
+        print(act_type(args.text, args.enter, args.tab, args.clear))
+        record_step(strip_none({"do": "type", "text": args.text,
+                                "enter": args.enter or None,
+                                "tab": args.tab or None,
+                                "clear": args.clear or None}))
+    elif args.cmd == "key":
+        print(act_key(args.combos))
+        record_step({"do": "key", "combo": args.combos})
+    elif args.cmd == "wait":
+        for kind in ("window", "gone_window", "selector", "gone", "label",
+                     "focused", "settle"):
+            val = getattr(args, kind)
+            if val is not None:
+                k = kind.replace("_", "-")
+                print(wait_condition(k, val, args.timeout, args.app))
+                record_step(strip_none({"do": "wait", k: val,
+                                        "timeout": args.timeout
+                                        if args.timeout != 10.0 else None,
+                                        "app": args.app}))
+                return
+        die("wait needs one of --window/--gone-window/--selector/--gone/"
+            "--label/--focused/--settle")
+    elif args.cmd == "snapshot":
+        print(act_snapshot(args.file))
+    elif args.cmd == "record":
+        if args.op == "start":
+            if not args.file:
+                die("record start needs a file path")
+            path = os.path.abspath(args.file)
+            with open(RECORD_STATE, "w") as f:
+                f.write(path)
+            if not os.path.exists(path):
+                with open(path, "w") as f:
+                    json.dump({"name": os.path.basename(path), "steps": []},
+                              f, indent=2)
+            print("recording ui actions to %s (ui record stop to end)" % path)
+        elif args.op == "stop":
+            path = record_target()
+            try:
+                os.unlink(RECORD_STATE)
+            except OSError:
+                pass
+            print("recording stopped" + (" (%s)" % path if path else ""))
+        else:
+            path = record_target()
+            print("recording to %s" % path if path else "not recording")
+    elif args.cmd == "run":
+        run_flow(args.flow, args.transcript)
+
+
+def parse_target(parts):
+    if len(parts) == 2 and all(p.lstrip("-").isdigit() for p in parts):
+        return (int(parts[0]), int(parts[1]))
+    return " ".join(parts)
+
+
+def strip_none(d):
+    return {k: v for k, v in d.items() if v is not None}
+
+
+if __name__ == "__main__":
+    main()
