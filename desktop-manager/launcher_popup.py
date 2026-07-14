@@ -577,6 +577,11 @@ class LauncherPopup(Gtk.Window):
 
         self.scroller = Gtk.ScrolledWindow()
         self.scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        # Persistent (non-overlay) scrollbar: GTK's default overlay scrollbar
+        # fades out when idle, so an overflowing query would look like it just
+        # spilled past the box with no scrollbar at all. This also matches the
+        # styled `scrollbar slider` rule in the popup CSS.
+        self.scroller.set_overlay_scrolling(False)
         self.scroller.set_min_content_height(MIN_CONTENT_HEIGHT)
         self.scroller.set_max_content_height(MIN_CONTENT_HEIGHT)
         self.scroller.set_size_request(-1, MIN_CONTENT_HEIGHT)
