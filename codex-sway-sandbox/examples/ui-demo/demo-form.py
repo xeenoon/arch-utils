@@ -111,6 +111,8 @@ class Demo(Gtk.Window):
         self.add(nb)
         nb.append_page(self.build_form(), Gtk.Label(label="Form"))
         nb.append_page(self.build_drag(), Gtk.Label(label="Drag"))
+        nb.append_page(self.build_pixels(), Gtk.Label(label="Pixels"))
+        nb.append_page(self.build_perf(), Gtk.Label(label="Performance"))
         self.connect("destroy", Gtk.main_quit)
 
     def build_form(self):
@@ -213,6 +215,49 @@ class Demo(Gtk.Window):
         box.pack_start(canvas, False, False, 0)
         box.pack_start(hint, False, False, 0)
         return box
+
+    def build_pixels(self):
+        fixed = Gtk.Fixed()
+        fixed.set_size_request(320, 150)
+
+        left = Gtk.EventBox()
+        left.set_size_request(100, 80)
+        left.add(Gtk.Label(label="100 x 80"))
+        a11y_name(left, "LeftPanel")
+
+        right = Gtk.EventBox()
+        right.set_size_request(120, 80)
+        right.add(Gtk.Label(label="120 x 80"))
+        a11y_name(right, "RightPanel")
+
+        # Left ends at x=120 and right starts at x=125: exactly five pixels.
+        fixed.put(left, 20, 30)
+        fixed.put(right, 125, 30)
+        return fixed
+
+    def build_perf(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16,
+                      margin=24)
+        self.perf_status = Gtk.Label(label="Idle", xalign=0)
+        a11y_name(self.perf_status, "PerfStatus")
+        button = Gtk.Button(label="Run staged update")
+        button.connect("clicked", self.on_staged_update)
+        self.perf_button = button
+        box.pack_start(button, False, False, 0)
+        box.pack_start(self.perf_status, False, False, 0)
+        return box
+
+    def on_staged_update(self, _button):
+        self.perf_button.set_sensitive(False)
+        self.perf_status.set_text("Working")
+        log("performance: immediate update")
+        GLib.timeout_add(500, self.finish_staged_update)
+
+    def finish_staged_update(self):
+        self.perf_status.set_text("Complete")
+        self.perf_button.set_sensitive(True)
+        log("performance: delayed update at 500ms")
+        return False
 
 
 if __name__ == "__main__":

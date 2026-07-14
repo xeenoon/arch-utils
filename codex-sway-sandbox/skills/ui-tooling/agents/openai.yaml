@@ -1,0 +1,4 @@
+interface:
+  display_name: "UI Tooling"
+  short_description: "Inspect, drive, measure, and profile desktop UIs"
+  default_prompt: "Use $ui-tooling to verify this UI with a replayable flow and profiling evidence."

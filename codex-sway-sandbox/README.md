@@ -284,8 +284,17 @@ ui slider 'slider:Volume' 75        # set a slider to an exact value
 ui drag 'drawing area:Canvas+52,52' --to 'drawing area:Canvas+345,235'
 ui wait --label 'Saved:'            # wait for real state, not sleep
 ui invoke 'menu item:Quit'          # AT-SPI action, for popup menus
+ui measure 'panel:A' 'panel:B' --expect gap_x=5
+ui profiler on /tmp/profile --app demo --interval-ms 10
 ui --help                           # the full guide
 ```
+
+`ui measure` reports and asserts exact compositor-pixel bounds, edge deltas,
+gaps, and overlaps. `ui profiler` is an opt-in performance recorder: while on,
+it catalogs non-mouse AT-SPI events with nanosecond timestamps and saves each
+changed cursor-free frame. Use `ui profiler mark`, `status`, `off`, and `report`
+to bound and interpret a capture. The configured interval is reported as
+sampling resolution rather than presented as false sub-sample precision.
 
 Every successful action can be **recorded into a re-runnable flow**:
 `ui record start flow.json`, do the task, `ui record stop`, then
@@ -294,6 +303,9 @@ failure. The agent workflow injected into repo sandboxes requires agents to
 hand over any UI action sequence they develop as such a flow test case —
 `examples/ui-demo/` has a demo GTK app plus `demo-flow.json` as the reference
 (try `ui run examples/ui-demo/demo-flow.json` from the repo root).
+The `skills/ui-tooling/` skill contains the complete agent workflow;
+`examples/ui-demo/tooling-flow.json` and `test-profiler-timing.py` demonstrate
+pixel assertions, bounded profiling, and cross-process timing accuracy.
 
 Underneath sit the raw injectors, also usable directly: `wlpointer` for
 pointer motion/clicks/**drags**/scroll through

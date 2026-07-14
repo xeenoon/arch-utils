@@ -84,6 +84,7 @@ RUN mapfile -t packages < <( \
           dbus \
           foot \
           git \
+          grim \
           jack2 \
           libcap \
           libpulse \
@@ -93,6 +94,7 @@ RUN mapfile -t packages < <( \
           pipewire \
           pipewire-pulse \
           python \
+          python-pillow \
           crun \
           sudo \
           sway \
