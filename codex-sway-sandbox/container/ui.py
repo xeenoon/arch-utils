@@ -12,11 +12,17 @@ Run `ui --help` for the full guide.
 """
 
 import argparse
+import datetime
+import hashlib
+import io
 import json
 import os
+import queue
 import re
+import signal
 import subprocess
 import sys
+import threading
 import time
 import warnings
 
@@ -381,10 +387,14 @@ def pointer_move(x, y):
 
 
 def pointer_click(x, y, button="left", double=False):
+    profile_marker("input-dispatch", "pointer-click", x=int(x), y=int(y),
+                   button=button, double=double)
     run_cmd(["wlpointer", "move-click", str(int(x)), str(int(y)), button])
     if double:
         time.sleep(0.05)
         run_cmd(["wlpointer", "click", button])
+    profile_marker("input-return", "pointer-click", x=int(x), y=int(y),
+                   button=button, double=double)
 
 
 def pointer_drag(x1, y1, x2, y2, steps=12, button="left"):
@@ -397,7 +407,9 @@ def pointer_drag(x1, y1, x2, y2, steps=12, button="left"):
 def send_keys(combos):
     # one wlkeyboard invocation = one virtual keyboard for the whole
     # sequence, so selections survive between keystrokes
+    profile_marker("input-dispatch", "keyboard", combos=list(combos))
     run_cmd(["wlkeyboard"] + list(combos))
+    profile_marker("input-return", "keyboard", combos=list(combos))
 
 
 def type_text(text, enter=False, tab=False, clear=False):
@@ -411,12 +423,18 @@ def type_text(text, enter=False, tab=False, clear=False):
             argv += ["Tab"]
         if enter:
             argv += ["Return"]
+        profile_marker("input-dispatch", "keyboard-text", length=len(text),
+                       enter=enter, tab=tab, clear=clear)
         run_cmd(argv)
+        profile_marker("input-return", "keyboard-text", length=len(text),
+                       enter=enter, tab=tab, clear=clear)
         return
     # non-ASCII: wtype synthesizes unicode keymaps for plain text fine
     if clear:
         run_cmd(["wlkeyboard", "ctrl+a", "BackSpace"])
+    profile_marker("input-dispatch", "unicode-text", length=len(text))
     run_cmd(["wtype", text])
+    profile_marker("input-return", "unicode-text", length=len(text))
     if tab:
         send_keys(["Tab"])
     if enter:
@@ -428,6 +446,8 @@ def type_text(text, enter=False, tab=False, clear=False):
 
 RECORD_STATE = os.path.join(
     os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "ui-record.path")
+PROFILE_STATE = os.path.join(
+    os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "ui-profiler.json")
 
 
 def record_target():
@@ -658,6 +678,399 @@ def cmd_inspect(args):
 
 
 # ---------------------------------------------------------------------------
+# pixel measurement
+
+def pixel_measurements(first, second=None):
+    """Return compositor-pixel bounds and edge relationships.
+
+    Right/bottom are exclusive, matching sway and AT-SPI width/height math.
+    A positive gap is empty space, zero means touching, and a negative gap is
+    the number of overlapping pixels on that axis.
+    """
+    result = {
+        "first.x": first.abs_x, "first.y": first.abs_y,
+        "first.width": first.w, "first.height": first.h,
+        "first.right": first.abs_x + first.w,
+        "first.bottom": first.abs_y + first.h,
+    }
+    if second is None:
+        return result
+    result.update({
+        "second.x": second.abs_x, "second.y": second.abs_y,
+        "second.width": second.w, "second.height": second.h,
+        "second.right": second.abs_x + second.w,
+        "second.bottom": second.abs_y + second.h,
+        "left_delta": second.abs_x - first.abs_x,
+        "top_delta": second.abs_y - first.abs_y,
+        "right_delta": (second.abs_x + second.w) - (first.abs_x + first.w),
+        "bottom_delta": (second.abs_y + second.h) - (first.abs_y + first.h),
+    })
+    if first.abs_x <= second.abs_x:
+        result["gap_x"] = second.abs_x - (first.abs_x + first.w)
+    else:
+        result["gap_x"] = first.abs_x - (second.abs_x + second.w)
+    if first.abs_y <= second.abs_y:
+        result["gap_y"] = second.abs_y - (first.abs_y + first.h)
+    else:
+        result["gap_y"] = first.abs_y - (second.abs_y + second.h)
+    return result
+
+
+def parse_expectations(items):
+    expected = {}
+    for item in items or []:
+        key, sep, raw = item.partition("=")
+        if not sep or not re.fullmatch(r"-?\d+", raw):
+            die("expectation must be KEY=INTEGER, got %r" % item)
+        expected[key] = int(raw)
+    return expected
+
+
+def measure(first_selector, second_selector=None, app=None, timeout=5.0,
+            expectations=None):
+    first = resolve_one(first_selector, app, timeout)
+    second = resolve_one(second_selector, app, timeout) \
+        if second_selector else None
+    values = pixel_measurements(first, second)
+    expected = expectations or {}
+    unknown = sorted(set(expected) - set(values))
+    if unknown:
+        die("unknown measurement(s) %s; available: %s" %
+            (", ".join(unknown), ", ".join(values)))
+    failed = [(key, want, values[key]) for key, want in expected.items()
+              if values[key] != want]
+    if failed:
+        die("pixel assertion failed: " + "; ".join(
+            "%s expected %d, measured %d" % row for row in failed))
+    return values, first, second
+
+
+def format_measurement(values, first, second=None):
+    lines = ["first  %s x=%d y=%d width=%d height=%d right=%d bottom=%d" % (
+        fmt_selector(first), values["first.x"], values["first.y"],
+        values["first.width"], values["first.height"],
+        values["first.right"], values["first.bottom"])]
+    if second:
+        lines.append(
+            "second %s x=%d y=%d width=%d height=%d right=%d bottom=%d" % (
+                fmt_selector(second), values["second.x"], values["second.y"],
+                values["second.width"], values["second.height"],
+                values["second.right"], values["second.bottom"]))
+        lines.append(
+            "edges  left_delta=%d top_delta=%d right_delta=%d "
+            "bottom_delta=%d gap_x=%d gap_y=%d" % (
+                values["left_delta"], values["top_delta"],
+                values["right_delta"], values["bottom_delta"],
+                values["gap_x"], values["gap_y"]))
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# opt-in visual and accessibility profiler
+
+def timestamp_utc(ns):
+    sec, nanos = divmod(ns, 1_000_000_000)
+    base = datetime.datetime.fromtimestamp(
+        sec, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+    return "%s.%09dZ" % (base, nanos)
+
+
+def read_profile_state():
+    try:
+        with open(PROFILE_STATE) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def process_alive(pid):
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            if f.read().split()[2] == "Z":
+                return False
+        os.kill(pid, 0)
+        return True
+    except (OSError, IndexError):
+        return False
+
+
+def reap_child(pid):
+    try:
+        return os.waitpid(pid, os.WNOHANG)[0] == pid
+    except ChildProcessError:
+        return False
+
+
+def append_profile_event(directory, kind, detail=None, **fields):
+    now_wall, now_mono = time.time_ns(), time.monotonic_ns()
+    event = {
+        "kind": kind,
+        "timestamp": timestamp_utc(now_wall),
+        "timestamp_ns": now_wall,
+        "monotonic_ns": now_mono,
+    }
+    if detail is not None:
+        event["detail"] = detail
+    event.update(fields)
+    line = (json.dumps(event, sort_keys=True) + "\n").encode()
+    fd = os.open(os.path.join(directory, "events.jsonl"),
+                 os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    try:
+        os.write(fd, line)
+    finally:
+        os.close(fd)
+    return event
+
+
+def profile_marker(kind, detail=None, **fields):
+    state = read_profile_state()
+    if state and process_alive(state.get("pid", -1)):
+        return append_profile_event(state["directory"], kind, detail, **fields)
+    return None
+
+
+def profile_counts(directory):
+    counts = {}
+    try:
+        with open(os.path.join(directory, "events.jsonl")) as f:
+            for line in f:
+                try:
+                    kind = json.loads(line)["kind"]
+                    counts[kind] = counts.get(kind, 0) + 1
+                except (ValueError, KeyError):
+                    pass
+    except OSError:
+        pass
+    return counts
+
+
+def profile_start(directory, interval_ms=20.0, app=None):
+    state = read_profile_state()
+    if state and process_alive(state.get("pid", -1)):
+        die("profiler already running in %s" % state["directory"])
+    directory = os.path.abspath(directory)
+    os.makedirs(directory, exist_ok=True)
+    if os.listdir(directory):
+        die("profiler output directory is not empty: %s" % directory)
+    log_path = os.path.join(directory, "worker.log")
+    argv = [sys.executable, os.path.abspath(__file__), "_profile_worker",
+            directory, "--interval-ms", str(interval_ms)]
+    if app:
+        argv += ["--app", app]
+    with open(log_path, "w") as log:
+        proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT,
+                                start_new_session=True)
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        state = read_profile_state()
+        if state and state.get("pid") == proc.pid:
+            return state
+        if proc.poll() is not None:
+            break
+        time.sleep(0.02)
+    die("profiler failed to start; see %s" % log_path)
+
+
+def profile_stop(expect_visual=0, expect_a11y=0):
+    state = read_profile_state()
+    if not state or not process_alive(state.get("pid", -1)):
+        die("profiler is not running")
+    os.kill(state["pid"], signal.SIGTERM)
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        if reap_child(state["pid"]) or not process_alive(state["pid"]):
+            break
+        time.sleep(0.02)
+    if process_alive(state["pid"]):
+        die("profiler did not stop within 10s")
+    counts = profile_counts(state["directory"])
+    visual = counts.get("visual-change", 0)
+    a11y = counts.get("a11y-event", 0)
+    if visual < expect_visual or a11y < expect_a11y:
+        die("profiler assertions failed: visual-change=%d (want >=%d), "
+            "a11y-event=%d (want >=%d)" %
+            (visual, expect_visual, a11y, expect_a11y))
+    return state, counts
+
+
+def profile_report(directory):
+    path = os.path.join(os.path.abspath(directory), "events.jsonl")
+    try:
+        with open(path) as f:
+            events = [json.loads(line) for line in f if line.strip()]
+    except OSError as e:
+        die("cannot read profile: %s" % e)
+    if not events:
+        return "profile has no events"
+    def occurred_at(event):
+        return event.get("capture_ended_monotonic_ns", event["monotonic_ns"])
+
+    base = occurred_at(events[0])
+    lines = ["profile %s: %d catalogued events" %
+             (os.path.dirname(path), len(events))]
+    for event in events:
+        elapsed = (occurred_at(event) - base) / 1_000_000
+        detail = event.get("detail", "")
+        if event.get("source"):
+            detail = "%s %s" % (event["source"], detail)
+        suffix = " screenshot=%s" % event["screenshot"] \
+            if event.get("screenshot") else ""
+        lines.append("%10.3f ms  %-14s %s%s" %
+                     (elapsed, event["kind"], detail, suffix))
+    return "\n".join(lines)
+
+
+def capture_frame(app=None):
+    argv = ["grim"]
+    geometry = None
+    if app:
+        matches = [w for w in sway_windows()
+                   if app.lower() in w["app_id"].lower()
+                   or app.lower() in w["title"].lower()]
+        if matches:
+            w = matches[0]
+            geometry = "%d,%d %dx%d" % (w["x"], w["y"], w["w"], w["h"])
+            argv += ["-g", geometry]
+    argv += ["-t", "ppm", "-"]
+    started = time.monotonic_ns()
+    result = subprocess.run(argv, capture_output=True, check=True)
+    ended = time.monotonic_ns()
+    return result.stdout, geometry, started, ended
+
+
+def save_frame_png(ppm, path):
+    try:
+        from PIL import Image
+    except ImportError:
+        die("profiler requires python-pillow")
+    image = Image.open(io.BytesIO(ppm))
+    image.save(path, "PNG", optimize=True)
+
+
+def profile_worker(directory, interval_ms=20.0, app=None):
+    os.makedirs(directory, exist_ok=True)
+    running = threading.Event()
+    running.set()
+    start_wall, start_mono = time.time_ns(), time.monotonic_ns()
+    state = {
+        "pid": os.getpid(), "directory": directory,
+        "started": timestamp_utc(start_wall), "started_ns": start_wall,
+        "started_monotonic_ns": start_mono,
+        "interval_ms": interval_ms, "app": app,
+    }
+    with open(PROFILE_STATE, "w") as f:
+        json.dump(state, f, indent=2)
+        f.write("\n")
+    with open(os.path.join(directory, "metadata.json"), "w") as f:
+        json.dump({**state, "capture": "cursor-free Wayland screencopy",
+                   "timestamp_clock": "CLOCK_MONOTONIC nanoseconds",
+                   "sampling_resolution_ms": interval_ms}, f, indent=2)
+        f.write("\n")
+
+    def stop(_signum=None, _frame=None):
+        running.clear()
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+
+    latest = {"screenshot": None}
+    frames = queue.Queue(maxsize=8)
+
+    def write_frames():
+        while True:
+            item = frames.get()
+            if item is None:
+                frames.task_done()
+                return
+            ppm, path = item
+            try:
+                save_frame_png(ppm, path)
+            except Exception as e:
+                append_profile_event(directory, "capture-error", str(e))
+            finally:
+                frames.task_done()
+
+    frame_writer = threading.Thread(target=write_frames, daemon=True)
+    frame_writer.start()
+
+    def on_accessibility_event(event, _data=None):
+        try:
+            source = event.source
+            application = source.get_application()
+            application_name = application.get_name() if application else ""
+            if app and app.lower() not in (application_name or "").lower():
+                return
+            source_desc = "%s:%s" % (source.get_role_name(),
+                                       source.get_name() or "")
+        except Exception:
+            if app:
+                return
+            application_name = ""
+            source_desc = "unknown"
+        append_profile_event(
+            directory, "a11y-event", event.type, source=source_desc,
+            application=application_name,
+            detail1=event.detail1, detail2=event.detail2,
+            screenshot=latest["screenshot"])
+
+    listener = Atspi.EventListener.new(on_accessibility_event)
+    for event_type in ("object:", "window:", "document:"):
+        listener.register(event_type)
+
+    event_thread = threading.Thread(target=Atspi.event_main, daemon=True)
+    event_thread.start()
+    append_profile_event(directory, "profiler-start", "capture enabled",
+                         interval_ms=interval_ms, app=app)
+    previous = None
+    frame_number = 0
+    try:
+        while running.is_set():
+            loop_started = time.monotonic_ns()
+            try:
+                ppm, geometry, capture_started, capture_ended = \
+                    capture_frame(app)
+                digest = hashlib.sha256(ppm).hexdigest()
+                if previous is None or digest != previous:
+                    frame_number += 1
+                    elapsed_ms = (capture_ended - start_mono) / 1_000_000
+                    filename = "frame-%06d-%012.3fms.png" % (
+                        frame_number, elapsed_ms)
+                    frames.put((ppm, os.path.join(directory, filename)))
+                    latest["screenshot"] = filename
+                    append_profile_event(
+                        directory,
+                        "baseline" if previous is None else "visual-change",
+                        "frame pixels changed" if previous else
+                        "initial frame",
+                        screenshot=filename, sha256=digest, geometry=geometry,
+                        capture_started_monotonic_ns=capture_started,
+                        capture_ended_monotonic_ns=capture_ended,
+                        capture_duration_ms=(capture_ended - capture_started)
+                        / 1_000_000)
+                previous = digest
+            except Exception as e:
+                append_profile_event(directory, "capture-error", str(e))
+            spent = (time.monotonic_ns() - loop_started) / 1_000_000_000
+            running.wait(max(0, interval_ms / 1000 - spent))
+    finally:
+        frames.put(None)
+        frames.join()
+        append_profile_event(directory, "profiler-stop", "capture disabled")
+        for event_type in ("object:", "window:", "document:"):
+            listener.deregister(event_type)
+        try:
+            Atspi.event_quit()
+        except Exception:
+            pass
+        state_now = read_profile_state()
+        if state_now and state_now.get("pid") == os.getpid():
+            try:
+                os.unlink(PROFILE_STATE)
+            except OSError:
+                pass
+
+
+# ---------------------------------------------------------------------------
 # flow runner
 
 def run_flow(path, transcript=None):
@@ -678,7 +1091,9 @@ def run_flow(path, transcript=None):
         t0 = time.time()
         desc = json.dumps({k: v for k, v in step.items() if k != "do"})
         try:
+            profile_marker("flow-step-start", do, step=i, arguments=step)
             msg = run_step(step)
+            profile_marker("flow-step-end", do, step=i)
             log("[%d/%d] %-8s %s  ok: %s (%.1fs)" % (
                 i, len(steps), do, desc, msg, time.time() - t0))
         except SystemExit as e:
@@ -744,6 +1159,31 @@ def run_step(step):
             "focused/settle")
     if do == "snapshot":
         return act_snapshot(step["file"])
+    if do == "measure":
+        values, first, second = measure(
+            step["first"], step.get("second"), app, timeout,
+            step.get("expect"))
+        return format_measurement(values, first, second).replace("\n", "; ")
+    if do == "profiler":
+        op = step["op"]
+        if op == "on":
+            state = profile_start(step["directory"],
+                                  float(step.get("interval_ms", 20)), app)
+            return "profiler on -> %s (pid %d)" % (
+                state["directory"], state["pid"])
+        if op == "mark":
+            event = profile_marker("mark", step.get("label", "flow mark"))
+            if not event:
+                die("profiler is not running")
+            return "profile mark at %s" % event["timestamp"]
+        if op == "off":
+            state, counts = profile_stop(
+                int(step.get("expect_visual", 0)),
+                int(step.get("expect_a11y", 0)))
+            return "profiler off -> %s; %s" % (
+                state["directory"], ", ".join(
+                    "%s=%d" % item for item in sorted(counts.items())))
+        die("profiler flow op must be on, mark, or off")
     if do == "sleep":
         time.sleep(float(step["seconds"]))
         return "slept %gs" % float(step["seconds"])
@@ -802,6 +1242,25 @@ WAIT for the UI instead of sleeping:
 VERIFY: ui inspect after acting — labels/values show the app's real state.
   ui snapshot /tmp/shot.png           screenshot for a visual check
 
+MEASURE exact compositor-pixel geometry and assert layouts:
+  ui measure 'panel:Left' 'panel:Right'
+                                      bounds, edge deltas, gaps/overlaps;
+                                      right/bottom edges are exclusive
+  ui measure 'panel:Left' 'panel:Right' --expect gap_x=5 \
+      --expect first.width=100         exits nonzero if either value differs
+
+PROFILE UI timing (opt-in only; cursor motion is not recorded):
+  ui profiler on /tmp/profile --app myapp --interval-ms 20
+                                      start a detached frame + AT-SPI recorder
+  ui profiler mark 'clicked Save'     add an exact timestamped marker
+  ui profiler status                  show whether collection is active
+  ui profiler off                     stop collection and print event counts
+  ui profiler report /tmp/profile     timeline of semantic events and changed
+                                      screenshots; JSONL retains nanoseconds
+The interval is a sampling target, not false sub-sample precision. Use --app to
+exclude unrelated windows and keep captures small. Output includes metadata,
+events.jsonl, worker.log, and one PNG for each changed cursor-free frame.
+
 RECORD a re-runnable test case while you work:
   ui record start /tmp/flow.json     every subsequent successful ui action is
                                      appended as a step
@@ -811,7 +1270,9 @@ RECORD a re-runnable test case while you work:
 Flow files are plain JSON: {"steps":[{"do":"click","target":"button:OK"},
 {"do":"type","text":"hi","enter":true},{"do":"wait","label":"Saved"},
 {"do":"exec","cmd":"myapp","wait_window":"myapp"},{"do":"slider","target":
-"slider:Volume","value":75},{"do":"drag","from":"x,y","to":"x,y"}, ...]}
+"slider:Volume","value":75},{"do":"measure","first":"panel:A","second":
+"panel:B","expect":{"gap_x":5}},{"do":"profiler","op":"on","directory":
+"/tmp/p"},{"do":"profiler","op":"off","expect_visual":2}, ...]}
 Hand-edit freely; add {"do":"wait",...} steps to make replays robust.
 
 NOTES
@@ -823,6 +1284,17 @@ NOTES
 
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "_profile_worker":
+        worker_parser = argparse.ArgumentParser(add_help=False)
+        worker_parser.add_argument("command")
+        worker_parser.add_argument("directory")
+        worker_parser.add_argument("--interval-ms", type=float, default=20.0)
+        worker_parser.add_argument("--app")
+        worker_args = worker_parser.parse_args()
+        profile_worker(worker_args.directory, worker_args.interval_ms,
+                       worker_args.app)
+        return
+
     ap = argparse.ArgumentParser(
         prog="ui", add_help=False,
         formatter_class=argparse.RawDescriptionHelpFormatter, epilog=GUIDE)
@@ -890,6 +1362,23 @@ def main():
     p = sub.add_parser("snapshot")
     p.add_argument("file", nargs="?",
                    default="/tmp/ui-snapshot.png")
+
+    p = sub.add_parser("measure")
+    p.add_argument("first")
+    p.add_argument("second", nargs="?")
+    p.add_argument("--expect", action="append", default=[],
+                   metavar="KEY=INTEGER")
+    p.add_argument("--json", action="store_true")
+    common(p)
+
+    p = sub.add_parser("profiler")
+    p.add_argument("op", choices=["on", "off", "status", "mark", "report"])
+    p.add_argument("value", nargs="?",
+                   help="output directory for on/report; label for mark")
+    p.add_argument("--interval-ms", type=float, default=20.0)
+    p.add_argument("--app", help="capture only the matching app window")
+    p.add_argument("--expect-visual", type=int, default=0)
+    p.add_argument("--expect-a11y", type=int, default=0)
 
     p = sub.add_parser("record")
     p.add_argument("op", choices=["start", "stop", "status"])
@@ -968,6 +1457,46 @@ def main():
             "--label/--focused/--settle")
     elif args.cmd == "snapshot":
         print(act_snapshot(args.file))
+    elif args.cmd == "measure":
+        values, first, second = measure(
+            args.first, args.second, args.app, args.timeout,
+            parse_expectations(args.expect))
+        if args.json:
+            print(json.dumps(values, indent=2, sort_keys=True))
+        else:
+            print(format_measurement(values, first, second))
+            if args.expect:
+                print("pixel assertions: PASS (%s)" % ", ".join(args.expect))
+    elif args.cmd == "profiler":
+        if args.op == "on":
+            if not args.value:
+                die("profiler on needs an output directory")
+            state = profile_start(args.value, args.interval_ms, args.app)
+            print("profiler on -> %s (pid %d, target interval %.3fms%s)" % (
+                state["directory"], state["pid"], state["interval_ms"],
+                ", app=" + state["app"] if state["app"] else ""))
+        elif args.op == "off":
+            state, counts = profile_stop(args.expect_visual,
+                                         args.expect_a11y)
+            print("profiler off -> %s" % state["directory"])
+            print("events: " + ", ".join(
+                "%s=%d" % item for item in sorted(counts.items())))
+        elif args.op == "status":
+            state = read_profile_state()
+            if state and process_alive(state.get("pid", -1)):
+                print("profiler on -> %s (pid %d)" %
+                      (state["directory"], state["pid"]))
+            else:
+                print("profiler off")
+        elif args.op == "mark":
+            event = profile_marker("mark", args.value or "manual mark")
+            if not event:
+                die("profiler is not running")
+            print("marked %s at %s" % (event["detail"], event["timestamp"]))
+        else:
+            if not args.value:
+                die("profiler report needs an output directory")
+            print(profile_report(args.value))
     elif args.cmd == "record":
         if args.op == "start":
             if not args.file:
