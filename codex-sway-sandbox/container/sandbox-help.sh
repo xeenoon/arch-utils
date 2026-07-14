@@ -54,8 +54,13 @@ Commands available inside this sandbox:
   sandbox session close detach and remove this sandbox session
   sandbox-url          print this instance's browser=/vnc=/ssh= URLs
   close                 kill this sandbox and remove the instance
-  wlpointer --help      inject cursor movement, clicks, and scroll (headless seat)
-  wtype                 inject keyboard input
+  ui --help             semantic desktop automation: inspect widgets by
+                         role/label, click/type/drag/wait on them, and record
+                         re-runnable flow test cases (ui run flow.json)
+  wlpointer --help      inject cursor movement, clicks, drags, scroll (headless seat)
+  wlkeyboard            inject key combos (ctrl+a, BackSpace, arrows) with a
+                         full keymap; wtype only types plain text reliably
+  wtype                 inject unicode text into the focused surface
   claude                run the host-mounted Claude Code CLI
   codex                 run the host-mounted Codex CLI
 EOF

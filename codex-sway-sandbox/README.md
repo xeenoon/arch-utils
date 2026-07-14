@@ -268,28 +268,56 @@ Holding Ctrl+Alt keeps both bars visible until either modifier is released.
 The bars remain pointer-interactive; clicking a popup button keeps the bar and
 popup open after release, matching the host desktop's popup behavior.
 
-## Driving the UI (clicks)
+## Driving the UI
 
-Both injection tools are bundled in the image. `wtype` types into whatever
-surface holds keyboard focus, but the headless seat has no real input devices,
-so it cannot move the cursor or click. `wlpointer` fills that gap: it injects
-real pointer motion, clicks and scroll through the
-`zwlr_virtual_pointer_manager_v1` protocol the compositor already exposes, so
-scripts and agents can drive the desktop the same way a VNC viewer would. A
-click issued this way goes through sway's normal input path, so click-to-focus
-works — including handing keyboard focus to layer-shell popups.
+Agents (and scripts) drive app windows with **`ui`**, a semantic automation
+layer that merges sway's window geometry with the AT-SPI accessibility tree:
+widgets are addressed by role and label instead of guessed pixel coordinates,
+actions retry until the widget exists, and waits poll real UI state instead of
+sleeping.
+
+```bash
+ui inspect                          # every widget: selector + on-screen center
+ui click 'button:Submit'            # click a widget's center
+ui type 'Sir Lancelot' --clear      # replace the focused entry's content
+ui slider 'slider:Volume' 75        # set a slider to an exact value
+ui drag 'drawing area:Canvas+52,52' --to 'drawing area:Canvas+345,235'
+ui wait --label 'Saved:'            # wait for real state, not sleep
+ui invoke 'menu item:Quit'          # AT-SPI action, for popup menus
+ui --help                           # the full guide
+```
+
+Every successful action can be **recorded into a re-runnable flow**:
+`ui record start flow.json`, do the task, `ui record stop`, then
+`ui run flow.json` replays it step by step with PASS/FAIL and a screenshot on
+failure. The agent workflow injected into repo sandboxes requires agents to
+hand over any UI action sequence they develop as such a flow test case —
+`examples/ui-demo/` has a demo GTK app plus `demo-flow.json` as the reference
+(try `ui run examples/ui-demo/demo-flow.json` from the repo root).
+
+Underneath sit the raw injectors, also usable directly: `wlpointer` for
+pointer motion/clicks/**drags**/scroll through
+`zwlr_virtual_pointer_manager_v1` (clicks take sway's normal input path, so
+click-to-focus works — including handing keyboard focus to layer-shell
+popups), `wlkeyboard` for key combos through
+`zwp_virtual_keyboard_manager_v1` with a full XKB keymap (wtype's minimal
+per-invocation keymaps drop non-character keysyms like BackSpace/Tab/arrows
+in sway; wlkeyboard also keeps one virtual keyboard alive across a whole
+combo sequence so selections survive between keystrokes), and `wtype` for
+unicode text.
 
 ```bash
 wlpointer move-click 402 450        # move to 402,450 and left-click
-wlpointer move-click 800 120 right  # right-click at 800,120
-wlpointer move 200 200              # just move the cursor
+wlpointer drag 402 450 700 500      # press, move in steps, release
 wlpointer scroll 0 3                # scroll down 3 steps
-wlpointer --help                    # full command list
+wlkeyboard ctrl+a --text 'replaced' # select-all then type, one keyboard
+wlpointer --help                    # full command lists
 ```
 
 Coordinates are absolute pixels on the output (default `1600x900`). Layer-shell
-popups do not appear in `swaymsg -t get_tree`, so their click targets come from
-their own layout constants or a screenshot, not from the tree.
+popups do not appear in `swaymsg -t get_tree` (and popup surfaces have no
+reliable on-screen coordinates for `ui` either) — use `ui invoke`, keyboard
+navigation, layout constants, or a screenshot for those.
 
 ## Notes
 
