@@ -175,6 +175,31 @@ fi)
   real output (build logs, test results, a run of the program). A reviewer must be
   able to trust the change **without re-running it**. No proof = not ready.
 
+## This sandbox has a real display -- verify UI/sway changes, don't assume
+This is not a headless CI shell with no display. A real \`sway\` (wlroots)
+compositor is already running headlessly in here, with \`\$WAYLAND_DISPLAY\`
+set and \`waybar\`/\`wayvnc\` alongside it. If you're touching UI, layer-shell
+popups, or sway config, check the live environment instead of assuming from
+general knowledge that it can't show you anything:
+
+- \`swaymsg -t get_outputs\` / \`get_tree\` / \`get_bar_config\` talk to a live
+  compositor here, not stubs.
+- GTK layer-shell (\`GtkLayerShell.init_for_window()\`) really maps a
+  wlr-layer-shell surface, because this is a genuine wlroots compositor -- the
+  same protocol a real sway/Hyprland desktop uses, not an emulation.
+- \`wlpointer move-click X Y\` injects real pointer motion/clicks through
+  \`zwlr_virtual_pointer_manager_v1\` via sway's normal input path -- including
+  click-to-focus on layer-shell popups (the headless seat has no real input
+  devices otherwise, which is why this exists).
+- \`wtype\` injects real keyboard input into whichever surface holds focus.
+- \`grim <file>.png\` takes a real screenshot of the rendered output -- attach
+  one as proof in your PR that a UI change actually rendered, not just that it
+  type-checked or imported cleanly.
+
+Layer-shell popups don't show up in \`swaymsg -t get_tree\` (they aren't
+regular windows) -- get their click targets from layout constants or a
+\`grim\` screenshot instead.
+
 ## Rules
 - Never commit on or push to \`main\`. All work goes through a \`wip/*\` branch + PR.
 - Do not modify or commit \`AGENTS.md\` or \`CLAUDE.md\` (these sandbox instructions).
