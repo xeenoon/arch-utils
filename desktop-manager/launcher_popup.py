@@ -938,9 +938,12 @@ class LauncherPopup(Gtk.Window):
         self.scroller.set_min_content_height(content_height)
         self.scroller.set_max_content_height(content_height)
         self.scroller.set_size_request(-1, content_height)
+        # AUTOMATIC in both modes: the search input can also outgrow
+        # MAX_CONTENT_HEIGHT (long/many-line query), and it must scroll rather
+        # than spill past the padding at the bottom of the shell.
         self.scroller.set_policy(
             Gtk.PolicyType.NEVER,
-            Gtk.PolicyType.AUTOMATIC if self._answer_mode else Gtk.PolicyType.NEVER,
+            Gtk.PolicyType.AUTOMATIC,
         )
         self._shell_height = window_height
         self.last_height = window_height
