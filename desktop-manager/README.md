@@ -69,3 +69,18 @@ that path instead of the raw checkout location. If this repo moves, rerun
   keep working.
 - Chromium custom `--user-data-dir` profiles need an extra
   `chromium_session/bin/install --user-data-dir ...` invocation if you use them.
+
+## Attached USB and serial devices
+
+The USB icon in the top tray opens a live inventory of serial ports, removable
+storage, connected DRM displays, and other USB peripherals. Storage volumes
+with a recognized filesystem have `Mount`/`Unmount` controls backed by
+`udisksctl`; authentication and mount policy remain with udisks.
+
+Serial adapters are identified from their USB vendor/product data, including
+common ESP32/ESP8266 bridges, Arduino/RP2040 boards, J-Link, ST-Link, CMSIS-DAP,
+FTDI, and CH34x/CP210x adapters. Each row reports the active baud, framing,
+flow-control settings, and received throughput. `Monitor` opens or reattaches a
+named tmux session in Foot. The monitor opens the device with `O_RDONLY`, ignores
+terminal input, and copies received bytes unchanged to one persistent stream;
+it cannot transmit to the target.

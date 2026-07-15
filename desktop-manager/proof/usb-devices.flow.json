@@ -1,0 +1,15 @@
+{
+  "name": "usb device popup controls",
+  "launch": ["python3", "usb_popup.py", "--dummy"],
+  "steps": [
+    {"wait": "frame:Attached devices"},
+    {"assert": "label:Espressif ESP32-S3"},
+    {"assert": "label:SEGGER J-Link debug probe"},
+    {"assert": "label:/dev/ttyACM0 · 115200 baud · 8N1, no flow · RX 12.4 kB/s"},
+    {"click": "button:Mount"},
+    {"wait": "button:Unmount"},
+    {"assert": "label:Mounted FIELD_LOGS"},
+    {"click": "button:Monitor"},
+    {"wait": "label:Demo: read-only tmux monitor for /dev/ttyACM0"}
+  ]
+}
