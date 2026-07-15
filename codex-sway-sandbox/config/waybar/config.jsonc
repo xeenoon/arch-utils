@@ -15,6 +15,6 @@
     "separate-outputs": false
   },
   "clock": {
-    "format": "{:%a %H:%M}"
+    "format": "sandbox: sandbox"
   }
 }
