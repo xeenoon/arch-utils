@@ -209,6 +209,7 @@ include /etc/sway/config.d/*
 exec_always dunst
 exec_always sh -c 'pkill -x poweralertd; exec poweralertd -s -i usb'
 exec_always python3 __REPO_DIR__/clipboard/clipboard_popup.py daemon >/dev/null 2>&1
+exec_always sh __REPO_DIR__/workspace_compactor_ctl
 exec_always ~/.config/sway/scripts/waybar-reveal.sh listen
 # Inside the sandbox (its user is literally "sandbox") the whole binding map
 # shifts onto Ctrl+Alt: native hold-to-show waybar, new windows
