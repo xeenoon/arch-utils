@@ -43,8 +43,12 @@ Forgejo web UI. Adding a dedicated bot account per agent is a later step
 Inside the sandbox, run **`close`** to kill the container and remove the instance
 (these `<dir>` sandboxes are throwaway, so this keeps them from piling up). It
 warns first if you have uncommitted changes or unpushed commits (`close -f` to
-force). Plain **`exit`** just detaches and leaves the sandbox running — reattach
-with `./sandbox <name>` (see `sandbox list` for the name) or clean up later with
+force). The host launcher opens a local tmux session named after the container
+(for example `sandbox-default`) and SSH attaches to a tmux session named
+`controller` inside the sandbox. Plain **`exit`** ends the controller shell and
+closes the local tmux session while leaving the container running; detach from
+tmux or reconnect with `./sandbox <name>` (see `sandbox list` for the name) to
+return to the same in-sandbox controller session. Clean up later with
 `sandbox kill <name>`. A reattached session gets the same `new-task`/`open-pr`
 tooling and `close` command as the original session.
 

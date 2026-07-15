@@ -99,6 +99,7 @@ RUN mapfile -t packages < <( \
           sudo \
           sway \
           tesseract-data-eng \
+          tmux \
           ttf-dejavu \
           waybar \
           wayvnc \
@@ -136,6 +137,7 @@ COPY container/host-claude.sh /usr/local/bin/claude
 COPY container/sandbox-url.sh /usr/local/bin/sandbox-url
 COPY container/sandbox-help.sh /usr/local/bin/sandbox
 COPY container/sandbox-view.sh /usr/local/bin/sandbox-view
+COPY container/sandbox-controller.sh /usr/local/bin/sandbox-controller
 COPY container/close-bashrc.sh /etc/sandbox/close-bashrc.sh
 COPY --from=tools /build/wlpointer /usr/local/bin/wlpointer
 COPY --from=tools /build/wlkeyboard /usr/local/bin/wlkeyboard
@@ -150,7 +152,7 @@ COPY config/sway/headless-overlay.template /etc/sway/headless-overlay.template
 COPY config/waybar/config.jsonc /etc/waybar/config.jsonc
 COPY config/waybar/style.css /etc/waybar/style.css
 
-RUN chmod 755 /usr/local/bin/entrypoint.sh /usr/local/bin/codex /usr/local/bin/claude /usr/local/bin/sandbox-url /usr/local/bin/sandbox /usr/local/bin/sandbox-view /usr/local/bin/wlpointer \
+RUN chmod 755 /usr/local/bin/entrypoint.sh /usr/local/bin/codex /usr/local/bin/claude /usr/local/bin/sandbox-url /usr/local/bin/sandbox /usr/local/bin/sandbox-view /usr/local/bin/sandbox-controller /usr/local/bin/wlpointer \
       /usr/local/bin/wlkeyboard /usr/local/bin/ui \
  && chmod 644 /etc/ssh/sshd_config /etc/sway/config.template /etc/sway/headless-overlay.template \
       /etc/waybar/config.jsonc /etc/waybar/style.css /etc/sandbox/close-bashrc.sh \
