@@ -54,6 +54,7 @@ ui-vision inspect
 ui-vision inspect --app demo
 ui-vision inspect --app demo --annotate /tmp/vision.png --show
 ui-vision inspect --app demo --expect-text 'Saved'
+ui-vision inspect --app demo --expect-elements 50 --expect-interactive 50
 ui-vision inspect --json
 ui-vision click @7
 ui-vision click Submit
@@ -204,13 +205,14 @@ profiling:
 Supported flow actions are `exec`, `click`, `vision-click`, `vision-wait`,
 `move`, `drag`, `slider`, `invoke`, `type`, `key`, `wait`, `snapshot`, `measure`,
 `profiler`, and `sleep`. A `vision-click` step refreshes the one-frame scene
-before clicking; `vision-wait` asserts text from a later visual frame:
+before clicking; `vision-wait` asserts text from a later visual frame. Set
+`min_elements` or `min_interactive` when the test must also prove scene density:
 
 ```json
 {"do":"vision-click", "target":"Submit", "app":"demo",
  "annotation":"/tmp/vision.png"}
 {"do":"vision-wait", "label":"STATUS SAVED", "app":"demo",
- "annotation":"/tmp/vision-saved.png"}
+ "annotation":"/tmp/vision-saved.png", "min_interactive":50}
 ```
 
 Prefer condition waits. A failed replay writes a failure screenshot beside the
@@ -240,3 +242,5 @@ See `examples/ui-demo/tooling-flow.json` for pixel and profiler assertions and
 `examples/ui-demo/test-profiler-timing.py` for cross-process timing validation.
 See `examples/ui-demo/vision-canvas-flow.json` for a PNG-only Tk/XWayland app
 whose controls are invisible to AT-SPI.
+See `examples/ui-demo/vision-pages-flow.json` for a three-page PNG-only route
+that asserts 50 or more detected controls per page before navigating onward.

@@ -444,6 +444,20 @@ def inspect(args):
         if searchable_text(args.expect_text) not in searchable_text(haystack):
             die("expected visual text %r was not found" % args.expect_text)
         print("visual text assertion: PASS (%s)" % args.expect_text)
+    if args.expect_elements is not None:
+        if len(elements) < args.expect_elements:
+            die("expected at least %d visual elements, found %d" %
+                (args.expect_elements, len(elements)))
+        print("visual element assertion: PASS (%d >= %d)" %
+              (len(elements), args.expect_elements))
+    if args.expect_interactive is not None:
+        interactive_count = sum(element["interactive"]
+                                for element in elements)
+        if interactive_count < args.expect_interactive:
+            die("expected at least %d interactive elements, found %d" %
+                (args.expect_interactive, interactive_count))
+        print("visual interactive assertion: PASS (%d >= %d)" %
+              (interactive_count, args.expect_interactive))
     if args.show:
         subprocess.Popen(
             [sys.executable, os.path.abspath(__file__), "_show", annotation],
@@ -544,6 +558,8 @@ icon captions. IDs marked `*` are interactable; `-` denotes visible text.
   ui-vision inspect --show                show that snapshot on the display
   ui-vision inspect --json                rich machine-readable scene
   ui-vision inspect --expect-text Saved   assert OCR/caption text is visible
+  ui-vision inspect --expect-interactive 50
+                                              assert a minimum scene density
   ui-vision click @7                      click a cached interactable ID
   ui-vision click Submit                  click a unique cached label
 
@@ -572,6 +588,10 @@ def main():
     inspect_parser.add_argument("--show", action="store_true")
     inspect_parser.add_argument("--expect-text",
                                 help="exit nonzero unless fused text contains it")
+    inspect_parser.add_argument("--expect-elements", type=int,
+                                help="exit nonzero below this element count")
+    inspect_parser.add_argument("--expect-interactive", type=int,
+                                help="exit nonzero below this control count")
     inspect_parser.add_argument("--no-caption", action="store_true",
                                 help="skip Florence captions for icon-only boxes")
     inspect_parser.add_argument("--confidence", type=float, default=0.05)

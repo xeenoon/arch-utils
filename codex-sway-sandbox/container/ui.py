@@ -622,13 +622,18 @@ def act_vision_click(target, app=None, annotation=None, no_caption=False):
     return "%s; %s" % (summary, clicked.stdout.strip())
 
 
-def act_vision_wait(label, app=None, annotation=None, timeout=10.0):
+def act_vision_wait(label, app=None, annotation=None, timeout=10.0,
+                    min_elements=None, min_interactive=None):
     """Wait until one-frame visual perception can read a label."""
     deadline = time.time() + timeout
     last_error = ""
     while True:
         argv = ["ui-vision", "inspect", "--no-caption",
                 "--expect-text", label]
+        if min_elements is not None:
+            argv += ["--expect-elements", str(min_elements)]
+        if min_interactive is not None:
+            argv += ["--expect-interactive", str(min_interactive)]
         if app:
             argv += ["--app", app]
         if annotation:
@@ -1189,7 +1194,8 @@ def run_step(step):
                                 step.get("no_caption", False))
     if do == "vision-wait":
         return act_vision_wait(step["label"], app, step.get("annotation"),
-                               timeout)
+                               timeout, step.get("min_elements"),
+                               step.get("min_interactive"))
     if do == "move":
         return act_move(step.get("target") or (step["x"], step["y"]), app,
                         timeout)

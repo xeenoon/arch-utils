@@ -299,6 +299,7 @@ uses numbered interactable regions (`@N*`) and plain text regions (`@N-`):
 ui-vision inspect --app demo                    # classify one fresh frame
 ui-vision inspect --app demo --annotate /tmp/ui.png --show
 ui-vision inspect --app demo --expect-text 'Saved'
+ui-vision inspect --app demo --expect-elements 50 --expect-interactive 50
 ui-vision click @12                             # click from the cached scene
 ui-vision click Submit                          # unique labels also work
 ```
@@ -315,6 +316,14 @@ Tk/XWayland canvas displays `vision-canvas.png`, manually hit-tests pointer
 coordinates, and exposes no AT-SPI controls. Its `vision-canvas-flow.json`
 uses `vision-click` plus `vision-wait` to find a PNG-only action and verify the
 status painted into the next frame.
+
+`examples/ui-demo/vision-pages-flow.json` is the separate dense-navigation
+case. Three 1320x780 pages are rendered solely as PNGs, each with 56 manually
+hit-tested controls and no accessible widgets. The flow asserts at least 50
+detected interactables on every page, follows `Fleet Registry` to
+`Security Review`, and then finds `Rotate Vault Key` on the final page. Add
+`min_elements` or `min_interactive` to a `vision-wait` flow step when scene
+density is part of the requirement.
 
 The image includes the official 40,623,819-byte OmniParser V2 detector and its
 1,083,916,964-byte Florence caption checkpoint. Detector-derived code/weights
