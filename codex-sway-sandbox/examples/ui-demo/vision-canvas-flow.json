@@ -1,0 +1,25 @@
+{
+  "name": "OmniParser pixel-only canvas click",
+  "comment": "The Tk/XWayland app renders one PNG and manually hit-tests pointer coordinates. AT-SPI exposes no buttons. OmniParser must visually find Deploy Build, click it, and read the repainted status.",
+  "steps": [
+    {
+      "do": "exec",
+      "cmd": "python3 examples/ui-demo/vision-canvas.py",
+      "wait_window": "Vision Canvas Console",
+      "timeout": 15
+    },
+    {
+      "do": "vision-click",
+      "target": "Deploy Build",
+      "app": "Vision Canvas Console",
+      "annotation": "proof/ui-vision-canvas.png"
+    },
+    {
+      "do": "vision-wait",
+      "label": "STATUS DEPLOY BUILD CLICKED",
+      "app": "Vision Canvas Console",
+      "annotation": "proof/ui-vision-canvas-clicked.png",
+      "timeout": 12
+    }
+  ]
+}

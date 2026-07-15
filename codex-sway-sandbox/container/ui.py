@@ -622,6 +622,29 @@ def act_vision_click(target, app=None, annotation=None, no_caption=False):
     return "%s; %s" % (summary, clicked.stdout.strip())
 
 
+def act_vision_wait(label, app=None, annotation=None, timeout=10.0):
+    """Wait until one-frame visual perception can read a label."""
+    deadline = time.time() + timeout
+    last_error = ""
+    while True:
+        argv = ["ui-vision", "inspect", "--no-caption",
+                "--expect-text", label]
+        if app:
+            argv += ["--app", app]
+        if annotation:
+            argv += ["--annotate", annotation]
+        result = subprocess.run(argv, capture_output=True, text=True)
+        if result.returncode == 0:
+            summary = result.stdout.splitlines()[0] \
+                if result.stdout else "visual scene"
+            return "%s; visual text %r satisfied" % (summary, label)
+        last_error = result.stderr.strip() or result.stdout.strip()
+        if time.time() >= deadline:
+            die("timeout (%gs) waiting for visual text %r: %s" %
+                (timeout, label, last_error))
+        time.sleep(0.2)
+
+
 def wait_condition(kind, value, timeout=10.0, app=None):
     deadline = time.time() + timeout
     settle_hash, settle_since = None, None
@@ -1164,6 +1187,9 @@ def run_step(step):
     if do == "vision-click":
         return act_vision_click(step["target"], app, step.get("annotation"),
                                 step.get("no_caption", False))
+    if do == "vision-wait":
+        return act_vision_wait(step["label"], app, step.get("annotation"),
+                               timeout)
     if do == "move":
         return act_move(step.get("target") or (step["x"], step["y"]), app,
                         timeout)
@@ -1304,6 +1330,7 @@ RECORD a re-runnable test case while you work:
   ui run /tmp/flow.json              replay: PASS/(FAIL+screenshot) per step
 Flow files are plain JSON: {"steps":[{"do":"click","target":"button:OK"},
 {"do":"vision-click","target":"Save","app":"canvas-app"},
+{"do":"vision-wait","label":"Saved","app":"canvas-app"},
 {"do":"type","text":"hi","enter":true},{"do":"wait","label":"Saved"},
 {"do":"exec","cmd":"myapp","wait_window":"myapp"},{"do":"slider","target":
 "slider:Volume","value":75},{"do":"measure","first":"panel:A","second":

@@ -298,6 +298,7 @@ uses numbered interactable regions (`@N*`) and plain text regions (`@N-`):
 ```bash
 ui-vision inspect --app demo                    # classify one fresh frame
 ui-vision inspect --app demo --annotate /tmp/ui.png --show
+ui-vision inspect --app demo --expect-text 'Saved'
 ui-vision click @12                             # click from the cached scene
 ui-vision click Submit                          # unique labels also work
 ```
@@ -308,6 +309,12 @@ is healthy because it supplies exact roles, state, values, focus, and actions;
 use `ui-vision` as visual fallback or independent cross-check. A replayable flow
 can use `{"do":"vision-click","target":"Submit","app":"demo"}` to refresh
 the visual scene and click in one bounded step.
+
+`examples/ui-demo/vision-canvas.py` is the inaccessible reference case: a
+Tk/XWayland canvas displays `vision-canvas.png`, manually hit-tests pointer
+coordinates, and exposes no AT-SPI controls. Its `vision-canvas-flow.json`
+uses `vision-click` plus `vision-wait` to find a PNG-only action and verify the
+status painted into the next frame.
 
 The image includes the official 40,623,819-byte OmniParser V2 detector and its
 1,083,916,964-byte Florence caption checkpoint. Detector-derived code/weights

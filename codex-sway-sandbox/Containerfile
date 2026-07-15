@@ -104,6 +104,7 @@ RUN mapfile -t packages < <( \
           sudo \
           sway \
           tesseract-data-eng \
+          tk \
           ttf-dejavu \
           waybar \
           wayvnc \

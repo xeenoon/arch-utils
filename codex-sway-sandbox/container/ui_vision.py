@@ -107,6 +107,10 @@ def normalize_text(value):
     return " ".join((value or "").replace("|", " ").split())
 
 
+def searchable_text(value):
+    return " ".join(re.findall(r"\w+", normalize_text(value).lower()))
+
+
 def box_area(box):
     return max(0, box[2] - box[0]) * max(0, box[3] - box[1])
 
@@ -186,7 +190,7 @@ def ocr_lines(image, minimum_confidence=25):
     enlarged = image.resize(
         (image.width * scale, image.height * scale), Image.Resampling.LANCZOS)
     data = pytesseract.image_to_data(
-        enlarged, output_type=Output.DICT, config="--psm 11")
+        enlarged, output_type=Output.DICT, config="--psm 12")
     words = []
     for index, raw in enumerate(data["text"]):
         text = normalize_text(raw)
@@ -432,6 +436,14 @@ def inspect(args):
             print(compact_line(element))
         print("annotated=%s scene=%s" % (annotation,
                                          os.path.abspath(args.scene)))
+    if args.expect_text:
+        haystack = normalize_text(" ".join(
+            element["label"] for element in
+            sorted(elements, key=lambda element: (
+                element["box"][1], element["box"][0]))))
+        if searchable_text(args.expect_text) not in searchable_text(haystack):
+            die("expected visual text %r was not found" % args.expect_text)
+        print("visual text assertion: PASS (%s)" % args.expect_text)
     if args.show:
         subprocess.Popen(
             [sys.executable, os.path.abspath(__file__), "_show", annotation],
@@ -531,6 +543,7 @@ icon captions. IDs marked `*` are interactable; `-` denotes visible text.
   ui-vision inspect --annotate /tmp/a.png save the labelled screenshot
   ui-vision inspect --show                show that snapshot on the display
   ui-vision inspect --json                rich machine-readable scene
+  ui-vision inspect --expect-text Saved   assert OCR/caption text is visible
   ui-vision click @7                      click a cached interactable ID
   ui-vision click Submit                  click a unique cached label
 
@@ -557,6 +570,8 @@ def main():
     inspect_parser.add_argument("--scene", default=DEFAULT_SCENE)
     inspect_parser.add_argument("--json", action="store_true")
     inspect_parser.add_argument("--show", action="store_true")
+    inspect_parser.add_argument("--expect-text",
+                                help="exit nonzero unless fused text contains it")
     inspect_parser.add_argument("--no-caption", action="store_true",
                                 help="skip Florence captions for icon-only boxes")
     inspect_parser.add_argument("--confidence", type=float, default=0.05)

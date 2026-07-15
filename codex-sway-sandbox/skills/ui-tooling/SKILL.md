@@ -53,6 +53,7 @@ fresh cursor-free frame. It is request-driven, not a live video loop:
 ui-vision inspect
 ui-vision inspect --app demo
 ui-vision inspect --app demo --annotate /tmp/vision.png --show
+ui-vision inspect --app demo --expect-text 'Saved'
 ui-vision inspect --json
 ui-vision click @7
 ui-vision click Submit
@@ -200,13 +201,16 @@ profiling:
 }
 ```
 
-Supported flow actions are `exec`, `click`, `vision-click`, `move`, `drag`,
-`slider`, `invoke`, `type`, `key`, `wait`, `snapshot`, `measure`, `profiler`,
-and `sleep`. A `vision-click` step refreshes the one-frame scene before clicking:
+Supported flow actions are `exec`, `click`, `vision-click`, `vision-wait`,
+`move`, `drag`, `slider`, `invoke`, `type`, `key`, `wait`, `snapshot`, `measure`,
+`profiler`, and `sleep`. A `vision-click` step refreshes the one-frame scene
+before clicking; `vision-wait` asserts text from a later visual frame:
 
 ```json
 {"do":"vision-click", "target":"Submit", "app":"demo",
  "annotation":"/tmp/vision.png"}
+{"do":"vision-wait", "label":"STATUS SAVED", "app":"demo",
+ "annotation":"/tmp/vision-saved.png"}
 ```
 
 Prefer condition waits. A failed replay writes a failure screenshot beside the
@@ -234,3 +238,5 @@ targets from layout constants or a screenshot and use `wlpointer`; use semantic
 
 See `examples/ui-demo/tooling-flow.json` for pixel and profiler assertions and
 `examples/ui-demo/test-profiler-timing.py` for cross-process timing validation.
+See `examples/ui-demo/vision-canvas-flow.json` for a PNG-only Tk/XWayland app
+whose controls are invisible to AT-SPI.
