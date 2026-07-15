@@ -19,6 +19,7 @@ export SANDBOX_DESKTOP_MANAGER_DIR="${SANDBOX_DESKTOP_MANAGER_DIR:-/opt/desktop-
 export SANDBOX_WEB_LISTEN_PORT="${SANDBOX_WEB_LISTEN_PORT:-6080}"
 export SANDBOX_VNC_LISTEN_PORT="${SANDBOX_VNC_LISTEN_PORT:-5900}"
 export SANDBOX_SSH_LISTEN_PORT="${SANDBOX_SSH_LISTEN_PORT:-2222}"
+export SANDBOX_CONTAINER_NAME="${SANDBOX_CONTAINER_NAME:-sandbox}"
 
 mkdir -p \
   "$XDG_RUNTIME_DIR" \
@@ -54,6 +55,19 @@ prepare_minimal_profile() {
     /etc/sway/config.template > "$HOME/.config/sway/config"
   cp /etc/waybar/config.jsonc "$HOME/.config/waybar/config.jsonc"
   cp /etc/waybar/style.css "$HOME/.config/waybar/style.css"
+  python3 - "$HOME/.config/waybar/config.jsonc" "$SANDBOX_CONTAINER_NAME" <<'PY'
+import json
+import sys
+
+path = sys.argv[1]
+container_name = sys.argv[2]
+with open(path, encoding="utf-8") as stream:
+    config = json.load(stream)
+config["clock"] = {"format": f"sandbox: {container_name}"}
+with open(path, "w", encoding="utf-8") as stream:
+    json.dump(config, stream, indent=2)
+    stream.write("\n")
+PY
 }
 
 seed_agent_auth() {
@@ -111,25 +125,25 @@ prepare_desktop_manager_profile() {
   fi
 
   "$SANDBOX_DESKTOP_MANAGER_DIR/deploy.sh" > /tmp/sandbox-logs/deploy.log 2>&1
-  python3 - "$HOME/.config/waybar/config" "${SANDBOX_BATTERY:-0}" <<'PY'
+  python3 - "$HOME/.config/waybar/config" "${SANDBOX_BATTERY:-0}" "$SANDBOX_CONTAINER_NAME" <<'PY'
 import json
 import sys
 
 path = sys.argv[1]
 battery_enabled = sys.argv[2].lower() in {"1", "true", "yes", "on"}
+container_name = sys.argv[3]
 with open(path, encoding="utf-8") as stream:
     config = json.load(stream)
 for bar in config:
     tray = bar.get("group/tray")
-    if not tray:
-        continue
-    hidden = {"custom/keepass", "custom/launcher", "custom/brightness"}
-    if not battery_enabled:
-        hidden.add("custom/battery")
-    tray["modules"] = [module for module in tray.get("modules", [])
-                       if module not in hidden]
-# The sandbox's bottom bar contains only the host-oriented date/time display.
-config = [bar for bar in config if bar.get("id") != "bottombar"]
+    if tray:
+        hidden = {"custom/keepass", "custom/launcher", "custom/brightness"}
+        if not battery_enabled:
+            hidden.add("custom/battery")
+        tray["modules"] = [module for module in tray.get("modules", [])
+                           if module not in hidden]
+    if "clock" in bar:
+        bar["clock"] = {"format": f"sandbox: {container_name}"}
 with open(path, "w", encoding="utf-8") as stream:
     json.dump(config, stream, indent=2)
     stream.write("\n")
@@ -188,6 +202,7 @@ SANDBOX_WEB_LISTEN_PORT=$SANDBOX_WEB_LISTEN_PORT
 SANDBOX_VNC_LISTEN_PORT=$SANDBOX_VNC_LISTEN_PORT
 SANDBOX_SSH_LISTEN_PORT=$SANDBOX_SSH_LISTEN_PORT
 SANDBOX_SESSION=$SANDBOX_SESSION
+SANDBOX_CONTAINER_NAME=$SANDBOX_CONTAINER_NAME
 SANDBOX_BATTERY=${SANDBOX_BATTERY:-0}
 SANDBOX_WIFI=${SANDBOX_WIFI:-0}
 EOF

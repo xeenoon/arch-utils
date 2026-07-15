@@ -17,6 +17,10 @@ if ! command -v ssh >/dev/null 2>&1; then
   exec "$SCRIPT_DIR/shell" "$NAME"
 fi
 
+shell_quote() {
+  printf '%q' "$1"
+}
+
 KNOWN_HOSTS="$(instance_meta_dir "$NAME")/known_hosts"
 CLIENT_KEY="$(instance_dir "$NAME")/ssh/client_ed25519"
 
@@ -28,12 +32,27 @@ ssh_opts=(
   -p "$SSH_PORT"
 )
 
-if [[ $# -gt 0 ]]; then
-  exec ssh -tt "${ssh_opts[@]}" sandbox@127.0.0.1 "$@"
+if [[ -z "${SANDBOX_HOST_TMUX_WRAPPED:-}" && -t 0 && -t 1 ]] && command -v tmux >/dev/null 2>&1; then
+  tmux_command="unset TMUX; export SANDBOX_HOST_TMUX_WRAPPED=1; exec $(shell_quote "$SCRIPT_DIR/ssh")"
+  tmux_command+=" $(shell_quote "$NAME")"
+  for arg in "$@"; do
+    tmux_command+=" $(shell_quote "$arg")"
+  done
+  exec tmux new-session -A -s "$CONTAINER_NAME" "$tmux_command"
 fi
 
-# No remote command: force an interactive shell with our rcfile so `close` is
-# defined here too (not just in `sandbox <dir>` repo sessions). Its exit code
-# (42 when the user runs `close`) propagates back to the `sandbox` launcher,
-# which tears the instance down on that code.
-exec ssh -tt "${ssh_opts[@]}" sandbox@127.0.0.1 "bash --rcfile /etc/sandbox/close-bashrc.sh -i"
+if [[ $# -gt 0 ]]; then
+  remote_command=""
+  for arg in "$@"; do
+    remote_command+=" $(shell_quote "$arg")"
+  done
+  remote_command="${remote_command# }"
+  exec ssh -tt "${ssh_opts[@]}" sandbox@127.0.0.1 \
+    /usr/local/bin/sandbox-controller -- "$remote_command"
+fi
+
+# No remote command: attach to the persistent in-sandbox controller tmux
+# session. The controller's default command is the interactive sandbox shell
+# with `close` defined, so its exit code (42 when the user runs `close`) still
+# propagates back to the `sandbox` launcher after the controller session exits.
+exec ssh -tt "${ssh_opts[@]}" sandbox@127.0.0.1 /usr/local/bin/sandbox-controller
