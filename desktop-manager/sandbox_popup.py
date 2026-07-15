@@ -10,8 +10,8 @@ instance's state (running/paused/stopped, attached, VNC port) with:
   Detach   release the monitor, sandbox keeps running
   VNC      the port under the instance name is green while the browser/VNC
            view is listening and grey while attach has it switched off
-  󰏤 / 󰐊 pause a running sandbox or resume a paused one; ■ is a
-           noninteractive status for a sandbox that stopped unsafely
+  State    pause a running sandbox, resume a paused one, or restart a
+           sandbox that stopped unsafely
   󰆴        kill the sandbox: container + instance directory
 
 State comes straight from the sandbox project's own on-disk layout
@@ -23,9 +23,11 @@ the default checkout location.
 """
 
 import argparse
+import fcntl
 import json
 import math
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -66,7 +68,9 @@ REFRESH_INTERVAL_MS = 1500
 KILL_ICON = "󰆴"
 PAUSE_ICON = "󰏤"
 PLAY_ICON = "󰐊"
-STOP_ICON = "■"
+
+PODMAN_BOOT_ERROR = "current system boot ID differs from cached boot ID"
+BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
 
 SANDBOX_DIR = os.environ.get(
     "SANDBOX_MANAGER_DIR",
@@ -91,6 +95,10 @@ class Instance:
     @property
     def paused(self) -> bool:
         return self.state == "paused"
+
+    @property
+    def stopped(self) -> bool:
+        return self.state == "stopped"
 
 
 DUMMY_INSTANCES = [
@@ -140,6 +148,54 @@ def sandbox_cli(*args: str):
         text=True,
         check=False,
     )
+
+
+def prepare_restart_after_reboot() -> bool:
+    """Clear only stale, boot-scoped Podman state before retrying restart.
+
+    This is deliberately called only after the stopped-sandbox restart command
+    reports Podman's boot-ID error. The image/container store and instance
+    directories are outside both cleanup targets and remain untouched.
+    """
+    podman_dir = os.path.join(SANDBOX_DIR, ".local", "podman")
+    runroot = os.path.join(podman_dir, "runroot")
+    runtime_tmp = os.path.join(podman_dir, "xdg-runtime", "libpod", "tmp")
+    alive_file = os.path.join(runtime_tmp, "alive")
+    lock_path = os.path.join(podman_dir, "boot-recovery.lock")
+
+    try:
+        with open(BOOT_ID_PATH, encoding="ascii") as fh:
+            current_boot = fh.read().strip()
+    except OSError:
+        return False
+    if not current_boot:
+        return False
+
+    os.makedirs(podman_dir, exist_ok=True)
+    with open(lock_path, "a", encoding="ascii") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        try:
+            try:
+                with open(alive_file, encoding="ascii") as fh:
+                    cached_boot = fh.read().strip()
+            except FileNotFoundError:
+                # Another restart worker already cleared it.
+                return True
+
+            if cached_boot == current_boot:
+                # Another restart worker already recovered and retried.
+                return True
+            if not cached_boot:
+                return False
+
+            for path in (runroot, runtime_tmp):
+                try:
+                    shutil.rmtree(path)
+                except FileNotFoundError:
+                    pass
+            return True
+        finally:
+            fcntl.flock(lock_file, fcntl.LOCK_UN)
 
 
 def port_open(port: int | None) -> bool:
@@ -463,9 +519,9 @@ class SandboxPopup(Gtk.Window):
         button.state-btn:hover {
           background: #476779;
         }
-        button.state-btn.stopped {
-          background: #4a4d5c;
-          color: #8f95a8;
+        label.crashed {
+          color: #f38ba8;
+          font: 10px "Adwaita Sans";
         }
         scrollbar slider {
           background: #6c7086;
@@ -634,10 +690,16 @@ class SandboxPopup(Gtk.Window):
         meta.get_style_context().add_class("meta")
         if inst.vnc_on:
             meta.get_style_context().add_class("vnc-on")
-        meta.set_hexpand(True)
+
+        meta_line = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+        meta_line.pack_start(meta, False, False, 0)
+        if inst.stopped:
+            crashed = Gtk.Label(label="crashed")
+            crashed.get_style_context().add_class("crashed")
+            meta_line.pack_start(crashed, False, False, 0)
 
         info.pack_start(name, False, False, 0)
-        info.pack_start(meta, False, False, 0)
+        info.pack_start(meta_line, False, False, 0)
         outer.pack_start(info, True, True, 0)
 
         busy_action = self._busy_instances.get(inst.name)
@@ -661,9 +723,9 @@ class SandboxPopup(Gtk.Window):
             state_btn.connect("clicked", lambda *_: self.run_action(
                 inst, "Resuming...", self._resume_worker))
         else:
-            state_btn = Gtk.Button(label=STOP_ICON)
-            state_btn.set_sensitive(False)
-            state_btn.get_style_context().add_class("stopped")
+            state_btn = Gtk.Button(label=PLAY_ICON)
+            state_btn.connect("clicked", lambda *_: self.run_action(
+                inst, "Restarting...", self._restart_worker))
         state_btn.get_style_context().add_class("state-btn")
         outer.pack_end(state_btn, False, False, 0)
 
@@ -710,6 +772,28 @@ class SandboxPopup(Gtk.Window):
     def _resume_worker(self, inst: Instance):
         result = sandbox_cli("resume", inst.name)
         GLib.idle_add(self._on_action_result, inst.name, result, "resume")
+
+    def _restart_worker(self, inst: Instance):
+        # The create/reuse form recovers stale containers and retains the
+        # instance's persistent home and workspace. --no-ssh keeps this popup
+        # worker noninteractive once the recovered desktop is ready.
+        result = sandbox_cli("--no-ssh", inst.name)
+        error_text = f"{result.stdout}\n{result.stderr}"
+        if result.returncode != 0 and PODMAN_BOOT_ERROR in error_text:
+            try:
+                retry_ready = prepare_restart_after_reboot()
+            except OSError as exc:
+                detail = result.stderr.rstrip()
+                result = subprocess.CompletedProcess(
+                    args=["sandbox", "--no-ssh", inst.name],
+                    returncode=1,
+                    stdout=result.stdout,
+                    stderr=f"{detail}\nrestart cache cleanup failed: {exc}",
+                )
+            else:
+                if retry_ready:
+                    result = sandbox_cli("--no-ssh", inst.name)
+        GLib.idle_add(self._on_action_result, inst.name, result, "restart")
 
     def _on_action_result(self, name: str, result, action: str):
         self._busy_instances.pop(name, None)
