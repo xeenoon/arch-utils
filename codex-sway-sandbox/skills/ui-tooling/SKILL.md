@@ -1,6 +1,6 @@
 ---
 name: ui-tooling
-description: Inspect, automate, measure, test, and performance-profile graphical desktop applications in the sway sandbox using the semantic `ui` CLI, AT-SPI, cursor-free screenshots, replayable flows, and raw Wayland input tools. Use for any task that changes or verifies application UI, layout pixel spacing, focus, pointer or keyboard interactions, staged rendering latency, accessibility state, layer-shell surfaces, or visual regressions.
+description: Inspect, visually classify, automate, measure, test, and performance-profile graphical desktop applications in the sway sandbox using the semantic `ui` CLI, one-frame `ui-vision` OmniParser perception, AT-SPI, cursor-free screenshots, replayable flows, and raw Wayland input tools. Use for any task that changes or verifies application UI, custom/canvas/Wine controls, layout pixel spacing, focus, pointer or keyboard interactions, staged rendering latency, accessibility state, layer-shell surfaces, or visual regressions.
 ---
 
 # UI Tooling
@@ -13,8 +13,10 @@ state, and commit a passing `ui run` flow for every UI interaction sequence.
 
 1. Run `swaymsg -t get_outputs` and `ui inspect` to establish the live display,
    windows, exact selectors, geometry, state, values, and text.
-2. Use `ui` semantic actions rather than guessed coordinates. Use raw input only
-   when the accessibility tree cannot represent the target.
+2. Use `ui` semantic actions when accessibility is healthy. Run
+   `ui-vision inspect` for custom rendering, canvases, Wine, broken/incomplete
+   AT-SPI, or an independent visual cross-check. Use raw input only when neither
+   represents the target.
 3. Use `ui wait` conditions rather than `sleep`.
 4. Run `ui measure` for exact allocated pixel geometry. Add `--expect` assertions
    when spacing or dimensions are requirements.
@@ -41,6 +43,33 @@ ambiguous, such as `text:@2`.
 
 `inspect` merges AT-SPI allocations with sway window coordinates. Its positions,
 centers, sizes, states, text, slider ranges, and values are live data.
+
+## Classify one screenshot
+
+`ui-vision` runs the local OmniParser detector, OCR, and icon captioner on one
+fresh cursor-free frame. It is request-driven, not a live video loop:
+
+```bash
+ui-vision inspect
+ui-vision inspect --app demo
+ui-vision inspect --app demo --annotate /tmp/vision.png --show
+ui-vision inspect --json
+ui-vision click @7
+ui-vision click Submit
+```
+
+Compact output is `@ID* kind confidence x,y,wxh "label"`; `*` means
+interactable and `-` means text. Use the short output by default to minimize
+tokens, and request JSON only when source/confidence metadata is needed. IDs
+belong to the cached frame. `click` verifies that the cursor-free pixels and
+window geometry are unchanged, so re-run `inspect` whenever it reports a stale
+scene. Florence descriptions are best-effort; prefer OCR labels and verify the
+result after acting.
+
+Choose `ui` for exact roles, state, focus, slider values, and AT-SPI actions.
+Choose `ui-vision` when pixels are the source of truth. Do not send the full
+scene through a language model merely to resolve a known label; run
+`ui-vision click Submit` to resolve it locally.
 
 ## Act
 
@@ -171,9 +200,17 @@ profiling:
 }
 ```
 
-Supported flow actions are `exec`, `click`, `move`, `drag`, `slider`, `invoke`,
-`type`, `key`, `wait`, `snapshot`, `measure`, `profiler`, and `sleep`. Prefer
-condition waits. A failed replay writes a failure screenshot beside the flow.
+Supported flow actions are `exec`, `click`, `vision-click`, `move`, `drag`,
+`slider`, `invoke`, `type`, `key`, `wait`, `snapshot`, `measure`, `profiler`,
+and `sleep`. A `vision-click` step refreshes the one-frame scene before clicking:
+
+```json
+{"do":"vision-click", "target":"Submit", "app":"demo",
+ "annotation":"/tmp/vision.png"}
+```
+
+Prefer condition waits. A failed replay writes a failure screenshot beside the
+flow.
 
 ## Raw display and input tools
 

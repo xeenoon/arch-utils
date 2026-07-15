@@ -1,0 +1,24 @@
+{
+  "name": "OmniParser one-frame GTK click",
+  "comment": "Run from the repo root in a fresh sandbox. The model identifies Submit from one frame, clicks it through the cached visual scene, and AT-SPI independently verifies the app response.",
+  "steps": [
+    {
+      "do": "exec",
+      "cmd": "python3 examples/ui-demo/demo-form.py",
+      "wait_window": "ui-demo-form",
+      "timeout": 15
+    },
+    {
+      "do": "vision-click",
+      "target": "Submit",
+      "app": "ui-demo-form",
+      "annotation": "proof/ui-vision-gtk.png"
+    },
+    {
+      "do": "wait",
+      "label": "Error: Name is required",
+      "app": "ui-demo-form",
+      "timeout": 5
+    }
+  ]
+}

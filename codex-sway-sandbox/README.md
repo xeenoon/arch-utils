@@ -289,6 +289,31 @@ ui profiler on /tmp/profile --app demo --interval-ms 10
 ui --help                           # the full guide
 ```
 
+For custom-drawn, Wine, canvas, or otherwise inaccessible interfaces,
+**`ui-vision`** classifies one current cursor-free screenshot with the local
+OmniParser V2 detector, local Tesseract OCR, and local Florence icon captions.
+It does not run continuously or send pixels to a service. The compact output
+uses numbered interactable regions (`@N*`) and plain text regions (`@N-`):
+
+```bash
+ui-vision inspect --app demo                    # classify one fresh frame
+ui-vision inspect --app demo --annotate /tmp/ui.png --show
+ui-vision click @12                             # click from the cached scene
+ui-vision click Submit                          # unique labels also work
+```
+
+`ui-vision click` re-captures the target before acting and refuses a stale
+scene. Run `inspect` again after any visual change. Prefer `ui` whenever AT-SPI
+is healthy because it supplies exact roles, state, values, focus, and actions;
+use `ui-vision` as visual fallback or independent cross-check. A replayable flow
+can use `{"do":"vision-click","target":"Submit","app":"demo"}` to refresh
+the visual scene and click in one bounded step.
+
+The image includes the official 40,623,819-byte OmniParser V2 detector and its
+1,083,916,964-byte Florence caption checkpoint. Detector-derived code/weights
+are AGPL-3.0; the caption checkpoint is MIT. Their license texts are installed
+under `/usr/share/licenses/omniparser-v2/`.
+
 `ui measure` reports and asserts exact compositor-pixel bounds, edge deltas,
 gaps, and overlaps. `ui profiler` is an opt-in performance recorder: while on,
 it catalogs non-mouse AT-SPI events with nanosecond timestamps and saves each
