@@ -576,6 +576,9 @@ class VolumePopup(Gtk.Window):
           min-width: 24px;
           min-height: 22px;
         }
+        .np-control-icon {
+          font: 11px "DejaVu Sans";
+        }
         button {
           background: #4c566a;
           color: #f5f5f5;
@@ -952,24 +955,25 @@ class VolumePopup(Gtk.Window):
         controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         controls.set_valign(Gtk.Align.CENTER)
         controls.pack_start(
-            self._control_button("media-skip-backward-symbolic", "previous"),
+            self._control_button("⏮", "previous"),
             False, False, 0,
         )
         self.np_playpause = self._control_button(
-            "media-playback-start-symbolic", "play-pause"
+            "▶", "play-pause"
         )
         controls.pack_start(self.np_playpause, False, False, 0)
         controls.pack_start(
-            self._control_button("media-skip-forward-symbolic", "next"),
+            self._control_button("⏭", "next"),
             False, False, 0,
         )
         card.pack_end(controls, False, False, 0)
         return card
 
-    def _control_button(self, icon_name, command):
+    def _control_button(self, icon_text, command):
         btn = Gtk.Button()
-        btn.set_image(Gtk.Image.new_from_icon_name(icon_name, Gtk.IconSize.BUTTON))
-        btn.set_always_show_image(True)
+        icon = Gtk.Label(label=icon_text)
+        icon.get_style_context().add_class("np-control-icon")
+        btn.add(icon)
         btn.get_style_context().add_class("np-control")
         btn.set_size_request(28, 22)
         btn.set_valign(Gtk.Align.CENTER)
@@ -990,14 +994,12 @@ class VolumePopup(Gtk.Window):
         self.np_meta.set_text("  ·  ".join(meta))
         self.np_meta.set_visible(bool(meta))
 
-        icon = ("media-playback-pause-symbolic"
-                if now_playing.status == "Playing"
-                else "media-playback-start-symbolic")
+        icon = "⏸" if now_playing.status == "Playing" else "▶"
         if icon != self._np_icon_name:
             self._np_icon_name = icon
-            self.np_playpause.set_image(
-                Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.BUTTON)
-            )
+            child = self.np_playpause.get_child()
+            if child is not None:
+                child.set_text(icon)
 
         if not self._nowplaying_visible:
             self._nowplaying_visible = True

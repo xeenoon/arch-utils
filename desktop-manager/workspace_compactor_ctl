@@ -1,0 +1,5 @@
+#!/usr/bin/env sh
+# Restart the workspace listener on a Sway config reload.  Keeping this in a
+# separate script prevents pkill from matching the shell that invokes it.
+pkill -f 'workspace_compactor\.py' 2>/dev/null || true
+exec python3 "$(dirname "$0")/workspace_compactor.py"

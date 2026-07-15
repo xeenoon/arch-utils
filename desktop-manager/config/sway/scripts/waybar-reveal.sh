@@ -7,6 +7,7 @@ STATE_DIR="${XDG_RUNTIME_DIR:-/tmp}/waybar-reveal"
 LOCK_FILE="$STATE_DIR/active.pid"
 DEADLINE_FILE="$STATE_DIR/deadline_ms"
 LISTENER_FILE="$STATE_DIR/listener.pid"
+ACTIVE_POPUP_FILE="${XDG_RUNTIME_DIR:-/tmp}/waybar-popup-active"
 
 detect_swaysock() {
     if [[ -n "${SWAYSOCK:-}" && -S "${SWAYSOCK:-}" ]]; then
@@ -50,6 +51,26 @@ hide_bar() {
     local sock
     sock="$(detect_swaysock)" || return 0
     swaymsg -s "$sock" "bar $BAR_ID hidden_state hide" >/dev/null || true
+}
+
+set_sandbox_bars() {
+    local state="$1" sock
+    sock="$(detect_swaysock)" || return 0
+    swaymsg -s "$sock" "bar mainbar hidden_state $state" >/dev/null || true
+    swaymsg -s "$sock" "bar bottombar hidden_state $state" >/dev/null || true
+}
+
+hold() {
+    set_sandbox_bars show
+}
+
+release_hold() {
+    # Let a click dispatched during the chord publish its popup state first.
+    sleep 0.05
+    if [[ -s "$ACTIVE_POPUP_FILE" ]]; then
+        return 0
+    fi
+    set_sandbox_bars hide
 }
 
 lock_is_live() {
@@ -143,16 +164,29 @@ listen() {
 
 case "${1:-}" in
     ping)
+        # Sandbox bars use Sway's native Control+Mod1 hold state. A deadline
+        # worker would leave them visible after the modifiers are released.
+        [[ "$(id -un)" == "sandbox" ]] && exit 0
         ping
         ;;
     worker)
+        [[ "$(id -un)" == "sandbox" ]] && exit 0
         worker
         ;;
     listen)
+        # Workspace-focus timers are useful on the host, but violate the
+        # sandbox's strict press-and-hold reveal behavior.
+        [[ "$(id -un)" == "sandbox" ]] && exit 0
         listen
         ;;
+    hold)
+        hold
+        ;;
+    release)
+        release_hold
+        ;;
     *)
-        echo "usage: $0 {ping|worker|listen}" >&2
+        echo "usage: $0 {ping|worker|listen|hold|release}" >&2
         exit 1
         ;;
 esac
