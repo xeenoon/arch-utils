@@ -595,6 +595,61 @@ def act_snapshot(path):
     return "screenshot -> " + path
 
 
+def act_vision_click(target, app=None, annotation=None, no_caption=False):
+    """Refresh one visual scene and click a model-derived ID or label.
+
+    This is primarily a flow primitive. Interactive agents normally call the
+    separate `ui-vision inspect` and `ui-vision click` commands so they can see
+    the compact scene before deciding what to do.
+    """
+    inspect_argv = ["ui-vision", "inspect"]
+    if app:
+        inspect_argv += ["--app", app]
+    if annotation:
+        inspect_argv += ["--annotate", annotation]
+    if no_caption:
+        inspect_argv.append("--no-caption")
+    inspected = subprocess.run(inspect_argv, capture_output=True, text=True)
+    if inspected.returncode:
+        die("visual inspect failed: " +
+            (inspected.stderr.strip() or inspected.stdout.strip()))
+    clicked = subprocess.run(
+        ["ui-vision", "click", str(target)], capture_output=True, text=True)
+    if clicked.returncode:
+        die("visual click failed: " +
+            (clicked.stderr.strip() or clicked.stdout.strip()))
+    summary = inspected.stdout.splitlines()[0] if inspected.stdout else "scene"
+    return "%s; %s" % (summary, clicked.stdout.strip())
+
+
+def act_vision_wait(label, app=None, annotation=None, timeout=10.0,
+                    min_elements=None, min_interactive=None):
+    """Wait until one-frame visual perception can read a label."""
+    deadline = time.time() + timeout
+    last_error = ""
+    while True:
+        argv = ["ui-vision", "inspect", "--no-caption",
+                "--expect-text", label]
+        if min_elements is not None:
+            argv += ["--expect-elements", str(min_elements)]
+        if min_interactive is not None:
+            argv += ["--expect-interactive", str(min_interactive)]
+        if app:
+            argv += ["--app", app]
+        if annotation:
+            argv += ["--annotate", annotation]
+        result = subprocess.run(argv, capture_output=True, text=True)
+        if result.returncode == 0:
+            summary = result.stdout.splitlines()[0] \
+                if result.stdout else "visual scene"
+            return "%s; visual text %r satisfied" % (summary, label)
+        last_error = result.stderr.strip() or result.stdout.strip()
+        if time.time() >= deadline:
+            die("timeout (%gs) waiting for visual text %r: %s" %
+                (timeout, label, last_error))
+        time.sleep(0.2)
+
+
 def wait_condition(kind, value, timeout=10.0, app=None):
     deadline = time.time() + timeout
     settle_hash, settle_since = None, None
@@ -1134,6 +1189,13 @@ def run_step(step):
         return act_click(step.get("target") or (step["x"], step["y"]), app,
                          step.get("button", "left"),
                          step.get("double", False), timeout)
+    if do == "vision-click":
+        return act_vision_click(step["target"], app, step.get("annotation"),
+                                step.get("no_caption", False))
+    if do == "vision-wait":
+        return act_vision_wait(step["label"], app, step.get("annotation"),
+                               timeout, step.get("min_elements"),
+                               step.get("min_interactive"))
     if do == "move":
         return act_move(step.get("target") or (step["x"], step["y"]), app,
                         timeout)
@@ -1203,6 +1265,11 @@ SEE the screen (always start here):
   ui inspect --json          machine-readable version
   ui find 'button:Submit'    resolve a selector without acting on it
 
+If AT-SPI is incomplete (custom canvas, Wine, custom rendering), use the
+separate one-frame visual tool: `ui-vision inspect`, then `ui-vision click @N`.
+Prefer this `ui` tool when accessibility is healthy because it exposes exact
+roles, state, values, focus, and actions.
+
 SELECTORS are 'role:Name' as printed by `ui inspect`, e.g.
   button:Submit   check box:Subscribe   slider:Volume   text:Name
   radio button:Green   page tab:Drag    label:Status
@@ -1268,6 +1335,8 @@ RECORD a re-runnable test case while you work:
   ui record stop
   ui run /tmp/flow.json              replay: PASS/(FAIL+screenshot) per step
 Flow files are plain JSON: {"steps":[{"do":"click","target":"button:OK"},
+{"do":"vision-click","target":"Save","app":"canvas-app"},
+{"do":"vision-wait","label":"Saved","app":"canvas-app"},
 {"do":"type","text":"hi","enter":true},{"do":"wait","label":"Saved"},
 {"do":"exec","cmd":"myapp","wait_window":"myapp"},{"do":"slider","target":
 "slider:Volume","value":75},{"do":"measure","first":"panel:A","second":

@@ -65,6 +65,10 @@ ARG EXTERNAL_PKG_CACHE=0
 # instead of installing it at container boot (see entrypoint.sh) -- avoids
 # paying the ~1GB install cost on every freshly-created --wine container.
 ARG SANDBOX_WITH_WINE=0
+ARG OMNIPARSER_REPO=https://huggingface.co/microsoft/OmniParser-v2.0/resolve/main
+ARG FLORENCE_REPO=https://huggingface.co/microsoft/Florence-2-base/resolve/main
+ARG OMNIPARSER_DETECT_SHA256=dab3d4351ad00b035db829909a4db98354d5a90f6990e4ac00222a9a95d4bf57
+ARG OMNIPARSER_CAPTION_SHA256=01b934b0fe2d07b181e2d07752f16ae27c9d0ea88ddffe13a9a003aa9680f233
 
 COPY generated/host-explicit-packages.txt /tmp/host-explicit-packages.txt
 COPY generated/desktop-manager-packages.txt /tmp/desktop-manager-packages.txt
@@ -96,15 +100,23 @@ RUN mapfile -t packages < <( \
           python \
           python-pillow \
           crun \
+          curl \
           sudo \
           sway \
           tesseract-data-eng \
+          tk \
           tmux \
           ttf-dejavu \
           waybar \
           wayvnc \
           wmenu \
           wtype \
+          python-matplotlib \
+          python-pandas \
+          python-pytorch-opt \
+          python-pytesseract \
+          python-scipy \
+          python-torchvision \
           xorg-xwayland; \
         if [[ "$SANDBOX_WITH_WINE" == 1 ]]; then \
           printf '%s\n' wine wine-mono wine-gecko winetricks cabextract; \
@@ -121,6 +133,58 @@ RUN mapfile -t packages < <( \
  && setcap -r /usr/bin/sway \
  && if [[ "$EXTERNAL_PKG_CACHE" != 1 ]]; then rm -rf /var/cache/pacman/pkg/*; fi \
  && rm -rf /var/lib/pacman/sync/*
+
+# OmniParser is deliberately local and one-frame-at-a-time. PyTorch comes from
+# Arch so it supports the image's current Python ABI; pure/abi3 Python packages
+# are pinned here because Arch does not package Ultralytics or Transformers.
+# --no-deps prevents pip from replacing Arch's tested numerical stack.
+RUN python -m pip install --break-system-packages --no-cache-dir --no-deps \
+      einops==0.8.0 \
+      huggingface-hub==0.29.3 \
+      opencv-python-headless==4.13.0.92 \
+      psutil==7.2.2 \
+      regex==2026.7.10 \
+      safetensors==0.8.0 \
+      timm==1.0.28 \
+      tokenizers==0.21.4 \
+      transformers==4.49.0 \
+      ultralytics==8.3.70 \
+      ultralytics-thop==2.0.20
+
+# Detector + OCR + icon captioning all work offline at runtime. Keep the model
+# licenses beside the checkpoints: the YOLO-derived detector is AGPL-3.0 and
+# the Florence icon-caption checkpoint is MIT.
+RUN install -d /opt/omniparser-v2/icon_detect \
+               /opt/omniparser-v2/icon_caption \
+               /usr/share/licenses/omniparser-v2 \
+ && curl -L --fail --retry 3 \
+      "${OMNIPARSER_REPO}/icon_detect/model.pt?download=true" \
+      -o /opt/omniparser-v2/icon_detect/model.pt \
+ && echo "${OMNIPARSER_DETECT_SHA256}  /opt/omniparser-v2/icon_detect/model.pt" \
+      | sha256sum -c - \
+ && curl -L --fail --retry 3 \
+      "${OMNIPARSER_REPO}/icon_caption/model.safetensors?download=true" \
+      -o /opt/omniparser-v2/icon_caption/model.safetensors \
+ && echo "${OMNIPARSER_CAPTION_SHA256}  /opt/omniparser-v2/icon_caption/model.safetensors" \
+      | sha256sum -c - \
+ && for file in config.json generation_config.json; do \
+      curl -L --fail --retry 3 \
+        "${OMNIPARSER_REPO}/icon_caption/${file}" \
+        -o "/opt/omniparser-v2/icon_caption/${file}"; \
+    done \
+ && for file in configuration_florence2.py modeling_florence2.py \
+                processing_florence2.py preprocessor_config.json \
+                tokenizer.json tokenizer_config.json vocab.json; do \
+      curl -L --fail --retry 3 "${FLORENCE_REPO}/${file}" \
+        -o "/opt/omniparser-v2/icon_caption/${file}"; \
+    done \
+ && python -c 'import json; p="/opt/omniparser-v2/icon_caption/config.json"; c=json.load(open(p)); c["auto_map"]={"AutoConfig":"configuration_florence2.Florence2Config","AutoModelForCausalLM":"modeling_florence2.Florence2ForConditionalGeneration"}; open(p,"w").write(json.dumps(c,indent=2)+"\n")'
+RUN curl -L --fail --retry 3 "${OMNIPARSER_REPO}/icon_detect/LICENSE" \
+      -o /usr/share/licenses/omniparser-v2/detector-AGPL-3.0.txt \
+ && curl -L --fail --retry 3 "${OMNIPARSER_REPO}/icon_caption/LICENSE" \
+      -o /usr/share/licenses/omniparser-v2/caption-MIT.txt \
+ && curl -L --fail --retry 3 "${FLORENCE_REPO}/LICENSE" \
+      -o /usr/share/licenses/omniparser-v2/florence-code-MIT.txt
 
 RUN useradd -m -u 1000 -s /bin/bash sandbox \
  && install -d -o sandbox -g sandbox /workspace /opt /etc/sway/config.d \
@@ -142,6 +206,7 @@ COPY container/close-bashrc.sh /etc/sandbox/close-bashrc.sh
 COPY --from=tools /build/wlpointer /usr/local/bin/wlpointer
 COPY --from=tools /build/wlkeyboard /usr/local/bin/wlkeyboard
 COPY container/ui.py /usr/local/bin/ui
+COPY container/ui_vision.py /usr/local/bin/ui-vision
 COPY --from=wlroots-hidpi /build/wlroots-0.20.2/build/libwlroots-0.20.so /usr/lib/libwlroots-0.20.so
 RUN linked="$(ldd /usr/bin/sway | awk '/libwlroots/{print $3; exit}')" \
  && test "$linked" = /usr/lib/libwlroots-0.20.so \
@@ -153,7 +218,7 @@ COPY config/waybar/config.jsonc /etc/waybar/config.jsonc
 COPY config/waybar/style.css /etc/waybar/style.css
 
 RUN chmod 755 /usr/local/bin/entrypoint.sh /usr/local/bin/codex /usr/local/bin/claude /usr/local/bin/sandbox-url /usr/local/bin/sandbox /usr/local/bin/sandbox-view /usr/local/bin/sandbox-controller /usr/local/bin/wlpointer \
-      /usr/local/bin/wlkeyboard /usr/local/bin/ui \
+      /usr/local/bin/wlkeyboard /usr/local/bin/ui /usr/local/bin/ui-vision \
  && chmod 644 /etc/ssh/sshd_config /etc/sway/config.template /etc/sway/headless-overlay.template \
       /etc/waybar/config.jsonc /etc/waybar/style.css /etc/sandbox/close-bashrc.sh \
  && chown -R sandbox:sandbox /home/sandbox /workspace
