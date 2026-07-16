@@ -19,8 +19,10 @@ boundary.
 - VNC and noVNC remain inside the container network. `./sandbox view` performs
   `sudo -k; sudo -v` on the host, then creates one-hour SSH local forwards.
   The host password never enters the container.
-- `./sandbox attach` uses a host TigerVNC process. The sandbox receives no host
-  Wayland socket; host clipboard support is disabled in the viewer.
+- `./sandbox attach` is local compositor integration: the host Wayland socket
+  is mounted into the container and the sandbox's nested Sway creates a
+  temporary Wayland output, which appears as a native host window. This path is
+  not treated as a security boundary.
 - The host system D-Bus and Podman socket are never mounted. Raw Bluetooth and
   NetworkManager passthrough has been removed.
 - Only the instance home/workspace, exact authentication seed files, SSH
@@ -44,9 +46,10 @@ Device access requires both a host allowlist entry and an instance grant.
 Stable identities are re-resolved at every start; a saved host device path is
 not trusted. Serial and camera grants expose exact character devices under
 dedicated names, storage exposes one already-mounted filesystem with
-`nodev,nosuid,noexec`, raw USB exposes one bus node, and monitor grants only
-authorize the host attach command. Raw USB/tty/video/DRM sysfs inventories are
-masked, and the desktop-manager dropdown reads only a sanitized manifest.
+`nodev,nosuid,noexec`, and raw USB exposes one bus node. Local Wayland monitor
+attach is outside the device-grant security model. Raw USB/tty/video/DRM sysfs
+inventories are masked, and the desktop-manager dropdown reads only a
+sanitized manifest.
 
 Rootless device cgroups cannot enforce read-only character-device I/O, so
 serial, camera, and raw USB grants offer only `rw`; storage retains enforced

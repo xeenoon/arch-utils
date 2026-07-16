@@ -5,129 +5,415 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 source "$SCRIPT_DIR/common.sh"
 
+usage() {
+  cat <<'EOF'
+usage:
+  ./scripts/attach attach [instance] [--output <host-output>]
+  ./scripts/attach detach [instance]
+  ./scripts/attach status [instance]
+
+Puts a sandbox's sway desktop into a monitor-filling borderless NATIVE
+window -- no VNC in the loop. The sandbox's sway runs a second,
+windowless wayland backend against the host compositor (mounted in by
+scripts/start unless --no-host-display); attach asks it to create an output
+there (`swaymsg create_output`), which appears as a window the host sway
+then fits to the chosen output. The sandbox's headless output is
+disabled so its workspaces move to the monitor, and the http://noVNC view
+is turned OFF while attached (back on at detach). Detach -- `./sandbox
+detach` on the host, `sandbox detach` inside, or just closing the window --
+restores everything; the sandbox keeps running throughout.
+EOF
+}
+
 ACTION="${1:-}"
-shift || true
-NAME="default"
+if [[ -z "$ACTION" || "$ACTION" == "-h" || "$ACTION" == "--help" || "$ACTION" == "help" ]]; then
+  usage
+  [[ -n "$ACTION" ]] && exit 0
+  exit 1
+fi
+shift
+
+NAME=""
 OUTPUT="${SANDBOX_ATTACH_OUTPUT:-}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --output=*) OUTPUT="${1#*=}"; shift ;;
     --output) OUTPUT="${2:?--output requires a value}"; shift 2 ;;
-    -*) echo "unknown option: $1" >&2; exit 1 ;;
+    -h|--help) usage; exit 0 ;;
+    -*) echo "unknown option: $1" >&2; usage >&2; exit 1 ;;
     *) NAME="$1"; shift ;;
   esac
 done
+NAME="${NAME:-default}"
 
-[[ -d "$(instance_dir "$NAME")" ]] \
-  || { echo "no such sandbox instance: $NAME" >&2; exit 1; }
+# load_instance_env would create the instance's directory and env file as a
+# side effect; attach/detach must only ever target instances that already
+# exist, not mint junk entries for typo'd names.
+if [[ ! -d "$(instance_dir "$NAME")" ]]; then
+  echo "no such sandbox instance: $NAME (see ./sandbox list)" >&2
+  exit 1
+fi
+
 load_instance_env "$NAME"
+
 META_DIR="$(instance_meta_dir "$NAME")"
-VIEWER_PID_FILE="$META_DIR/attach-viewer.pid"
-WATCH_PID_FILE="$META_DIR/attach-watch.pid"
 LOG_FILE="$META_DIR/attach.log"
+WATCH_PID_FILE="$META_DIR/attach-watch.pid"
+STATE_FILE="$META_DIR/attach.state"
+KNOWN_HOSTS="$META_DIR/known_hosts"
+CLIENT_KEY="$(instance_dir "$NAME")/ssh/client_ed25519"
+# The instance home is bind-mounted into the container, so this file is how
+# the in-sandbox `sandbox detach` command reaches back out to the host: it
+# touches the flag, the watch loop below sees it and tears the session down.
 DETACH_FLAG="$(instance_dir "$NAME")/home/.sandbox/detach-request"
 
-viewer_pid() { [[ -f "$VIEWER_PID_FILE" ]] && cat "$VIEWER_PID_FILE" 2>/dev/null || true; }
-viewer_running() {
-  local pid cmdline
-  pid="$(viewer_pid)"
-  [[ "$pid" =~ ^[0-9]+$ && -r "/proc/$pid/cmdline" ]] || return 1
-  cmdline="$(tr '\0' ' ' < "/proc/$pid/cmdline")"
-  [[ "$cmdline" == *vncviewer* && "$cmdline" == *"127.0.0.1::$VNC_PORT"* ]] \
-    && kill -0 "$pid" 2>/dev/null
+ssh_opts=(
+  -i "$CLIENT_KEY"
+  -o BatchMode=yes
+  -o ConnectTimeout=2
+  -o IdentitiesOnly=yes
+  -o StrictHostKeyChecking=accept-new
+  -o UserKnownHostsFile="$KNOWN_HOSTS"
+  -p "$SSH_PORT"
+)
+
+die() {
+  echo "$*" >&2
+  exit 1
+}
+
+# Run a command inside the sandbox (SWAYSOCK etc. come via ~/.ssh/environment).
+sandbox_ssh() {
+  ssh "${ssh_opts[@]}" sandbox@127.0.0.1 "$@"
+}
+
+# The payload must reach swaymsg as ONE argument: the remote shell splits
+# words, and swaymsg's own getopt then eats things like `--custom` as its
+# CLI options instead of passing them through to the command.
+sandbox_swaymsg() {
+  sandbox_ssh "swaymsg -- '$*'"
+}
+
+# Waybar does not reliably rebuild its input regions when Sway migrates it
+# between a headless output and a hot-plugged nested Wayland output. Start new
+# processes only after that output transition has settled.
+restart_sandbox_waybar() {
+  sandbox_ssh '
+    pkill -x waybar >/dev/null 2>&1 || true
+    for _ in $(seq 1 20); do
+      pgrep -x waybar >/dev/null 2>&1 || break
+      sleep 0.05
+    done
+    mkdir -p /tmp/sandbox-logs
+    nohup waybar -b mainbar </dev/null >/tmp/sandbox-logs/waybar-main.log 2>&1 &
+  ' >/dev/null 2>&1 || true
+}
+
+# Focused host output, falling back to the first active one.
+pick_host_output() {
+  swaymsg -t get_outputs -r \
+    | jq -r '(map(select(.focused)) + map(select(.active)))[0].name // empty'
+}
+
+host_output_exists() {
+  swaymsg -t get_outputs -r | jq -e --arg n "$1" 'any(.[]; .name == $n)' >/dev/null
+}
+
+# Container ids of the sandbox desktop windows on the host compositor. A
+# nested wlroots session's window has app_id "wlroots"; attach diffs this
+# before/after create_output to find the window belonging to this sandbox.
+host_wlroots_con_ids() {
+  swaymsg -t get_tree -r | jq -c '[.. | objects | select(.app_id? == "wlroots") | .id]'
+}
+
+state_value() {
+  [[ -f "$STATE_FILE" ]] && sed -n "s/^$1=//p" "$STATE_FILE" || true
+}
+
+watch_pid() {
+  [[ -f "$WATCH_PID_FILE" ]] && cat "$WATCH_PID_FILE" || true
 }
 
 watch_running() {
-  local pid cmdline
-  pid="$(cat "$WATCH_PID_FILE" 2>/dev/null || true)"
-  [[ "$pid" =~ ^[0-9]+$ && -r "/proc/$pid/cmdline" ]] || return 1
-  cmdline="$(tr '\0' ' ' < "/proc/$pid/cmdline")"
-  [[ "$cmdline" == *"$0 __watch $NAME"* ]] && kill -0 "$pid" 2>/dev/null
+  local pid
+  pid="$(watch_pid)"
+  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
 }
 
+# End the attach session: put the sandbox's workspaces back on its headless
+# output at the configured size, close the native window on the host, and
+# turn the http://noVNC view back on. Safe to call twice and with the
+# container already gone (every step is best-effort).
 cleanup_attach() {
-  local pid watch attached=0
-  [[ -f "$VIEWER_PID_FILE" ]] && attached=1
-  if viewer_running; then
-    pid="$(viewer_pid)"
-    kill "$pid" 2>/dev/null || true
+  local con_id restore_size host_scale host_output guest_output
+  con_id="$(state_value CON_ID)"
+  restore_size="$(state_value RESTORE_SIZE)"
+  host_scale="$(state_value HOST_SCALE)"
+  host_output="$(state_value OUTPUT)"
+  guest_output="$(state_value GUEST_OUTPUT)"
+  rm -f "$DETACH_FLAG"
+  # Older attach versions changed the host scale and recorded it here. New
+  # sessions never touch host output configuration, but retain this restore
+  # path so the first detach also repairs stale pre-upgrade state.
+  if [[ -n "$host_scale" && -n "$host_output" ]]; then
+    swaymsg "output '$host_output' scale $host_scale" >/dev/null 2>&1 || true
   fi
-  if watch_running; then
-    watch="$(cat "$WATCH_PID_FILE" 2>/dev/null || true)"
-    if [[ "$watch" != "$$" ]]; then
-      kill "$watch" 2>/dev/null || true
+  # Give workspaces somewhere to move before unplugging the native output.
+  # Closing its host window alone does not remove a wlroots Wayland output,
+  # leaving a stale WL-* output that poisons geometry and input next attach.
+  if [[ -n "$restore_size" ]]; then
+    sandbox_swaymsg "output HEADLESS-1 enable resolution --custom $restore_size" >/dev/null 2>&1 || true
+  fi
+  if [[ -n "$guest_output" ]]; then
+    sandbox_swaymsg "output $guest_output unplug" >/dev/null 2>&1 || true
+  else
+    # Compatibility cleanup for sessions created before GUEST_OUTPUT was
+    # recorded. An unattached sandbox should have no Wayland backend outputs.
+    local stale_output
+    while read -r stale_output; do
+      [[ -n "$stale_output" ]] && sandbox_swaymsg "output $stale_output unplug" >/dev/null 2>&1 || true
+    done < <(sandbox_ssh "swaymsg -t get_outputs -r" 2>/dev/null \
+      | jq -r '.[] | select(.name | startswith("WL-")) | .name' 2>/dev/null || true)
+  fi
+  if [[ -n "$con_id" ]]; then
+    swaymsg "[con_id=$con_id] kill" >/dev/null 2>&1 || true
+  fi
+  # Re-assert the restore until the output removal and workspace migration
+  # have both settled rather than racing the nested backend teardown.
+  if [[ -n "$restore_size" ]]; then
+    local outputs
+    for _ in $(seq 1 20); do
+      sandbox_swaymsg "output HEADLESS-1 enable resolution --custom $restore_size" >/dev/null 2>&1 || true
+      sleep 0.3
+      outputs="$(sandbox_ssh "swaymsg -t get_outputs -r" 2>/dev/null || true)"
+      [[ -n "$outputs" ]] || break  # sandbox unreachable (e.g. killed): nothing to restore
+      if ! grep -q '"WL-' <<<"$outputs" \
+         && jq -e 'any(.[]; .name == "HEADLESS-1" and .active)' <<<"$outputs" >/dev/null 2>&1; then
+        break
+      fi
+    done
+  fi
+  restart_sandbox_waybar
+  sandbox_ssh "sandbox-view start" >/dev/null 2>&1 || true
+  "$SCRIPT_DIR/clipboard" start "$NAME" >/dev/null 2>&1 || true
+  rm -f "$STATE_FILE" "$WATCH_PID_FILE"
+}
+
+run_watch() {
+  local con_id
+  con_id="$(state_value CON_ID)"
+  printf '[%s] attach watch started for %s (host con_id %s)\n' \
+    "$(date --iso-8601=seconds)" "$NAME" "$con_id"
+  # The native window vanishing (closed by the user, or the container dying)
+  # ends the session just like an explicit detach from either side does.
+  while [[ -n "$con_id" ]] && swaymsg "[con_id=$con_id] nop" >/dev/null 2>&1; do
+    if [[ -e "$DETACH_FLAG" ]]; then
+      printf '[%s] detach requested from inside the sandbox\n' "$(date --iso-8601=seconds)"
+      break
     fi
-  fi
-  rm -f "$VIEWER_PID_FILE" "$WATCH_PID_FILE" "$DETACH_FLAG"
-  if [[ "$attached" -eq 1 ]]; then
-    "$SCRIPT_DIR/view" stop "$NAME" >/dev/null 2>&1 || true
-    if truthy "${SANDBOX_CLIPBOARD:-0}"; then
-      "$SCRIPT_DIR/clipboard" start "$NAME" >/dev/null 2>&1 || true
-    fi
-  fi
+    sleep 0.3
+  done
+  cleanup_attach
+  printf '[%s] detached %s\n' "$(date --iso-8601=seconds)" "$NAME"
 }
 
 do_attach() {
-  local viewer con_id mode
-  command -v vncviewer >/dev/null 2>&1 \
-    || { echo "vncviewer is required on the host" >&2; exit 1; }
-  command -v swaymsg >/dev/null 2>&1 \
-    || { echo "attach requires a host Sway session" >&2; exit 1; }
-  command -v jq >/dev/null 2>&1 || { echo "jq is required" >&2; exit 1; }
-  [[ -n "$OUTPUT" ]] || OUTPUT="$(swaymsg -t get_outputs -r | jq -r '(map(select(.focused)) + map(select(.active)))[0].name // empty')"
-  [[ -n "$OUTPUT" ]] || { echo "no active host output" >&2; exit 1; }
-  "$SCRIPT_DIR/device-control" has-monitor "$NAME" "$OUTPUT" \
-    || { echo "host output '$OUTPUT' is not granted to sandbox '$NAME'" >&2; exit 1; }
-  viewer_running && { echo "sandbox '$NAME' is already attached" >&2; exit 1; }
+  local before after con_id wl_output
+
+  command -v swaymsg >/dev/null 2>&1 || die "host swaymsg not found; attach needs a sway session on the host"
+  [[ -n "${SWAYSOCK:-}${WAYLAND_DISPLAY:-}" ]] || die "no host sway session detected (SWAYSOCK/WAYLAND_DISPLAY unset)"
+  command -v jq >/dev/null 2>&1 || die "jq not found on the host"
+  container_responsive "$CONTAINER_NAME" || die "sandbox '$NAME' is not running (start it with ./sandbox $NAME)"
+  sandbox_ssh 'wlroots="$(ldd /usr/bin/sway | awk '\''/libwlroots/{print $3; exit}'\'')"; test -n "$wlroots" && grep -aq sandbox-wl-buffer-scale-v1 "$wlroots"' >/dev/null 2>&1 \
+    || die "sandbox '$NAME' predates the crisp HiDPI attach backend; rebuild the image and recreate this container"
+  if watch_running; then
+    die "sandbox '$NAME' is already attached (./sandbox detach $NAME first)"
+  fi
+
+  if [[ -z "$OUTPUT" ]]; then
+    OUTPUT="$(pick_host_output)"
+  fi
+  [[ -n "$OUTPUT" ]] || die "could not determine a host output; pass --output <name> (see swaymsg -t get_outputs)"
+  host_output_exists "$OUTPUT" || die "no host output named '$OUTPUT' (see swaymsg -t get_outputs)"
+
+  mkdir -p "$META_DIR"
+  # A stale request (e.g. `sandbox detach` run while nothing was attached)
+  # must not instantly tear down the session we are about to start.
   rm -f "$DETACH_FLAG"
 
-  "$SCRIPT_DIR/view" start "$NAME" >/dev/null
-  mode="$(swaymsg -t get_outputs -r | jq -r --arg n "$OUTPUT" '.[] | select(.name == $n) | "\(.current_mode.width)x\(.current_mode.height)"')"
-  if [[ "$mode" =~ ^[0-9]+x[0-9]+$ && "$DISPLAY_SIZE" != "$mode" ]]; then
-    DISPLAY_SIZE="$mode"
-    save_instance_env "$NAME"
-  fi
+  # A host/compositor crash can bypass the detach watcher. Remove native
+  # outputs left by such a session before taking the before/after snapshots;
+  # otherwise configuring the first WL-* output targets the stale surface.
+  local stale_output
+  while read -r stale_output; do
+    [[ -n "$stale_output" ]] && sandbox_swaymsg "output $stale_output unplug" >/dev/null 2>&1 || true
+  done < <(sandbox_ssh "swaymsg -t get_outputs -r" 2>/dev/null \
+    | jq -r '.[] | select(.name | startswith("WL-")) | .name' 2>/dev/null || true)
 
-  nohup setsid vncviewer \
-    -AcceptClipboard=0 -SendClipboard=0 -SendPrimary=0 -SetPrimary=0 \
-    -Shared -RemoteResize -FullScreen=0 \
-    "127.0.0.1::$VNC_PORT" >>"$LOG_FILE" 2>&1 </dev/null &
-  viewer=$!
-  printf '%s\n' "$viewer" > "$VIEWER_PID_FILE"
-  chmod 600 "$VIEWER_PID_FILE"
-  if truthy "${SANDBOX_CLIPBOARD:-0}"; then
-    "$SCRIPT_DIR/clipboard" share "$NAME" >/dev/null 2>&1 || true
-  fi
-
+  # Ask the sandbox's sway for a new output. With the host-display wayland
+  # backend present it lands there (a native window on the host compositor);
+  # find it by diffing the host's wlroots-app_id windows around the call.
+  before="$(host_wlroots_con_ids)"
+  sandbox_swaymsg create_output >/dev/null 2>&1 \
+    || die "could not reach sway inside sandbox '$NAME' over ssh"
   con_id=""
-  for _ in $(seq 1 100); do
-    con_id="$(swaymsg -t get_tree -r | jq -r --argjson pid "$viewer" '[.. | objects | select(.pid? == $pid)][0].id // empty')"
+  for _ in $(seq 1 50); do
+    after="$(host_wlroots_con_ids)"
+    con_id="$(jq -nr --argjson before "$before" --argjson after "$after" '(($after - $before) | first) // empty')"
     [[ -n "$con_id" ]] && break
-    viewer_running || break
-    sleep 0.05
+    sleep 0.1
   done
   if [[ -z "$con_id" ]]; then
-    cleanup_attach
-    echo "VNC viewer failed to open; see $LOG_FILE" >&2
-    exit 1
+    # No native window appeared: this container has no host-display backend
+    # (created before this feature, or with --no-host-display). create_output
+    # then made a stray extra headless output instead -- undo that.
+    sandbox_swaymsg "output HEADLESS-2 unplug" >/dev/null 2>&1 || true
+    die "sandbox '$NAME' has no host-display channel; recreate it (./sandbox kill $NAME; ./sandbox $NAME) after rebuilding the image (./scripts/build)"
   fi
-  swaymsg "[con_id=$con_id] move container to output '$OUTPUT', fullscreen enable, focus" >/dev/null
+  wl_output=""
+  for _ in $(seq 1 50); do
+    wl_output="$(sandbox_ssh "swaymsg -t get_outputs -r" 2>/dev/null \
+      | jq -r '[.[] | select(.name | startswith("WL-"))][0].name // empty')"
+    [[ -n "$wl_output" ]] && break
+    sleep 0.1
+  done
+  if [[ -z "$wl_output" ]]; then
+    swaymsg "[con_id=$con_id] kill" >/dev/null 2>&1 || true
+    die "sandbox '$NAME' created a host window but no matching guest output appeared"
+  fi
+
+  # Render the nested desktop as a proper integer-HiDPI Wayland client. The
+  # patched wlroots backend declares buffer_scale=2 to the host, so a 2x buffer
+  # maps exactly onto the host output's logical rect instead of being linearly
+  # interpolated (the source of blurry text). The guest output also uses scale
+  # 2, preserving the host-sized logical UI rather than zooming it in. Re-assert
+  # until the nested compositor has processed the monitor-sized configure.
+  # Persist the physical mode as DISPLAY_SIZE so detach and later boots keep
+  # using the resolution of the most recently attached monitor.
+  local mode_w mode_h rect_x rect_y rect_w rect_h render_w render_h
+  read -r mode_w mode_h rect_x rect_y rect_w rect_h < <(swaymsg -t get_outputs -r \
+    | jq -r --arg n "$OUTPUT" \
+        '.[] | select(.name == $n) | "\(.current_mode.width) \(.current_mode.height) \(.rect.x) \(.rect.y) \(.rect.width) \(.rect.height)"')
+  if [[ -n "${mode_w:-}" && -n "${mode_h:-}" && -n "${rect_w:-}" && -n "${rect_h:-}" ]]; then
+    # A true Sway fullscreen container covers TOP layer-shell surfaces. Use a
+    # monitor-sized borderless floating container instead: it looks fullscreen,
+    # while normal popups remain above it and waybar's OVERLAY layer remains
+    # above the popups.
+    swaymsg "[con_id=$con_id] move container to output '$OUTPUT', floating enable, border none, resize set width ${rect_w}px height ${rect_h}px, move position ${rect_x}px ${rect_y}px, focus" >/dev/null 2>&1 \
+      || echo "warning: could not fit the sandbox window to '$OUTPUT'; place it manually" >&2
+    # wlroots' nested XDG surface can report a non-zero window-geometry inset
+    # (9px with the current backend). Sway's first absolute move positions that
+    # geometry rather than the outer surface, leaving the surface shifted. Read
+    # the actual container rect and compensate so it covers the monitor exactly.
+    local placed_x placed_y corrected_x corrected_y
+    read -r placed_x placed_y < <(swaymsg -t get_tree -r \
+      | jq -r --argjson id "$con_id" \
+          '[.. | objects | select(.id? == $id)][0] | "\(.rect.x) \(.rect.y)"')
+    if [[ "${placed_x:-}" =~ ^-?[0-9]+$ && "${placed_y:-}" =~ ^-?[0-9]+$ ]]; then
+      corrected_x=$((2 * rect_x - placed_x))
+      corrected_y=$((2 * rect_y - placed_y))
+      swaymsg "[con_id=$con_id] move position ${corrected_x}px ${corrected_y}px" >/dev/null 2>&1 || true
+    fi
+    render_w=$((rect_w * 2))
+    render_h=$((rect_h * 2))
+    if [[ -n "$wl_output" ]]; then
+      local guest_outputs guest_mode guest_scale
+      for _ in $(seq 1 20); do
+        sandbox_swaymsg "output $wl_output mode --custom ${render_w}x${render_h} scale 2" >/dev/null 2>&1 || true
+        sleep 0.1
+        guest_outputs="$(sandbox_ssh "swaymsg -t get_outputs -r" 2>/dev/null || true)"
+        guest_mode="$(jq -r --arg n "$wl_output" '.[] | select(.name == $n) | "\(.current_mode.width)x\(.current_mode.height)"' <<<"$guest_outputs" 2>/dev/null || true)"
+        guest_scale="$(jq -r --arg n "$wl_output" '.[] | select(.name == $n) | .scale' <<<"$guest_outputs" 2>/dev/null || true)"
+        [[ "$guest_mode" == "${render_w}x${render_h}" && "$guest_scale" == "2.0" ]] && break
+      done
+      if [[ "$guest_mode" != "${render_w}x${render_h}" || "$guest_scale" != "2.0" ]]; then
+        echo "warning: sandbox output did not settle at ${render_w}x${render_h} scale 2" >&2
+      fi
+    fi
+    if [[ "$DISPLAY_SIZE" != "${mode_w}x${mode_h}" ]]; then
+      DISPLAY_SIZE="${mode_w}x${mode_h}"
+      save_instance_env "$NAME"
+    fi
+  fi
+  # With the monitor window up, move the desktop onto it and go dark on the
+  # remote view: workspaces evacuate to the native output when the headless
+  # one is disabled, and stopping sandbox-view turns off http:// (and raw
+  # VNC) until detach.
+  sandbox_swaymsg "output HEADLESS-1 disable" >/dev/null 2>&1 || true
+  restart_sandbox_waybar
+  sandbox_ssh "sandbox-view stop" >/dev/null 2>&1 \
+    || echo "warning: could not stop the sandbox's browser view; it may still be reachable" >&2
+
+  cat > "$STATE_FILE" <<EOF
+OUTPUT=$OUTPUT
+CON_ID=$con_id
+GUEST_OUTPUT=$wl_output
+RESTORE_SIZE=$DISPLAY_SIZE
+EOF
+
+  "$SCRIPT_DIR/clipboard" share "$NAME" >/dev/null 2>&1 || true
+
   nohup setsid "$0" __watch "$NAME" >>"$LOG_FILE" 2>&1 </dev/null &
-  printf '%s\n' "$!" > "$WATCH_PID_FILE"
-  chmod 600 "$WATCH_PID_FILE"
-  echo "attached=$NAME output=$OUTPUT"
+  echo $! > "$WATCH_PID_FILE"
+
+  cat <<EOF
+attached=$NAME output=$OUTPUT (native window, browser view off)
+detach with: ./sandbox detach $NAME   (host)
+         or: sandbox detach           (inside the sandbox)
+         or: close the window
+EOF
 }
 
-do_watch() {
-  while viewer_running && [[ ! -e "$DETACH_FLAG" ]]; do sleep 0.3; done
-  rm -f "$DETACH_FLAG"
-  cleanup_attach
+do_detach() {
+  if watch_running; then
+    # Only the in-container `sandbox detach` helper creates ~/.sandbox; a
+    # host-side detach may run before it ever did, and a failed touch under
+    # set -e would abort here and leave the monitor attached.
+    mkdir -p "$(dirname "$DETACH_FLAG")"
+    touch "$DETACH_FLAG"
+    for _ in $(seq 1 50); do
+      watch_running || break
+      sleep 0.1
+    done
+    if watch_running; then
+      kill "$(watch_pid)" 2>/dev/null || true
+      cleanup_attach
+    fi
+    echo "detached=$NAME (sandbox still running; browser view back on)"
+    return 0
+  fi
+  # No watcher: clean any leftovers from a crashed session, else no-op.
+  if [[ -f "$STATE_FILE" ]]; then
+    cleanup_attach
+    echo "detached=$NAME (cleaned up stale attach state)"
+    return 0
+  fi
+  echo "not attached: $NAME"
+}
+
+do_status() {
+  if watch_running && [[ -f "$STATE_FILE" ]]; then
+    printf 'attached output=%s (browser view off)\n' "$(state_value OUTPUT)"
+    return 0
+  fi
+  echo "detached"
 }
 
 case "$ACTION" in
-  attach) do_attach ;;
-  detach) cleanup_attach; echo "detached=$NAME" ;;
-  status) if viewer_running; then echo attached; else echo detached; fi ;;
-  __watch) do_watch ;;
-  *) echo "usage: $0 attach|detach|status [instance] [--output name]" >&2; exit 1 ;;
+  attach)
+    do_attach
+    ;;
+  detach)
+    do_detach
+    ;;
+  status)
+    do_status
+    ;;
+  __watch)
+    run_watch
+    ;;
+  *)
+    usage >&2
+    exit 1
+    ;;
 esac

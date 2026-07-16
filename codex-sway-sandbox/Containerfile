@@ -214,8 +214,8 @@ COPY container/sandbox-controller.sh /usr/local/bin/sandbox-controller
 COPY container/close-bashrc.sh /etc/sandbox/close-bashrc.sh
 COPY --from=tools /build/wlpointer /usr/local/bin/wlpointer
 COPY --from=tools /build/wlkeyboard /usr/local/bin/wlkeyboard
-COPY container/ui.py /usr/local/bin/ui
-COPY container/ui_vision.py /usr/local/bin/ui-vision
+COPY container/ui.py container/ui_vision.py /usr/local/share/codex-sway-sandbox/
+COPY skills/ui-tooling /usr/local/share/codex-sway-sandbox/skills/ui-tooling
 COPY --from=wlroots-hidpi /build/wlroots-0.20.2/build/libwlroots-0.20.so /usr/lib/libwlroots-0.20.so
 RUN linked="$(ldd /usr/bin/sway | awk '/libwlroots/{print $3; exit}')" \
  && test "$linked" = /usr/lib/libwlroots-0.20.so \
@@ -226,8 +226,11 @@ COPY config/sway/headless-overlay.template /etc/sway/headless-overlay.template
 COPY config/waybar/config.jsonc /etc/waybar/config.jsonc
 COPY config/waybar/style.css /etc/waybar/style.css
 
-RUN chmod 755 /usr/local/bin/entrypoint.sh /usr/local/bin/codex /usr/local/bin/claude /usr/local/bin/sandbox-url /usr/local/bin/sandbox /usr/local/bin/sandbox-view /usr/local/bin/sandbox-controller /usr/local/bin/wlpointer \
+RUN ln -sf /usr/local/share/codex-sway-sandbox/ui.py /usr/local/bin/ui \
+ && ln -sf /usr/local/share/codex-sway-sandbox/ui_vision.py /usr/local/bin/ui-vision \
+ && chmod 755 /usr/local/bin/entrypoint.sh /usr/local/bin/codex /usr/local/bin/claude /usr/local/bin/sandbox-url /usr/local/bin/sandbox /usr/local/bin/sandbox-view /usr/local/bin/sandbox-controller /usr/local/bin/wlpointer \
       /usr/local/bin/wlkeyboard /usr/local/bin/ui /usr/local/bin/ui-vision \
+      /usr/local/share/codex-sway-sandbox/ui.py /usr/local/share/codex-sway-sandbox/ui_vision.py \
       /usr/local/libexec/forge-relay \
  && chmod 644 /etc/ssh/sshd_config /etc/sway/config.template /etc/sway/headless-overlay.template \
       /etc/waybar/config.jsonc /etc/waybar/style.css /etc/sandbox/close-bashrc.sh \

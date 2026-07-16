@@ -112,9 +112,10 @@ is absent again.
 4. Raw USB: only `rw` is offered. Confirm only the exact bus node is usable;
    reconnect it and confirm the stable ID resolves its new bus path without
    granting another USB device.
-5. Monitor: attach fails before allow/grant, succeeds only for the granted
-   output afterward, and rejects another output. Confirm the container still
-   has no host Wayland socket and TigerVNC clipboard directions are disabled.
+5. Monitor: attach uses the local host Wayland socket, creates a temporary
+   `WL-*` output inside the sandbox, and fullscreens the native host window on
+   the requested output. Confirm `detach` restores `HEADLESS-1` and removes the
+   `attach.state`/watch bookkeeping.
 6. Open the desktop-manager device dropdown and verify it lists exactly the
    sanitized manifest, with serial monitor action functional and no ungranted
    device metadata.
