@@ -42,8 +42,12 @@ Forgejo web UI. Adding a dedicated bot account per agent is a later step
 Inside the sandbox, run **`close`** to kill the container and remove the instance
 (these `<dir>` sandboxes are throwaway, so this keeps them from piling up). It
 warns first if you have uncommitted changes or unpushed commits (`close -f` to
-force). Plain **`exit`** just detaches and leaves the sandbox running — reattach
-with `./sandbox <name>` (see `sandbox list` for the name) or clean up later with
+force). The host launcher opens a local tmux session named after the container
+(for example `sandbox-default`) and SSH attaches to a tmux session named
+`controller` inside the sandbox. Plain **`exit`** ends the controller shell and
+closes the local tmux session while leaving the container running; detach from
+tmux or reconnect with `./sandbox <name>` (see `sandbox list` for the name) to
+return to the same in-sandbox controller session. Clean up later with
 `sandbox kill <name>`. A reattached session gets the same `new-task`/`open-pr`
 tooling and `close` command as the original session.
 
@@ -246,8 +250,58 @@ ui slider 'slider:Volume' 75        # set a slider to an exact value
 ui drag 'drawing area:Canvas+52,52' --to 'drawing area:Canvas+345,235'
 ui wait --label 'Saved:'            # wait for real state, not sleep
 ui invoke 'menu item:Quit'          # AT-SPI action, for popup menus
+ui measure 'panel:A' 'panel:B' --expect gap_x=5
+ui profiler on /tmp/profile --app demo --interval-ms 10
 ui --help                           # the full guide
 ```
+
+For custom-drawn, Wine, canvas, or otherwise inaccessible interfaces,
+**`ui-vision`** classifies one current cursor-free screenshot with the local
+OmniParser V2 detector, local Tesseract OCR, and local Florence icon captions.
+It does not run continuously or send pixels to a service. The compact output
+uses numbered interactable regions (`@N*`) and plain text regions (`@N-`):
+
+```bash
+ui-vision inspect --app demo                    # classify one fresh frame
+ui-vision inspect --app demo --annotate /tmp/ui.png --show
+ui-vision inspect --app demo --expect-text 'Saved'
+ui-vision inspect --app demo --expect-elements 50 --expect-interactive 50
+ui-vision click @12                             # click from the cached scene
+ui-vision click Submit                          # unique labels also work
+```
+
+`ui-vision click` re-captures the target before acting and refuses a stale
+scene. Run `inspect` again after any visual change. Prefer `ui` whenever AT-SPI
+is healthy because it supplies exact roles, state, values, focus, and actions;
+use `ui-vision` as visual fallback or independent cross-check. A replayable flow
+can use `{"do":"vision-click","target":"Submit","app":"demo"}` to refresh
+the visual scene and click in one bounded step.
+
+`examples/ui-demo/vision-canvas.py` is the inaccessible reference case: a
+Tk/XWayland canvas displays `vision-canvas.png`, manually hit-tests pointer
+coordinates, and exposes no AT-SPI controls. Its `vision-canvas-flow.json`
+uses `vision-click` plus `vision-wait` to find a PNG-only action and verify the
+status painted into the next frame.
+
+`examples/ui-demo/vision-pages-flow.json` is the separate dense-navigation
+case. Three 1320x780 pages are rendered solely as PNGs, each with 56 manually
+hit-tested controls and no accessible widgets. The flow asserts at least 50
+detected interactables on every page, follows `Fleet Registry` to
+`Security Review`, and then finds `Rotate Vault Key` on the final page. Add
+`min_elements` or `min_interactive` to a `vision-wait` flow step when scene
+density is part of the requirement.
+
+The image includes the official 40,623,819-byte OmniParser V2 detector and its
+1,083,916,964-byte Florence caption checkpoint. Detector-derived code/weights
+are AGPL-3.0; the caption checkpoint is MIT. Their license texts are installed
+under `/usr/share/licenses/omniparser-v2/`.
+
+`ui measure` reports and asserts exact compositor-pixel bounds, edge deltas,
+gaps, and overlaps. `ui profiler` is an opt-in performance recorder: while on,
+it catalogs non-mouse AT-SPI events with nanosecond timestamps and saves each
+changed cursor-free frame. Use `ui profiler mark`, `status`, `off`, and `report`
+to bound and interpret a capture. The configured interval is reported as
+sampling resolution rather than presented as false sub-sample precision.
 
 Every successful action can be **recorded into a re-runnable flow**:
 `ui record start flow.json`, do the task, `ui record stop`, then
@@ -256,6 +310,9 @@ failure. The agent workflow injected into repo sandboxes requires agents to
 hand over any UI action sequence they develop as such a flow test case —
 `examples/ui-demo/` has a demo GTK app plus `demo-flow.json` as the reference
 (try `ui run examples/ui-demo/demo-flow.json` from the repo root).
+The `skills/ui-tooling/` skill contains the complete agent workflow;
+`examples/ui-demo/tooling-flow.json` and `test-profiler-timing.py` demonstrate
+pixel assertions, bounded profiling, and cross-process timing accuracy.
 
 Underneath sit the raw injectors, also usable directly: `wlpointer` for
 pointer motion/clicks/**drags**/scroll through
