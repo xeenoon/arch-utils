@@ -46,3 +46,77 @@ def test_resume_uses_sandbox_lifecycle_command():
 
     cli.assert_called_once_with("resume", "paused")
     idle_add.assert_called_once_with(callback, "paused", result, "resume")
+
+
+def test_restart_uses_noninteractive_sandbox_recovery_command():
+    instance = sandbox_popup.Instance(
+        "crashed", 6080, 5900, 2223, "stopped", False, False,
+    )
+    result = SimpleNamespace(returncode=0, stdout="", stderr="")
+    callback = mock.Mock()
+    popup = SimpleNamespace(_on_action_result=callback)
+
+    with mock.patch.object(sandbox_popup, "sandbox_cli", return_value=result) as cli:
+        with mock.patch.object(sandbox_popup.GLib, "idle_add") as idle_add:
+            sandbox_popup.SandboxPopup._restart_worker(popup, instance)
+
+    cli.assert_called_once_with("--no-ssh", "crashed")
+    idle_add.assert_called_once_with(callback, "crashed", result, "restart")
+
+
+def test_restart_clears_stale_boot_cache_and_retries():
+    instance = sandbox_popup.Instance(
+        "crashed", 6080, 5900, 2223, "stopped", False, False,
+    )
+    failed = SimpleNamespace(
+        returncode=125,
+        stdout="",
+        stderr=f"Error: {sandbox_popup.PODMAN_BOOT_ERROR}",
+    )
+    recovered = SimpleNamespace(returncode=0, stdout="instance=crashed\n", stderr="")
+    callback = mock.Mock()
+    popup = SimpleNamespace(_on_action_result=callback)
+
+    with mock.patch.object(
+        sandbox_popup, "sandbox_cli", side_effect=[failed, recovered],
+    ) as cli:
+        with mock.patch.object(
+            sandbox_popup, "prepare_restart_after_reboot", return_value=True,
+        ) as prepare:
+            with mock.patch.object(sandbox_popup.GLib, "idle_add") as idle_add:
+                sandbox_popup.SandboxPopup._restart_worker(popup, instance)
+
+    assert cli.call_args_list == [
+        mock.call("--no-ssh", "crashed"),
+        mock.call("--no-ssh", "crashed"),
+    ]
+    prepare.assert_called_once_with()
+    idle_add.assert_called_once_with(callback, "crashed", recovered, "restart")
+
+
+def test_restart_cache_cleanup_only_removes_boot_scoped_paths(tmp_path):
+    sandbox_dir = tmp_path / "sandbox"
+    podman_dir = sandbox_dir / ".local" / "podman"
+    runroot = podman_dir / "runroot"
+    runtime_tmp = podman_dir / "xdg-runtime" / "libpod" / "tmp"
+    persistent_root = podman_dir / "root"
+    instance_home = sandbox_dir / "instances" / "crashed" / "home"
+    boot_id = tmp_path / "boot_id"
+
+    runroot.mkdir(parents=True)
+    runtime_tmp.mkdir(parents=True)
+    persistent_root.mkdir(parents=True)
+    instance_home.mkdir(parents=True)
+    (runtime_tmp / "alive").write_text("previous-boot\n", encoding="ascii")
+    (persistent_root / "keep").write_text("image data", encoding="ascii")
+    (instance_home / "keep").write_text("user data", encoding="ascii")
+    boot_id.write_text("current-boot\n", encoding="ascii")
+
+    with mock.patch.object(sandbox_popup, "SANDBOX_DIR", str(sandbox_dir)):
+        with mock.patch.object(sandbox_popup, "BOOT_ID_PATH", str(boot_id)):
+            assert sandbox_popup.prepare_restart_after_reboot()
+
+    assert not runroot.exists()
+    assert not runtime_tmp.exists()
+    assert (persistent_root / "keep").read_text(encoding="ascii") == "image data"
+    assert (instance_home / "keep").read_text(encoding="ascii") == "user data"
