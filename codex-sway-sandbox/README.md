@@ -66,7 +66,12 @@ confirms it is actually alive — a container left marked "running" or "paused"
 in podman's database while its process is dead is not handed back as if healthy.
 Instead the leftover is cleaned up (unpaused if needed, force-removed, its stale
 clipboard bridge cleared) and the container is recreated from the persistent
-`instances/<name>/` home and workspace, so no data is lost.
+`instances/<name>/` home and workspace, so persisted files are kept. Live
+process state inside the old container, including tmux sessions and running
+shell jobs, cannot be restored after the container is force-removed.
+New images include tmux-resurrect: tmux layout, pane working directories, pane
+contents, and supported commands are periodically saved under the persistent
+home and restored when the controller session is recreated after a restart.
 
 ## Layout
 

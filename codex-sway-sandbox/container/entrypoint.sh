@@ -21,6 +21,7 @@ export SANDBOX_VNC_LISTEN_PORT="${SANDBOX_VNC_LISTEN_PORT:-5900}"
 export SANDBOX_SSH_LISTEN_PORT="${SANDBOX_SSH_LISTEN_PORT:-2222}"
 export SANDBOX_SERVICE_LISTEN_ADDRESS="${SANDBOX_SERVICE_LISTEN_ADDRESS:-0.0.0.0}"
 export SANDBOX_CONTAINER_NAME="${SANDBOX_CONTAINER_NAME:-sandbox}"
+export TMUX_RESURRECT_DIR="${TMUX_RESURRECT_DIR:-$SANDBOX_DESKTOP_MANAGER_DIR/vendor/tmux-resurrect}"
 
 mkdir -p \
   "$XDG_RUNTIME_DIR" \
@@ -35,6 +36,9 @@ mkdir -p \
 chmod 700 "$XDG_RUNTIME_DIR" "$HOME/.ssh"
 
 cleanup() {
+  if [[ -n "${tmux_resurrect_autosave_pid:-}" ]]; then
+    kill "$tmux_resurrect_autosave_pid" 2>/dev/null || true
+  fi
   if [[ -n "${forge_relay_pid:-}" ]]; then
     kill "$forge_relay_pid" 2>/dev/null || true
   fi
@@ -159,6 +163,7 @@ PY
   cat >> "$HOME/.config/waybar/style.css" <<'EOF'
 
 /* Give the sandbox strip 10px more shoulder on each outer edge. */
+window#waybar.mainbar > box { min-width: 760px; }
 #workspaces { padding-left: 18px; }
 #tray { padding-right: 12px; }
 EOF
@@ -235,6 +240,47 @@ EOF
   fi
 }
 
+prepare_tmux_resurrect() {
+  local tmux_conf="$HOME/.tmux.conf"
+
+  if [[ ! -d "$TMUX_RESURRECT_DIR" ]]; then
+    return
+  fi
+
+  mkdir -p "$HOME/.tmux/resurrect"
+  touch "$tmux_conf"
+  if ! grep -Fq "sandbox tmux-resurrect defaults" "$tmux_conf"; then
+    cat >> "$tmux_conf" <<EOF
+
+# sandbox tmux-resurrect defaults
+set -g @resurrect-dir '~/.tmux/resurrect'
+set -g @resurrect-capture-pane-contents 'on'
+run-shell -b "$TMUX_RESURRECT_DIR/resurrect.tmux"
+EOF
+  fi
+}
+
+start_tmux_resurrect_autosave() {
+  if [[ ! -x "$TMUX_RESURRECT_DIR/scripts/save.sh" ]]; then
+    return
+  fi
+
+  (
+    while sleep "${SANDBOX_TMUX_RESURRECT_SAVE_INTERVAL:-300}"; do
+      tmux has-session >/dev/null 2>&1 || continue
+      target_session="$(tmux list-sessions -F '#{session_name}' 2>/dev/null | head -n 1)"
+      [[ -n "$target_session" ]] || continue
+      socket_path="$(tmux display-message -p -t "$target_session:" '#{socket_path}' 2>/dev/null || true)"
+      pane_id="$(tmux display-message -p -t "$target_session:" '#{pane_id}' 2>/dev/null || true)"
+      pane_id="${pane_id#%}"
+      [[ -n "$socket_path" && "$pane_id" =~ ^[0-9]+$ ]] || continue
+      TMUX="$socket_path,$$,$pane_id" "$TMUX_RESURRECT_DIR/scripts/save.sh" quiet \
+        >/tmp/sandbox-logs/tmux-resurrect-save.log 2>&1 || true
+    done
+  ) &
+  tmux_resurrect_autosave_pid=$!
+}
+
 start_sshd() {
   if [[ ! -f /tmp/ssh-host-keys/ssh_host_ed25519_key ]]; then
     return
@@ -256,6 +302,7 @@ prepare_headless_overlay
 prepare_audio_access
 prepare_ssh_access
 prepare_shell_profile
+prepare_tmux_resurrect
 
 case "$SANDBOX_PROFILE" in
   desktop-manager)
@@ -280,6 +327,7 @@ fi
 
 dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --fork --nopidfile
 start_sshd
+start_tmux_resurrect_autosave
 
 host_wl_socket=""
 for candidate in /run/host-wayland/*; do
