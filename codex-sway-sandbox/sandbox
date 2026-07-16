@@ -33,6 +33,15 @@ usage:
   ./sandbox kill [instance|all]   stop and remove a sandbox instance (or all of them)
   ./sandbox list                  list known sandbox instances
   ./sandbox logs [instance]       tail the container logs for an instance
+  ./sandbox view [instance]       sudo-authenticate and expose VNC on host loopback
+  ./sandbox view-stop [instance]  close the authenticated VNC forwarding session
+  ./sandbox devices discover      list host devices and stable identities
+  ./sandbox devices allow <id>    add an attached device to the host allowlist
+  ./sandbox devices list [name]   show exactly what one sandbox can see
+  ./sandbox devices grant <name> <id> <ro|rw|attach>
+                                   grant access and recreate the container
+  ./sandbox devices revoke <name> <id>
+                                   revoke access and recreate the container
   ./sandbox -h | --help           show this help
 
 options (apply to the create/reuse forms above):
@@ -41,34 +50,19 @@ options (apply to the create/reuse forms above):
   --web-port=<port>            host port for the noVNC web UI (default: auto-allocated)
   --vnc-port=<port>            host port for raw VNC (default: auto-allocated)
   --ssh-port=<port>            host port for SSH into the sandbox (default: auto-allocated)
-  --host-network                give the sandbox full host network access: host
-                                 network namespace, NET_RAW/NET_ADMIN, /dev/net/tun
-                                 (default)
-  --no-host-network             isolate the sandbox on Podman's NAT bridge instead,
-                                 without the extra network capabilities
-  --podman-userns=<mode>       podman --userns mode (default: keep-id)
-  --container-user=<uid:gid>   podman --user (default: 1000:1000)
   --no-ssh                     provision/start only, skip the interactive ssh
                                  session (prints instance=<name>); for scripting
   --audio                       pass through the host's PipeWire/PulseAudio
                                  socket (off by default)
-  --bluetooth                   pass through the host's system D-Bus so bluez
-                                 tools work (off by default; grants access to
-                                 the whole system bus, not just bluetooth)
-  --wifi                        pass through the host's NetworkManager over
-                                 system D-Bus, allowing nmcli and the Wi-Fi
-                                 popup to view/change host networks (off by default)
   --battery                     mount /sys/class/power_supply read-only, for
                                  battery/AC status (off by default)
+  --clipboard                   explicitly bridge a bounded text/image clipboard
+                                 between host and sandbox (off by default)
   --wine                        boot the Wine-enabled image variant, for
                                  running Windows GUI apps (off by default;
                                  build it first with `./scripts/build --wine`)
   --output=<name>               (attach only) host output to use, e.g. DP-1
                                  (default: the focused output)
-  --no-host-display             don't pass the host compositor's wayland
-                                 socket into the sandbox; disables native
-                                 './sandbox attach' for this container
-                                 (passthrough is on by default)
 EOF
 }
 
@@ -77,16 +71,11 @@ display_size_opt=""
 web_port_opt=""
 vnc_port_opt=""
 ssh_port_opt=""
-full_network_opt=""
-podman_userns_opt=""
-container_user_opt=""
 no_ssh_opt=""
 audio_opt=""
-bluetooth_opt=""
-wifi_opt=""
 battery_opt=""
+clipboard_opt=""
 wine_opt=""
-host_display_opt=""
 attach_output_opt=""
 args=()
 
@@ -102,20 +91,11 @@ while [[ $# -gt 0 ]]; do
     --vnc-port) vnc_port_opt="${2:?--vnc-port requires a value}"; shift 2 ;;
     --ssh-port=*) ssh_port_opt="${1#*=}"; shift ;;
     --ssh-port) ssh_port_opt="${2:?--ssh-port requires a value}"; shift 2 ;;
-    --host-network) full_network_opt=1; shift ;;
-    --no-host-network) full_network_opt=0; shift ;;
-    --podman-userns=*) podman_userns_opt="${1#*=}"; shift ;;
-    --podman-userns) podman_userns_opt="${2:?--podman-userns requires a value}"; shift 2 ;;
-    --container-user=*) container_user_opt="${1#*=}"; shift ;;
-    --container-user) container_user_opt="${2:?--container-user requires a value}"; shift 2 ;;
     --no-ssh) no_ssh_opt=1; shift ;;
     --audio) audio_opt=1; shift ;;
-    --bluetooth) bluetooth_opt=1; shift ;;
-    --wifi) wifi_opt=1; shift ;;
     --battery) battery_opt=1; shift ;;
+    --clipboard) clipboard_opt=1; shift ;;
     --wine) wine_opt=1; shift ;;
-    --no-host-display) host_display_opt=0; shift ;;
-    --host-display) host_display_opt=1; shift ;;
     --output=*) attach_output_opt="${1#*=}"; shift ;;
     --output) attach_output_opt="${2:?--output requires a value}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -131,16 +111,11 @@ set -- "${args[@]}"
 [[ -n "$web_port_opt" ]] && export SANDBOX_WEB_PORT="$web_port_opt"
 [[ -n "$vnc_port_opt" ]] && export SANDBOX_VNC_PORT="$vnc_port_opt"
 [[ -n "$ssh_port_opt" ]] && export SANDBOX_SSH_PORT="$ssh_port_opt"
-[[ -n "$full_network_opt" ]] && export SANDBOX_FULL_NETWORK="$full_network_opt"
-[[ -n "$podman_userns_opt" ]] && export SANDBOX_PODMAN_USERNS="$podman_userns_opt"
-[[ -n "$container_user_opt" ]] && export SANDBOX_CONTAINER_USER="$container_user_opt"
 [[ -n "$no_ssh_opt" ]] && export SANDBOX_NO_SSH=1
 [[ -n "$audio_opt" ]] && export SANDBOX_AUDIO=1
-[[ -n "$bluetooth_opt" ]] && export SANDBOX_BLUETOOTH=1
-[[ -n "$wifi_opt" ]] && export SANDBOX_WIFI=1
 [[ -n "$battery_opt" ]] && export SANDBOX_BATTERY=1
+[[ -n "$clipboard_opt" ]] && export SANDBOX_CLIPBOARD=1
 [[ -n "$wine_opt" ]] && export SANDBOX_WINE=1
-[[ -n "$host_display_opt" ]] && export SANDBOX_HOST_DISPLAY="$host_display_opt"
 [[ -n "$attach_output_opt" ]] && export SANDBOX_ATTACH_OUTPUT="$attach_output_opt"
 
 case "${1:-default}" in
@@ -168,6 +143,40 @@ case "${1:-default}" in
   logs)
     shift
     exec "$SCRIPT_DIR/logs" "${1:-default}"
+    ;;
+  view)
+    shift
+    exec "$SCRIPT_DIR/view" start "${1:-default}"
+    ;;
+  view-stop)
+    shift
+    exec "$SCRIPT_DIR/view" stop "${1:-default}"
+    ;;
+  devices)
+    shift
+    action="${1:-list}"
+    case "$action" in
+      discover)
+        exec "$SCRIPT_DIR/device-control" discover
+        ;;
+      allow)
+        exec "$SCRIPT_DIR/device-control" allow "${2:?device id required}"
+        ;;
+      list)
+        exec "$SCRIPT_DIR/device-control" list "${2:-default}"
+        ;;
+      grant)
+        name="${2:?instance required}"
+        "$SCRIPT_DIR/device-control" grant "$name" "${3:?device id required}" "${4:?mode required}"
+        exec "$SCRIPT_DIR/recreate" "$name"
+        ;;
+      revoke)
+        name="${2:?instance required}"
+        "$SCRIPT_DIR/device-control" revoke "$name" "${3:?device id required}"
+        exec "$SCRIPT_DIR/recreate" "$name"
+        ;;
+      *) echo "unknown devices action: $action" >&2; exit 1 ;;
+    esac
     ;;
   help)
     usage

@@ -12,16 +12,19 @@ DESKTOP_MANAGER_DIR="${DESKTOP_MANAGER_DIR:-$HOST_HOME/repos/desktop-manager}"
 # to clone a repo into a sandbox and let the agent push/open PRs.
 GIT_SERVER_SECRETS="${GIT_SERVER_SECRETS:-$HOST_HOME/repos/git-server/.secrets}"
 FORGE_HOST_URL="${FORGE_HOST_URL:-http://localhost:3000}"                       # reachable from the host
-FORGE_CONTAINER_URL="${FORGE_CONTAINER_URL:-http://host.containers.internal:3000}" # reachable from inside the sandbox
+FORGE_CONTAINER_URL="${FORGE_CONTAINER_URL:-http://127.0.0.1:31337}"            # per-instance broker inside the sandbox
 FORGE_OWNER="${FORGE_OWNER:-xeenoon}"
+SECURITY_VERSION=2
 GENERATED_DIR="$ROOT_DIR/generated"
 HOST_EXPLICIT_PACKAGES_FILE="$GENERATED_DIR/host-explicit-packages.txt"
 DESKTOP_MANAGER_PACKAGES_FILE="$GENERATED_DIR/desktop-manager-packages.txt"
+DESKTOP_MANAGER_EXPORT_DIR="$GENERATED_DIR/desktop-manager"
 FOREIGN_PACKAGES_DIR="$GENERATED_DIR/foreign-packages"
 PROJECT_PKG_CACHE="${PROJECT_PKG_CACHE:-$ROOT_DIR/.local/pacman/pkg}"
 PODMAN_ROOT="${PODMAN_ROOT:-$ROOT_DIR/.local/podman/root}"
 PODMAN_RUNROOT="${PODMAN_RUNROOT:-$ROOT_DIR/.local/podman/runroot}"
 PODMAN_XDG_RUNTIME_DIR="${PODMAN_XDG_RUNTIME_DIR:-$ROOT_DIR/.local/podman/xdg-runtime}"
+PODMAN_BOOT_ID_FILE="$PODMAN_XDG_RUNTIME_DIR/boot-id"
 PACKAGE_SKIP=(
   amd-ucode
   efibootmgr
@@ -31,8 +34,18 @@ PACKAGE_SKIP=(
   zram-generator
 )
 
+current_boot_id="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)"
+recorded_boot_id="$(cat "$PODMAN_BOOT_ID_FILE" 2>/dev/null || true)"
+if [[ -n "$recorded_boot_id" && -n "$current_boot_id" \
+    && "$recorded_boot_id" != "$current_boot_id" ]]; then
+  rm -rf "$PODMAN_RUNROOT" "$PODMAN_XDG_RUNTIME_DIR"
+fi
 mkdir -p "$PODMAN_ROOT" "$PODMAN_RUNROOT" "$PODMAN_XDG_RUNTIME_DIR"
 chmod 700 "$PODMAN_XDG_RUNTIME_DIR"
+if [[ -n "$current_boot_id" ]]; then
+  printf '%s\n' "$current_boot_id" > "$PODMAN_BOOT_ID_FILE"
+  chmod 600 "$PODMAN_BOOT_ID_FILE"
+fi
 
 podman_cmd() {
   env XDG_RUNTIME_DIR="$PODMAN_XDG_RUNTIME_DIR" \
@@ -63,25 +76,11 @@ container_responsive() {
     exec "$container_name" true >/dev/null 2>&1
 }
 
-full_network_enabled() {
-  case "${SANDBOX_FULL_NETWORK:-1}" in
-    0|false|False|FALSE|no|No|NO|off|Off|OFF)
-      return 1
-      ;;
-  esac
-  return 0
-}
-
 sandbox_network_mode() {
-  if [[ -n "${SANDBOX_NETWORK:-}" ]]; then
-    printf '%s\n' "$SANDBOX_NETWORK"
-    return
-  fi
-  if full_network_enabled; then
-    printf '%s\n' host
-    return
-  fi
-  printf '%s\n' ''
+  # Podman 6 removed slirp4netns. pasta's --no-map-gw is the equivalent
+  # isolation control: the namespace gateway is not translated back to the
+  # host, so services bound to host loopback remain unreachable.
+  printf '%s\n' 'pasta:--no-map-gw'
 }
 
 # Opt-in host device passthrough. Unlike networking, none of these are needed
@@ -100,14 +99,6 @@ audio_enabled() {
   truthy "${SANDBOX_AUDIO:-}"
 }
 
-bluetooth_enabled() {
-  truthy "${SANDBOX_BLUETOOTH:-}"
-}
-
-wifi_enabled() {
-  truthy "${SANDBOX_WIFI:-}"
-}
-
 battery_enabled() {
   truthy "${SANDBOX_BATTERY:-}"
 }
@@ -116,26 +107,7 @@ wine_enabled() {
   truthy "${SANDBOX_WINE:-}"
 }
 
-# Host wayland socket passthrough for native `./sandbox attach` (a real
-# window on a host monitor, no VNC). On by default, like networking; opt out
-# with --no-host-display / SANDBOX_HOST_DISPLAY=0.
-host_display_enabled() {
-  case "${SANDBOX_HOST_DISPLAY:-1}" in
-    0|false|False|FALSE|no|No|NO|off|Off|OFF)
-      return 1
-      ;;
-  esac
-  return 0
-}
-
 container_forge_url() {
-  local network_mode
-
-  network_mode="$(sandbox_network_mode)"
-  if [[ "$network_mode" == "host" ]]; then
-    printf '%s\n' "$FORGE_HOST_URL"
-    return
-  fi
   printf '%s\n' "$FORGE_CONTAINER_URL"
 }
 
@@ -146,7 +118,12 @@ container_name() {
 
 instance_dir() {
   local instance_name="${1:-default}"
+  validate_instance_name "$instance_name" >/dev/null
   printf '%s/instances/%s' "$ROOT_DIR" "$instance_name"
+}
+
+validate_instance_name() {
+  "$ROOT_DIR/scripts/instance-state" validate-name "$1"
 }
 
 instance_meta_dir() {
@@ -174,13 +151,15 @@ reset_stale_container() {
 
   if [[ -n "$instance_name" ]]; then
     "$ROOT_DIR/scripts/clipboard" stop "$instance_name" >/dev/null 2>&1 || true
+    "$ROOT_DIR/scripts/view" stop "$instance_name" >/dev/null 2>&1 || true
+    "$ROOT_DIR/scripts/host-broker" stop "$instance_name" >/dev/null 2>&1 || true
     rm -f "$(instance_meta_dir "$instance_name")/clipboard-sync.pid"
   fi
 }
 
 instance_env_path() {
   local instance_name="${1:-default}"
-  printf '%s/instance.env' "$(instance_meta_dir "$instance_name")"
+  printf '%s/instance.json' "$(instance_meta_dir "$instance_name")"
 }
 
 ensure_generated_dirs() {
@@ -194,7 +173,8 @@ prepare_build_package_cache() {
   host_pkg_cache="${HOST_PKG_CACHE:-/var/cache/pacman/pkg}"
   if [[ ! -d "$host_pkg_cache" ]]; then
     chmod 1777 "$PROJECT_PKG_CACHE"
-    find "$PROJECT_PKG_CACHE" -mindepth 1 -maxdepth 1 -type d -name 'download-*' -exec rm -rf {} +
+    podman_cmd unshare find "$PROJECT_PKG_CACHE" -mindepth 1 -maxdepth 1 \
+      -type d -name 'download-*' -exec rm -rf {} +
     return
   fi
 
@@ -208,6 +188,8 @@ prepare_build_package_cache() {
   # Keep the cache directory sticky+writable and package files world-readable so
   # pacman can both reuse and extend this cache across builds.
   chmod 1777 "$PROJECT_PKG_CACHE"
+  podman_cmd unshare find "$PROJECT_PKG_CACHE" -mindepth 1 -maxdepth 1 \
+    -type d -name 'download-*' -exec rm -rf {} +
   find "$PROJECT_PKG_CACHE" -mindepth 1 -maxdepth 1 -type d -exec chmod 1777 {} + 2>/dev/null || true
   find "$PROJECT_PKG_CACHE" -maxdepth 1 -type f \
     \( -name '*.pkg.tar.*' -o -name '*.db' -o -name '*.db.sig' -o -name '*.files' -o -name '*.files.sig' \) \
@@ -236,6 +218,15 @@ sync_build_context() {
   rm -f "$filtered_file"
   grep -vxF 'poweralertd' "$DESKTOP_MANAGER_DIR/arch-packages.txt" > "$DESKTOP_MANAGER_PACKAGES_FILE"
 
+  # Export the current contents of tracked files only. The live worktree can
+  # contain ignored credentials (notably .env), histories and editor state and
+  # must never be mounted or sent into the image wholesale.
+  rm -rf "$DESKTOP_MANAGER_EXPORT_DIR"
+  mkdir -p "$DESKTOP_MANAGER_EXPORT_DIR"
+  git -C "$DESKTOP_MANAGER_DIR" ls-files -z \
+    | tar -C "$DESKTOP_MANAGER_DIR" --null -T - -cf - \
+    | tar -C "$DESKTOP_MANAGER_EXPORT_DIR" -xf -
+
   rm -f "$FOREIGN_PACKAGES_DIR"/*.pkg.tar.zst
   local_packages=(
     "$HOST_HOME/repos/vendor/jlink/jlink-software-and-documentation-65:9.40-1-x86_64.pkg.tar.zst"
@@ -253,7 +244,90 @@ ensure_instance_layout() {
   local instance_name="${1:-default}"
   local base_dir
   base_dir="$(instance_dir "$instance_name")"
-  mkdir -p "$base_dir/home" "$base_dir/workspace" "$base_dir/meta" "$base_dir/ssh"
+  mkdir -p "$base_dir/home" "$base_dir/workspace" "$base_dir/meta" "$base_dir/ssh" \
+    "$base_dir/meta/seed-auth" "$base_dir/meta/control"
+  chmod 700 "$base_dir" "$base_dir/meta" "$base_dir/ssh" \
+    "$base_dir/meta/seed-auth" "$base_dir/meta/control"
+}
+
+prepare_instance_auth_seed() {
+  local instance_name="${1:-default}"
+  local seed_dir
+  local name email
+  seed_dir="$(instance_meta_dir "$instance_name")/seed-auth"
+  mkdir -p "$seed_dir"
+  chmod 700 "$seed_dir"
+  rm -f "$seed_dir/auth.json" "$seed_dir/claude-credentials.json" \
+    "$seed_dir/claude-identity.json" "$seed_dir/gitconfig"
+
+  if [[ -f "$HOST_HOME/.codex/auth.json" ]]; then
+    install -m 600 "$HOST_HOME/.codex/auth.json" "$seed_dir/auth.json"
+  fi
+  if [[ -f "$HOST_HOME/.claude/.credentials.json" ]]; then
+    install -m 600 "$HOST_HOME/.claude/.credentials.json" "$seed_dir/claude-credentials.json"
+  fi
+  if [[ -f "$HOST_HOME/.claude.json" ]]; then
+    python3 - "$HOST_HOME/.claude.json" "$seed_dir/claude-identity.json" <<'PY'
+import json
+import os
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    source = json.load(stream)
+identity = {key: source[key] for key in ("userID", "oauthAccount") if key in source}
+identity["hasCompletedOnboarding"] = True
+temporary = sys.argv[2] + ".tmp"
+with open(temporary, "w", encoding="utf-8") as stream:
+    json.dump(identity, stream)
+    stream.write("\n")
+os.chmod(temporary, 0o600)
+os.replace(temporary, sys.argv[2])
+PY
+  fi
+
+  name="$(git config --global --get user.name 2>/dev/null || true)"
+  email="$(git config --global --get user.email 2>/dev/null || true)"
+  if [[ -n "$name" || -n "$email" ]]; then
+    : > "$seed_dir/gitconfig"
+    [[ -n "$name" ]] && git config --file "$seed_dir/gitconfig" user.name "$name"
+    [[ -n "$email" ]] && git config --file "$seed_dir/gitconfig" user.email "$email"
+    chmod 600 "$seed_dir/gitconfig"
+  fi
+}
+
+scrub_instance_remote_credentials() {
+  local instance_name="${1:-default}"
+  local workspace config repo remote url sanitized
+  workspace="$(instance_dir "$instance_name")/workspace"
+  [[ -d "$workspace" ]] || return 0
+  while IFS= read -r -d '' config; do
+    repo="${config%/.git/config}"
+    while IFS= read -r remote; do
+      [[ -n "$remote" ]] || continue
+      url="$(git -C "$repo" remote get-url "$remote" 2>/dev/null || true)"
+      sanitized="$(python3 - "$url" <<'PY'
+import sys
+from urllib.parse import urlsplit, urlunsplit
+
+value = sys.argv[1]
+try:
+    parsed = urlsplit(value)
+    if parsed.scheme not in {"http", "https"} or "@" not in parsed.netloc:
+        print(value)
+    else:
+        host = parsed.hostname or ""
+        if parsed.port:
+            host += f":{parsed.port}"
+        print(urlunsplit((parsed.scheme, host, parsed.path, parsed.query, parsed.fragment)))
+except ValueError:
+    print(value)
+PY
+)"
+      if [[ "$sanitized" != "$url" ]]; then
+        git -C "$repo" remote set-url "$remote" "$sanitized"
+      fi
+    done < <(git -C "$repo" remote 2>/dev/null || true)
+  done < <(find "$workspace" -type f -path '*/.git/config' -print0 2>/dev/null)
 }
 
 # True when something on the host is already listening on the port. Sandboxes
@@ -275,7 +349,7 @@ port_in_use() {
 # aren't listening, so a pure port_in_use probe would hand their ports out
 # again and the two containers would then collide when both run.
 instance_recorded_ports() {
-  sed -n 's/^\(WEB\|VNC\|SSH\)_PORT=//p' "$ROOT_DIR"/instances/*/meta/instance.env 2>/dev/null || true
+  "$ROOT_DIR/scripts/instance-state" ports "$ROOT_DIR/instances"
 }
 
 next_free_port() {
@@ -307,21 +381,15 @@ ensure_instance_env() {
 
   ensure_instance_layout "$instance_name"
   env_path="$(instance_env_path "$instance_name")"
+  "$ROOT_DIR/scripts/instance-state" migrate \
+    "$env_path" "$(instance_meta_dir "$instance_name")/instance.env"
   if [[ -f "$env_path" ]]; then
     return
   fi
 
   read -r web_port vnc_port ssh_port < <(allocate_default_ports)
-  cat > "$env_path" <<EOF
-INSTANCE_NAME=$instance_name
-CONTAINER_NAME=$(container_name "$instance_name")
-WEB_PORT=$web_port
-VNC_PORT=$vnc_port
-SSH_PORT=$ssh_port
-DISPLAY_SIZE=1600x900
-PROFILE=desktop-manager
-SHM_SIZE=auto
-EOF
+  "$ROOT_DIR/scripts/instance-state" init \
+    "$env_path" "$instance_name" "$web_port" "$vnc_port" "$ssh_port"
 }
 
 load_instance_env() {
@@ -330,18 +398,16 @@ load_instance_env() {
 
   ensure_instance_env "$instance_name"
   env_path="$(instance_env_path "$instance_name")"
-  # shellcheck disable=SC1090
-  source "$env_path"
-  # Instances created before SHM_SIZE existed have no entry in their env file.
-  # Podman's 64m default is too small for Chromium/Electron (a single page load
-  # exhausts it and the GPU process dies with SIGTRAP), so default it here.
-  SHM_SIZE="${SHM_SIZE:-auto}"
+  while IFS= read -r -d '' key && IFS= read -r -d '' value; do
+    printf -v "$key" '%s' "$value"
+  done < <("$ROOT_DIR/scripts/instance-state" export "$env_path")
   SANDBOX_AUDIO="${SANDBOX_AUDIO:-${AUDIO:-0}}"
   SANDBOX_BLUETOOTH="${SANDBOX_BLUETOOTH:-${BLUETOOTH:-0}}"
   SANDBOX_WIFI="${SANDBOX_WIFI:-${WIFI:-0}}"
   SANDBOX_BATTERY="${SANDBOX_BATTERY:-${BATTERY:-0}}"
   SANDBOX_WINE="${SANDBOX_WINE:-${WINE:-0}}"
-  SANDBOX_HOST_DISPLAY="${SANDBOX_HOST_DISPLAY:-${HOST_DISPLAY:-1}}"
+  SANDBOX_HOST_DISPLAY="${SANDBOX_HOST_DISPLAY:-${HOST_DISPLAY:-0}}"
+  SANDBOX_CLIPBOARD="${SANDBOX_CLIPBOARD:-${CLIPBOARD:-0}}"
 }
 
 # Translate an instance's SHM_SIZE setting into a concrete value for podman's
@@ -365,22 +431,22 @@ save_instance_env() {
   local instance_name="${1:-default}"
   local env_path
   env_path="$(instance_env_path "$instance_name")"
-  cat > "$env_path" <<EOF
-INSTANCE_NAME=$INSTANCE_NAME
-CONTAINER_NAME=$CONTAINER_NAME
-WEB_PORT=$WEB_PORT
-VNC_PORT=$VNC_PORT
-SSH_PORT=$SSH_PORT
-DISPLAY_SIZE=$DISPLAY_SIZE
-PROFILE=$PROFILE
-SHM_SIZE=$SHM_SIZE
-AUDIO=${SANDBOX_AUDIO:-0}
-BLUETOOTH=${SANDBOX_BLUETOOTH:-0}
-WIFI=${SANDBOX_WIFI:-0}
-BATTERY=${SANDBOX_BATTERY:-0}
-WINE=${SANDBOX_WINE:-0}
-HOST_DISPLAY=${SANDBOX_HOST_DISPLAY:-1}
-EOF
+  "$ROOT_DIR/scripts/instance-state" write "$env_path" \
+    "INSTANCE_NAME=$INSTANCE_NAME" \
+    "CONTAINER_NAME=$CONTAINER_NAME" \
+    "WEB_PORT=$WEB_PORT" \
+    "VNC_PORT=$VNC_PORT" \
+    "SSH_PORT=$SSH_PORT" \
+    "DISPLAY_SIZE=$DISPLAY_SIZE" \
+    "PROFILE=$PROFILE" \
+    "SHM_SIZE=$SHM_SIZE" \
+    "AUDIO=${SANDBOX_AUDIO:-0}" \
+    "BLUETOOTH=${SANDBOX_BLUETOOTH:-0}" \
+    "WIFI=${SANDBOX_WIFI:-0}" \
+    "BATTERY=${SANDBOX_BATTERY:-0}" \
+    "WINE=${SANDBOX_WINE:-0}" \
+    "HOST_DISPLAY=${SANDBOX_HOST_DISPLAY:-0}" \
+    "CLIPBOARD=${SANDBOX_CLIPBOARD:-0}"
 }
 
 ensure_instance_keys() {
@@ -400,9 +466,23 @@ ensure_instance_keys() {
   if [[ ! -f "$host_key" ]]; then
     generate_ssh_keypair "$host_key"
   fi
-
   chmod 600 "$client_key" "$host_key"
   chmod 644 "$client_key.pub" "$host_key.pub"
+}
+
+prepare_instance_vnc_config() {
+  local instance_name="${1:-default}"
+  local config_path
+  config_path="$(instance_meta_dir "$instance_name")/wayvnc.conf"
+  # Do not pass a host credential into a server controlled by container root.
+  # WayVNC is not published; host sudo gates the only SSH forwarding path.
+  cat > "$config_path.tmp" <<EOF
+address=0.0.0.0
+port=$VNC_PORT
+enable_auth=false
+EOF
+  chmod 600 "$config_path.tmp"
+  mv -f "$config_path.tmp" "$config_path"
 }
 
 generate_ssh_keypair() {

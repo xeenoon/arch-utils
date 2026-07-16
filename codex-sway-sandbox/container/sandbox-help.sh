@@ -10,13 +10,11 @@ case "${1:-}" in
   -h|--help|"") ;;
   detach)
     # The home dir is bind-mounted from the host, so this flag file is
-    # visible to the host-side attach watcher (scripts/attach), which closes
-    # the monitor viewer and restores the display size. The sandbox itself
-    # keeps running, and the browser/noVNC view stays available.
+    # visible to the host-side attach watcher, which closes the monitor viewer.
     mkdir -p "$HOME/.sandbox"
     : > "$HOME/.sandbox/detach-request"
     echo "detach requested: if this sandbox is on a host monitor, it will be released in a moment."
-    echo "the sandbox keeps running, and the browser view (sandbox-url) turns back on."
+    echo "the sandbox keeps running."
     exit 0
     ;;
   session)
@@ -47,12 +45,10 @@ cat <<'EOF'
 Commands available inside this sandbox:
 
   sandbox --help       show this list
-  sandbox detach       release the host monitor this sandbox is shown on and
-                        turn the browser view back on (after ./sandbox attach
-                        on the host; the sandbox keeps running)
+  sandbox detach       release the host monitor viewer (after host attach)
   sandbox session pause detach and pause this sandbox session
   sandbox session close detach and remove this sandbox session
-  sandbox-url          print this instance's browser=/vnc=/ssh= URLs
+  sandbox-url          print view endpoints (VNC requires host sudo unlock)
   close                 kill this sandbox and remove the instance
   ui --help             semantic desktop automation: inspect widgets by
                          role/label, click/type/drag/wait on them, and record

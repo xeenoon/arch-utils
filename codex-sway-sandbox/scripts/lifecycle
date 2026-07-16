@@ -36,6 +36,7 @@ case "$ACTION" in
     # Detach while SSH is still responsive; attach cleanup cannot move the
     # desktop back to HEADLESS-1 after the container has been frozen.
     "$SCRIPT_DIR/attach" detach "$NAME" >/dev/null 2>&1 || true
+    "$SCRIPT_DIR/view" stop "$NAME" >/dev/null 2>&1 || true
     podman_cmd pause "$CONTAINER_NAME" >/dev/null
     echo "paused=$NAME"
     ;;
@@ -47,7 +48,9 @@ case "$ACTION" in
     [[ "$STATUS" == "paused" ]] \
       || { echo "sandbox '$NAME' stopped unsafely and cannot be resumed" >&2; exit 1; }
     podman_cmd unpause "$CONTAINER_NAME" >/dev/null
-    "$SCRIPT_DIR/clipboard" start "$NAME"
+    if truthy "${SANDBOX_CLIPBOARD:-0}"; then
+      "$SCRIPT_DIR/clipboard" start "$NAME"
+    fi
     "$SCRIPT_DIR/session-control" start "$NAME"
     echo "running=$NAME"
     ;;

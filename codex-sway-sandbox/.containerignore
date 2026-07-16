@@ -1,0 +1,9 @@
+.git
+.local
+instances
+proof
+examples
+generated/desktop-manager/.env
+generated/desktop-manager/.git
+**/__pycache__
+**/.pytest_cache

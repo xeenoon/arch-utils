@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+source "$SCRIPT_DIR/common.sh"
+
+NAME="${1:?usage: recreate <instance>}"
+load_instance_env "$NAME"
+"$SCRIPT_DIR/attach" detach "$NAME" >/dev/null 2>&1 || true
+"$SCRIPT_DIR/clipboard" stop "$NAME" >/dev/null 2>&1 || true
+"$SCRIPT_DIR/view" stop "$NAME" >/dev/null 2>&1 || true
+"$SCRIPT_DIR/host-broker" stop "$NAME" >/dev/null 2>&1 || true
+podman_cmd rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
+exec "$SCRIPT_DIR/start" "$NAME"

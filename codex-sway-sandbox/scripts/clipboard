@@ -61,7 +61,10 @@ bridge_pid() {
 bridge_running() {
   local pid
   pid="$(bridge_pid)"
-  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  [[ -r "/proc/$pid/cmdline" ]] || return 1
+  tr '\0' ' ' < "/proc/$pid/cmdline" | grep -Fq "$0 __run-loop $NAME" \
+    && kill -0 "$pid" 2>/dev/null
 }
 
 choose_mime() {
@@ -69,19 +72,13 @@ choose_mime() {
   # Prefer the interoperable representation of each clipboard category.
   # wl-copy adds the standard text aliases when given a text MIME type.
   for candidate in \
-    'image/png' 'image/jpeg' 'image/webp' 'image/gif' \
-    'text/uri-list' 'text/plain;charset=utf-8' 'text/plain' 'UTF8_STRING'; do
+    'image/png' 'image/jpeg' \
+    'text/plain;charset=utf-8' 'text/plain' 'UTF8_STRING'; do
     grep -Fxq "$candidate" <<<"$types" && {
       printf '%s\n' "$candidate"
       return 0
     }
   done
-  while IFS= read -r candidate; do
-    case "$candidate" in
-      ''|SAVE_TARGETS|TARGETS|MULTIPLE|TIMESTAMP) ;;
-      *) printf '%s\n' "$candidate"; return 0 ;;
-    esac
-  done <<<"$types"
   return 1
 }
 
@@ -93,7 +90,7 @@ local_signature() {
   local types mime hash
   types="$(wl-paste --list-types 2>/dev/null)" || return 1
   mime="$(choose_mime "$types")" || return 1
-  hash="$(wl-paste --no-newline --type "$mime" 2>/dev/null | sha256sum | cut -d ' ' -f1)" || return 1
+  hash="$(wl-paste --no-newline --type "$mime" 2>/dev/null | head -c 16777216 | sha256sum | cut -d ' ' -f1)" || return 1
   printf '%s\t%s\n' "$mime" "$hash"
 }
 
@@ -104,7 +101,7 @@ remote_signature() {
   mime="$(choose_mime "$types")" || return 1
   quoted="$(quote_remote "$mime")"
   hash="$(ssh "${ssh_opts[@]}" sandbox@127.0.0.1 \
-    "set -o pipefail; wl-paste --no-newline --type $quoted 2>/dev/null | sha256sum | cut -d ' ' -f1" \
+    "set -o pipefail; wl-paste --no-newline --type $quoted 2>/dev/null | head -c 16777216 | sha256sum | cut -d ' ' -f1" \
     2>/dev/null)" || return 1
   printf '%s\t%s\n' "$mime" "$hash"
 }
@@ -117,7 +114,7 @@ copy_local_to_remote() {
   local mime quoted
   mime="$(signature_mime "$1")"
   quoted="$(quote_remote "$mime")"
-  wl-paste --no-newline --type "$mime" 2>/dev/null \
+  wl-paste --no-newline --type "$mime" 2>/dev/null | head -c 16777216 \
     | ssh "${ssh_opts[@]}" sandbox@127.0.0.1 \
       "tmp=\$(mktemp) || exit 1; cat >\"\$tmp\"; \
        nohup bash -c 'wl-copy --type \"\$1\" <\"\$2\"; rm -f \"\$2\"' \
@@ -129,7 +126,7 @@ copy_remote_to_local() {
   mime="$(signature_mime "$1")"
   quoted="$(quote_remote "$mime")"
   ssh "${ssh_opts[@]}" sandbox@127.0.0.1 \
-    "wl-paste --no-newline --type $quoted 2>/dev/null" 2>/dev/null \
+    "wl-paste --no-newline --type $quoted 2>/dev/null | head -c 16777216" 2>/dev/null \
     | wl-copy --type "$mime"
 }
 

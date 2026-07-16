@@ -18,6 +18,8 @@ if [[ "$NAME" == "all" ]]; then
         # removing the container/instance dir, the whole point of `kill`.
         "$SCRIPT_DIR/attach" detach "$instance" >/dev/null 2>&1 || true
         "$SCRIPT_DIR/clipboard" stop "$instance" || true
+        "$SCRIPT_DIR/view" stop "$instance" || true
+        "$SCRIPT_DIR/host-broker" stop "$instance" || true
         rm -rf "$(instance_dir "$instance")"
       done
   exit 0
@@ -26,5 +28,7 @@ fi
 load_instance_env "$NAME"
 "$SCRIPT_DIR/attach" detach "$NAME" >/dev/null 2>&1 || true
 "$SCRIPT_DIR/clipboard" stop "$NAME" || true
+"$SCRIPT_DIR/view" stop "$NAME" || true
+"$SCRIPT_DIR/host-broker" stop "$NAME" || true
 podman_cmd rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
 rm -rf "$(instance_dir "$NAME")"
