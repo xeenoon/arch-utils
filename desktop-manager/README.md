@@ -11,26 +11,27 @@ together.
 - repo root: popup runtime, session restore code, Chromium native-host tooling, tests, and vendored `tmux-resurrect`.
 - `assets/`: wallpaper assets referenced by the installed config.
 
-## Deploy
+## Build
 
 ```bash
-./deploy.sh
+./build.sh
 ```
 
 To also install the Arch packages this setup expects:
 
 ```bash
-./deploy.sh --install-packages
+./build.sh --install-packages
 ```
 
-`deploy.sh` renders repo-path placeholders into the installed configs, backs up
+`build.sh` validates the repo, renders repo-path placeholders into the installed configs, backs up
 any replaced files under `~/.local/state/desktop-manager/backups/`, and
-validates the generated sway/waybar configs when those tools are available.
+validates the generated sway/waybar configs when those tools are available. It
+also refreshes the live popup daemon and Waybar.
 
 ### Session restore is opt-in
 
 The experimental Chromium/tmux/Sway session-restore stack is **off by default**.
-A plain `./deploy.sh` gives a clean desktop: `$mod+Return` opens a plain Foot
+A plain `./build.sh` gives a clean desktop: `$mod+Return` opens a plain Foot
 terminal, `$browser` is plain Chromium, nothing is relaunched at Sway start, and
 the power menu still shows the "reconstruct"/hibernate actions but they error out
 instead of running.
@@ -38,13 +39,13 @@ instead of running.
 To develop against the full stack, opt in:
 
 ```bash
-./deploy.sh --session-restore
+./build.sh --session-restore
 ```
 
 That wires up the tmux terminal launcher, the Chromium checkpoint extension +
 native host, the one-shot restorer at Sway start, and makes the power-menu
 restore actions functional. The flag writes a sentinel at
-`~/.local/state/desktop-manager/session-restore.enabled`; redeploying without the
+`~/.local/state/desktop-manager/session-restore.enabled`; rerunning without the
 flag removes it and returns to the clean desktop. Restore only ever replays the
 immediately previous session — stale rolling caches from an earlier boot are
 discarded, not resurrected.
@@ -52,13 +53,13 @@ discarded, not resurrected.
 It also refreshes the stable symlink at
 `~/.local/share/desktop-manager/current` and renders the live configs against
 that path instead of the raw checkout location. If this repo moves, rerun
-`./deploy.sh` once to refresh the symlink.
+`./build.sh` once to refresh the symlink.
 
 ## Notes
 
 - The KeePass popup (leftmost tray icon) reads `~/.config/keepass-popup.json`
   for which `.kdbx` to open, which tag marks "quick access" entries, how many
-  to show, and the clipboard-clear timeout. `deploy.sh` points it at a bundled
+  to show, and the clipboard-clear timeout. `build.sh` points it at a bundled
   demo vault (`assets/keepass/dummy.kdbx`, master password `demo1234`) the
   first time it runs — edit the config to point at your real database. The
   popup only ever reads the vault (via `keepassxc-cli export`/`clip`); it has
