@@ -10,6 +10,6 @@
     {"wait": "button:Unmount"},
     {"assert": "label:Mounted FIELD_LOGS"},
     {"click": "button:Monitor"},
-    {"wait": "label:Demo: read-only tmux monitor for /dev/ttyACM0"}
+    {"wait": "label:Read-only tmux monitor for /dev/ttyACM0"}
   ]
 }

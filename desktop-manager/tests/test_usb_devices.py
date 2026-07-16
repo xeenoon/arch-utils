@@ -42,9 +42,36 @@ def test_storage_discovery_only_offers_filesystems_for_mounting():
     with mock.patch("usb_devices.subprocess.run", return_value=result):
         devices = usb_devices.discover_storage()
     assert [(item.devnode, item.mountable, item.mounted) for item in devices] == [
-        ("/dev/sdb", False, False),
         ("/dev/sdb1", True, True),
     ]
+    assert [item.name for item in devices] == ["LOGS"]
+
+
+def test_generic_usb_rows_keep_the_device_product_name(tmp_path: Path):
+    device = tmp_path / "4-1"
+    device.mkdir()
+    (device / "idVendor").write_text("0781\n", encoding="ascii")
+    (device / "idProduct").write_text("5581\n", encoding="ascii")
+    (device / "product").write_text("Ultra\n", encoding="ascii")
+    (device / "manufacturer").write_text("SanDisk\n", encoding="ascii")
+
+    result = usb_devices.discover_usb(tmp_path)
+
+    assert len(result) == 1
+    assert result[0].name == "Ultra"
+
+
+def test_mass_storage_usb_hardware_entry_is_hidden(tmp_path: Path):
+    device = tmp_path / "4-1"
+    interface = tmp_path / "4-1:1.0"
+    device.mkdir()
+    interface.mkdir()
+    (device / "idVendor").write_text("0781\n", encoding="ascii")
+    (device / "idProduct").write_text("5581\n", encoding="ascii")
+    (device / "product").write_text("Ultra\n", encoding="ascii")
+    (interface / "bInterfaceClass").write_text("08\n", encoding="ascii")
+
+    assert usb_devices.discover_usb(tmp_path) == []
 
 
 def test_serial_monitor_opens_target_read_only():
