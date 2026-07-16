@@ -4,7 +4,7 @@ This gives you a reusable `sway` desktop sandbox inside Podman with:
 
 - one headless `sway` output
 - sudo-gated browser access through `noVNC`
-- monitor-filling TigerVNC attach on explicitly granted host outputs
+- monitor-filling local Wayland attach on host outputs
 - `wtype` (keyboard) and `wlpointer` (cursor/clicks) for scripting the headless seat
 - SSH or local exec access to the sandbox shell
 - an explicit, size-bounded text/image clipboard bridge (`--clipboard`)
@@ -218,18 +218,17 @@ time a container starts.
 
 Rootless device cgroups cannot enforce read-only I/O to character devices, so
 serial, camera, and raw USB grants deliberately offer only `rw`. Storage offers
-enforced `ro` or `rw`, and monitors use `attach`. Storage grants mount only the
+enforced `ro` or `rw`. Storage grants mount only the
 already-mounted filesystem beneath `/media`, with `nodev,nosuid,noexec`. The
 device dropdown from desktop-manager reads only the sanitized grant manifest;
 raw USB, tty, video, and DRM sysfs inventories are masked.
 
-To use a granted monitor, authenticate and open a host TigerVNC window. The
-viewer has host clipboard integration disabled and the sandbox never receives
-the host Wayland socket:
+To attach a sandbox to a host monitor, the launcher asks the sandbox's nested
+Sway to create a Wayland output on the local host compositor, moves the sandbox
+workspaces onto it, and fullscreens that native host window. This is local
+desktop access, so it does not use the sudo-gated VNC tunnel or monitor grants:
 
 ```bash
-./sandbox devices allow monitor:DP-1
-./sandbox devices grant claude-test monitor:DP-1 attach
 ./sandbox attach --output=DP-1 claude-test
 ./sandbox detach claude-test
 ```
@@ -313,6 +312,13 @@ hand over any UI action sequence they develop as such a flow test case —
 The `skills/ui-tooling/` skill contains the complete agent workflow;
 `examples/ui-demo/tooling-flow.json` and `test-profiler-timing.py` demonstrate
 pixel assertions, bounded profiling, and cross-process timing accuracy.
+The image bakes that skill into
+`/usr/local/share/codex-sway-sandbox/skills/ui-tooling`; container startup
+seeds it into `/home/sandbox/.codex/skills/ui-tooling` so Codex advertises it
+in sandbox sessions, even though `/home/sandbox` is a persistent bind mount.
+The `ui` and `ui-vision` commands are symlinks to readable source under
+`/usr/local/share/codex-sway-sandbox/`, so agents can inspect the implementation
+as well as run the tools.
 
 Underneath sit the raw injectors, also usable directly: `wlpointer` for
 pointer motion/clicks/**drags**/scroll through

@@ -58,6 +58,12 @@ CONTAINER_USER=1000:1000
 NETWORK_MODE="$(sandbox_network_mode)"
 SERVICE_LISTEN_ADDRESS=0.0.0.0
 TARGET_IMAGE="$IMAGE_NAME"
+HOST_XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+if [[ -n "${WAYLAND_DISPLAY:-}" && "$WAYLAND_DISPLAY" = /* ]]; then
+  HOST_WAYLAND_SOCKET="$WAYLAND_DISPLAY"
+else
+  HOST_WAYLAND_SOCKET="$HOST_XDG_RUNTIME_DIR/${WAYLAND_DISPLAY:-wayland-0}"
+fi
 if wine_enabled; then
   TARGET_IMAGE="$WINE_IMAGE_NAME"
   if ! podman_cmd image exists "$TARGET_IMAGE"; then
@@ -103,6 +109,10 @@ mount_args=(
   --volume "$HOST_KEY.pub:/run/sandbox-ssh/host_ed25519_key.pub:ro"
   --volume "$INSTANCE_DIR/meta/wayvnc.conf:/run/sandbox-vnc/config:ro"
 )
+
+if [[ -S "$HOST_WAYLAND_SOCKET" ]]; then
+  mount_args+=(--volume "$HOST_WAYLAND_SOCKET:/run/host-wayland/wayland-host")
+fi
 
 broker_started=0
 cleanup_failed_start() {

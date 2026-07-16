@@ -115,6 +115,17 @@ seed_agent_auth() {
   fi
 }
 
+seed_codex_builtin_skills() {
+  local source="/usr/local/share/codex-sway-sandbox/skills/ui-tooling"
+  local target="$HOME/.codex/skills/ui-tooling"
+
+  if [[ -d "$source" ]]; then
+    mkdir -p "$(dirname "$target")"
+    rm -rf "$target"
+    cp -a "$source" "$target"
+  fi
+}
+
 prepare_desktop_manager_profile() {
   if [[ ! -d "$SANDBOX_DESKTOP_MANAGER_DIR" ]]; then
     echo "desktop-manager repo not mounted at $SANDBOX_DESKTOP_MANAGER_DIR" >&2
@@ -260,6 +271,7 @@ case "$SANDBOX_PROFILE" in
 esac
 
 seed_agent_auth
+seed_codex_builtin_skills
 
 if [[ -S /run/host-control/forge-broker.sock ]]; then
   /usr/local/libexec/forge-relay > /tmp/sandbox-logs/forge-relay.log 2>&1 &
@@ -269,7 +281,20 @@ fi
 dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --fork --nopidfile
 start_sshd
 
-sway -d -c "$HOME/.config/sway/config" > /tmp/sandbox-logs/sway.log 2>&1 &
+host_wl_socket=""
+for candidate in /run/host-wayland/*; do
+  if [[ -S "$candidate" ]]; then
+    host_wl_socket="$candidate"
+    break
+  fi
+done
+
+if [[ -n "$host_wl_socket" ]]; then
+  WAYLAND_DISPLAY="$host_wl_socket" WLR_BACKENDS=wayland,headless WLR_WL_OUTPUTS=0 \
+    sway -d -c "$HOME/.config/sway/config" > /tmp/sandbox-logs/sway.log 2>&1 &
+else
+  sway -d -c "$HOME/.config/sway/config" > /tmp/sandbox-logs/sway.log 2>&1 &
+fi
 sway_pid=$!
 
 for _ in $(seq 1 100); do
