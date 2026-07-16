@@ -192,6 +192,11 @@ def discover_storage() -> list[Device]:
         mounts = [str(item) for item in (node.get("mountpoints") or []) if item]
         fstype = str(node.get("fstype") or "")
         mountable = bool(fstype) and node.get("type") in ("part", "disk")
+        # A partitioned USB stick otherwise appears three times: once as its
+        # filesystem, once as the parent block disk, and once as raw USB
+        # hardware. The filesystem row is the useful, actionable one.
+        if not mountable:
+            continue
         model = " ".join(str(node.get(k) or "").strip() for k in ("vendor", "model")).strip()
         name = str(node.get("label") or model or node.get("name") or "USB storage")
         detail = " · ".join(filter(None, (path, str(node.get("size") or ""), fstype or "unformatted", mounts[0] if mounts else "not mounted")))
@@ -208,6 +213,14 @@ def discover_usb(sys_bus: Path = Path("/sys/bus/usb/devices")) -> list[Device]:
             continue
         device_class = _read(path / "bDeviceClass")
         if device_class == "09":  # root/external hubs are plumbing, not peripherals
+            continue
+        interface_classes = {
+            _read(interface / "bInterfaceClass")
+            for interface in path.parent.glob(f"{path.name}:*")
+        }
+        if device_class == "08" or "08" in interface_classes:
+            # Mass-storage hardware is represented by its filesystem row from
+            # discover_storage(), avoiding a second raw "Ultra"-style entry.
             continue
         vid, pid = _read(path / "idVendor"), _read(path / "idProduct")
         product, maker = _read(path / "product"), _read(path / "manufacturer")
@@ -234,4 +247,3 @@ def discover_all() -> list[Device]:
     order = {"serial": 0, "storage": 1, "display": 2, "usb": 3}
     devices = discover_serial() + discover_storage() + discover_displays() + discover_usb()
     return sorted(devices, key=lambda item: (order[item.kind], item.name.lower(), item.key))
-

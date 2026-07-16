@@ -31,14 +31,17 @@ BAR_HEIGHT = 30
 BAR_ID = "mainbar"
 POPUP_NAME = "usb"
 ACTIVE_FILE = f"{os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')}/waybar-popup-active"
-ROW_HEIGHT = 62
-ROW_SPACING = 6
-VISIBLE_ROWS = 6
+ROW_HEIGHT = 34
+ROW_SPACING = 3
 BODY_WIDTH = 510
 SIDE_INSET = 24
 SHOULDER_H = 22
 WINDOW_WIDTH = BODY_WIDTH + SIDE_INSET * 2
-MAX_LIST_HEIGHT = VISIBLE_ROWS * ROW_HEIGHT + (VISIBLE_ROWS - 1) * ROW_SPACING
+CONTENT_MARGIN_TOP = SHOULDER_H + 6
+CONTENT_MARGIN_BOTTOM = 7
+CONTENT_SPACING = 5
+CONTENT_SIDE_MARGIN = SIDE_INSET + 7
+CONTENT_WIDTH = WINDOW_WIDTH - CONTENT_SIDE_MARGIN * 2
 REPO_DIR = Path(__file__).resolve().parent
 
 KIND_ICON = {"serial": "󰆍", "storage": "󰋊", "display": "󰍹", "usb": "󰕓"}
@@ -52,9 +55,21 @@ DUMMY_DEVICES = [
 ]
 
 
+def popup_geometry(device_count: int, output_height: int,
+                   message_height: int = 0) -> tuple[int, int]:
+    """Return the list viewport and total height for the current content."""
+    rows = max(1, device_count)
+    desired_list_height = rows * ROW_HEIGHT + max(0, rows - 1) * ROW_SPACING
+    message_gap = CONTENT_SPACING if message_height else 0
+    fixed_height = CONTENT_MARGIN_TOP + CONTENT_MARGIN_BOTTOM + message_height + message_gap
+    height_cap = max(fixed_height + ROW_HEIGHT, output_height // 2)
+    list_height = min(desired_list_height, height_cap - fixed_height)
+    return list_height, fixed_height + list_height
+
+
 def parse_args():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--dummy", action="store_true")
+    parser.add_argument("--dummy", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--x", type=int)
     parser.add_argument("--y", type=int)
     parser.add_argument("--center-bar", action="store_true")
@@ -151,19 +166,29 @@ class UsbPopup(Gtk.Window):
         self.list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=ROW_SPACING)
         self.scroller = Gtk.ScrolledWindow()
         self.scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        # Keep the scrollbar in the layout while it is needed. GTK's overlay
+        # scrollbar fades away and makes a long inventory look cut off.
+        self.scroller.set_overlay_scrolling(False)
         self.scroller.add(self.list_box)
         self.scroller.get_style_context().add_class("popup-scroller")
 
         self.message = Gtk.Label()
         self.message.set_xalign(0)
+        self.message.set_halign(Gtk.Align.FILL)
+        self.message.set_hexpand(True)
+        self.message.set_line_wrap(True)
+        self.message.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        self.message.set_lines(3)
+        self.message.set_ellipsize(Pango.EllipsizeMode.END)
+        self.message.set_size_request(CONTENT_WIDTH, -1)
         self.message.get_style_context().add_class("message")
         self.message.set_no_show_all(True)
 
-        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
-        content.set_margin_top(SHOULDER_H + 6)
-        content.set_margin_bottom(7)
-        content.set_margin_start(SIDE_INSET + 7)
-        content.set_margin_end(SIDE_INSET + 7)
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=CONTENT_SPACING)
+        content.set_margin_top(CONTENT_MARGIN_TOP)
+        content.set_margin_bottom(CONTENT_MARGIN_BOTTOM)
+        content.set_margin_start(CONTENT_SIDE_MARGIN)
+        content.set_margin_end(CONTENT_SIDE_MARGIN)
         content.pack_start(self.message, False, False, 0)
         content.pack_start(self.scroller, False, False, 0)
 
@@ -211,17 +236,18 @@ class UsbPopup(Gtk.Window):
         provider.load_from_data(b"""
         window, .popup-scroller, .popup-scroller viewport { background: transparent; background-image: none; }
         label { color: #cdd6f4; }
-        .device-row { background: #232634; border-radius: 8px; padding: 5px 8px; }
-        .kind { color: #96cdfb; font: 17px "Symbols Nerd Font"; min-width: 24px; }
-        .device-name { color: #f5f5f5; font: 600 11px "Adwaita Sans"; }
-        .meta { color: #aeb6c8; font: 10px "Adwaita Sans"; }
+        .device-row { background: #232634; border-radius: 7px; padding: 0 6px; }
+        .kind { color: #96cdfb; font: 15px "Symbols Nerd Font"; min-width: 22px; }
+        .device-name { color: #f5f5f5; font: 600 10px "Adwaita Sans"; }
+        .meta { color: #aeb6c8; font: 9px "Adwaita Sans"; }
         .message { color: #f9e2af; font: 600 10px "Adwaita Sans"; padding: 0 3px 2px; }
-        button { background: #4c566a; color: #f5f5f5; border-radius: 6px; border: 1px solid transparent; box-shadow: none; padding: 2px 8px; min-height: 25px; font: 600 10px "Adwaita Sans"; }
+        button { background: #4c566a; color: #f5f5f5; border-radius: 5px; border: 1px solid transparent; box-shadow: none; padding: 1px 10px; min-height: 18px; font: 600 10px "Adwaita Sans"; }
         button:hover { background: #5a657d; }
         button:focus, button:active { border-color: transparent; box-shadow: none; outline: none; background-image: none; }
         button.mounted { background: #3f5c4a; color: #e8f5e9; }
         button.monitor { background: #3b5268; color: #d8e9f7; }
-        scrollbar slider { background: #6c7086; border-radius: 9999px; }
+        scrollbar slider { min-width: 6px; background: #7f849c; border-radius: 9999px; }
+        scrollbar trough { background: transparent; }
         """)
         self.css_provider = provider
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
@@ -279,7 +305,40 @@ class UsbPopup(Gtk.Window):
     def set_message(self, message: str):
         self._message = message
         self.message.set_text(message)
+        self.message.set_tooltip_text(message)
         self.message.set_visible(bool(message))
+        self.update_geometry(len(self._devices))
+
+    def output_height(self) -> int:
+        rect = focused_output_rect()
+        if rect:
+            return rect[3]
+        screen = self.get_screen()
+        return screen.get_height() if screen is not None else 1080
+
+    def message_height(self) -> int:
+        if not self._message:
+            return 0
+        _minimum, natural = self.message.get_preferred_height_for_width(CONTENT_WIDTH)
+        return natural
+
+    def update_geometry(self, device_count: int):
+        # The whole popup, including its shoulder and any wrapped error, is
+        # capped at half the focused output. Extra rows scroll inside it.
+        list_height, window_height = popup_geometry(
+            device_count, self.output_height(), self.message_height())
+        # Reset both constraints first: GTK rejects raising the minimum above
+        # the previous maximum (and lowering the maximum below the previous
+        # minimum) while the popup changes size.
+        self.scroller.set_min_content_height(-1)
+        self.scroller.set_max_content_height(-1)
+        self.scroller.set_min_content_height(list_height)
+        self.scroller.set_max_content_height(list_height)
+        self.scroller.set_size_request(-1, list_height)
+        self.shell.set_size_request(WINDOW_WIDTH, window_height)
+        self.set_default_size(WINDOW_WIDTH, window_height)
+        self.set_size_request(WINDOW_WIDTH, window_height)
+        self.resize(WINDOW_WIDTH, window_height)
 
     def populate(self, devices):
         scroll = self.scroller.get_vadjustment().get_value()
@@ -289,13 +348,7 @@ class UsbPopup(Gtk.Window):
             devices = [Device("empty", "usb", "No external devices found", "Serial, USB, storage, and displays will appear here")]
         for device in devices:
             self.list_box.pack_start(self.make_row(device), False, False, 0)
-        rows = min(VISIBLE_ROWS, max(1, len(devices)))
-        list_height = rows * ROW_HEIGHT + max(0, rows - 1) * ROW_SPACING
-        window_height = SHOULDER_H + 13 + list_height + (24 if self._message else 0)
-        self.scroller.set_size_request(-1, min(MAX_LIST_HEIGHT, list_height))
-        self.shell.set_size_request(WINDOW_WIDTH, window_height)
-        self.set_size_request(WINDOW_WIDTH, window_height)
-        self.resize(WINDOW_WIDTH, window_height)
+        self.update_geometry(len(devices))
         self.list_box.show_all()
         GLib.idle_add(lambda: self.scroller.get_vadjustment().set_value(scroll) or GLib.SOURCE_REMOVE)
 
@@ -306,26 +359,29 @@ class UsbPopup(Gtk.Window):
         icon = Gtk.Label(label=KIND_ICON.get(device.kind, "󰋼"))
         icon.get_style_context().add_class("kind")
         row.pack_start(icon, False, False, 0)
-        info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         info.set_hexpand(True)
+        info.set_valign(Gtk.Align.CENTER)
         name = Gtk.Label(label=device.name); name.set_xalign(0); name.set_ellipsize(Pango.EllipsizeMode.END); name.get_style_context().add_class("device-name")
         meta = Gtk.Label(label=device.detail); meta.set_xalign(0); meta.set_ellipsize(Pango.EllipsizeMode.END); meta.get_style_context().add_class("meta")
         info.pack_start(name, False, False, 0); info.pack_start(meta, False, False, 0); row.pack_start(info, True, True, 0)
         busy = self._busy.get(device.key)
         if busy:
-            button = Gtk.Button(label=busy); button.set_sensitive(False); row.pack_end(button, False, False, 0)
+            button = Gtk.Button(label=busy); button.set_sensitive(False); button.set_valign(Gtk.Align.CENTER); row.pack_end(button, False, False, 0)
         elif device.kind == "serial":
             button = Gtk.Button(label="Monitor"); button.get_style_context().add_class("monitor")
+            button.set_valign(Gtk.Align.CENTER)
             button.connect("clicked", lambda *_: self.monitor_device(device)); row.pack_end(button, False, False, 0)
         elif device.kind == "storage" and device.mountable:
             button = Gtk.Button(label="Unmount" if device.mounted else "Mount")
             if device.mounted: button.get_style_context().add_class("mounted")
+            button.set_valign(Gtk.Align.CENTER)
             button.connect("clicked", lambda *_: self.toggle_mount(device)); row.pack_end(button, False, False, 0)
         return row
 
     def monitor_device(self, device):
         if self.args.dummy:
-            self.set_message(f"Demo: read-only tmux monitor for {device.devnode}")
+            self.set_message(f"Read-only tmux monitor for {device.devnode}")
             return
         ok, message = launch_serial_monitor(device)
         self.set_message(message)
@@ -335,7 +391,7 @@ class UsbPopup(Gtk.Window):
     def toggle_mount(self, device):
         if self.args.dummy:
             mounted = not device.mounted
-            mountpoint = "/run/media/demo/FIELD_LOGS" if mounted else ""
+            mountpoint = "/run/media/FIELD_LOGS" if mounted else ""
             detail = device.detail.rsplit(" · ", 1)[0] + f" · {mountpoint or 'not mounted'}"
             updated = dataclasses.replace(device, mounted=mounted, mountpoint=mountpoint, detail=detail)
             self._devices = [updated if item.key == device.key else item for item in self._devices]
