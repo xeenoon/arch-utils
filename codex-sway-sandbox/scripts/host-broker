@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""Per-instance, repository-scoped Forge HTTP broker."""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import os
+from pathlib import Path
+import re
+import select
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+from urllib.parse import urlsplit
+
+
+ROOT = Path(__file__).resolve().parent.parent
+MAX_HTTP_HEADERS = 65536
+REPO_RE = re.compile(r"[A-Za-z0-9_.-]{1,100}\Z")
+
+
+def peer_uid(connection: socket.socket) -> int:
+    credentials = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+    _pid, uid, _gid = struct.unpack("3i", credentials)
+    return uid
+
+
+def load_policy(name: str) -> dict[str, object]:
+    path = ROOT / "instances" / name / "meta" / "host-private" / "forge.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError("Forge policy must be a JSON object")
+    parsed = urlsplit(str(payload.get("base_url", "")))
+    if parsed.scheme != "http" or parsed.hostname not in {"127.0.0.1", "localhost", "::1"}:
+        raise ValueError("Forge broker only permits a loopback HTTP service")
+    repos = []
+    for row in payload.get("repos") or []:
+        if not isinstance(row, dict):
+            raise ValueError("invalid Forge repository policy")
+        owner, repo = str(row.get("owner", "")), str(row.get("repo", ""))
+        if not REPO_RE.fullmatch(owner) or not REPO_RE.fullmatch(repo):
+            raise ValueError("invalid Forge repository name")
+        repos.append((owner, repo))
+    username, token = str(payload.get("username", "")), str(payload.get("token", ""))
+    if not repos or not username or not token or len(token) > 1024:
+        raise ValueError("incomplete Forge policy")
+    return {
+        "host": parsed.hostname,
+        "port": parsed.port or 80,
+        "host_header": parsed.netloc,
+        "repos": repos,
+        "authorization": base64.b64encode(f"{username}:{token}".encode()).decode(),
+    }
+
+
+class Broker:
+    def __init__(self, name: str, socket_path: Path):
+        self.socket_path = socket_path
+        self.expected_uid = os.getuid()
+        self.policy = load_policy(name)
+        self.running = True
+
+    def target_allowed(self, method: str, target: str) -> bool:
+        if method not in {"GET", "POST"}:
+            return False
+        parsed = urlsplit(target)
+        path = parsed.path
+        if "%" in path or "\\" in path or "//" in path or "/../" in f"/{path}/":
+            return False
+        for owner, repo in self.policy["repos"]:
+            git_root = f"/{owner}/{repo}.git"
+            if method == "GET" and path == f"{git_root}/info/refs" \
+                    and parsed.query in {"service=git-upload-pack", "service=git-receive-pack"}:
+                return True
+            if method == "POST" and path in {
+                f"{git_root}/git-upload-pack", f"{git_root}/git-receive-pack",
+            }:
+                return True
+            if method == "POST" and path == f"/api/v1/repos/{owner}/{repo}/pulls":
+                return True
+        return False
+
+    @staticmethod
+    def relay(left: socket.socket, right: socket.socket) -> None:
+        peers = {left: right, right: left}
+        readable = [left, right]
+        while readable:
+            ready, _write, _error = select.select(readable, [], readable, 30)
+            if not ready:
+                return
+            for source in ready:
+                try:
+                    chunk = source.recv(65536)
+                except OSError:
+                    return
+                if chunk:
+                    try:
+                        peers[source].sendall(chunk)
+                    except OSError:
+                        return
+                    continue
+                readable.remove(source)
+                try:
+                    peers[source].shutdown(socket.SHUT_WR)
+                except OSError:
+                    pass
+
+    def handle(self, connection: socket.socket) -> None:
+        if peer_uid(connection) != self.expected_uid:
+            return
+        connection.settimeout(10)
+        request = bytearray()
+        while b"\r\n\r\n" not in request and len(request) <= MAX_HTTP_HEADERS:
+            chunk = connection.recv(4096)
+            if not chunk:
+                return
+            request.extend(chunk)
+        if len(request) > MAX_HTTP_HEADERS or b"\r\n\r\n" not in request:
+            return
+        header_block, body = bytes(request).split(b"\r\n\r\n", 1)
+        lines = header_block.split(b"\r\n")
+        try:
+            method, target, version = lines[0].decode("ascii").split(" ", 2)
+        except (UnicodeDecodeError, ValueError):
+            return
+        if version not in {"HTTP/1.0", "HTTP/1.1"} or not self.target_allowed(method, target):
+            connection.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            return
+        parsed_target = urlsplit(target)
+        request_target = parsed_target.path + (f"?{parsed_target.query}" if parsed_target.query else "")
+        filtered = [
+            line for line in lines[1:]
+            if not line.lower().startswith((b"authorization:", b"proxy-authorization:", b"host:"))
+        ]
+        rewritten = [
+            f"{method} {request_target} {version}".encode(),
+            f"Host: {self.policy['host_header']}".encode(),
+            f"Authorization: Basic {self.policy['authorization']}".encode(),
+            *filtered,
+        ]
+        try:
+            upstream = socket.create_connection(
+                (self.policy["host"], self.policy["port"]), timeout=10,
+            )
+        except OSError:
+            connection.sendall(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            return
+        with upstream:
+            upstream.sendall(b"\r\n".join(rewritten) + b"\r\n\r\n" + body)
+            connection.settimeout(None)
+            upstream.settimeout(None)
+            self.relay(connection, upstream)
+
+    def serve(self) -> int:
+        self.socket_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.socket_path.unlink(missing_ok=True)
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(str(self.socket_path))
+        os.chmod(self.socket_path, 0o600)
+        listener.listen(8)
+
+        def stop(*_args):
+            self.running = False
+
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGINT, stop)
+        try:
+            while self.running:
+                ready, _write, _error = select.select([listener], [], [], 1)
+                if not ready:
+                    continue
+                connection, _address = listener.accept()
+
+                def run_handler(conn=connection):
+                    with conn:
+                        self.handle(conn)
+
+                threading.Thread(target=run_handler, daemon=True).start()
+        finally:
+            listener.close()
+            self.socket_path.unlink(missing_ok=True)
+        return 0
+
+
+def paths(name: str) -> tuple[Path, Path, Path]:
+    subprocess.run(
+        [str(ROOT / "scripts/instance-state"), "validate-name", name],
+        check=True, stdout=subprocess.DEVNULL,
+    )
+    control = ROOT / "instances" / name / "meta" / "control"
+    return control / "forge-broker.sock", control / "forge-broker.pid", control / "forge-broker.log"
+
+
+def process_identity(pid: int) -> str:
+    try:
+        return Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode()
+    except OSError:
+        return ""
+
+
+def read_pid(path: Path) -> int | None:
+    try:
+        pid = int(path.read_text(encoding="ascii").strip())
+    except (OSError, ValueError):
+        return None
+    identity = process_identity(pid)
+    if str(Path(__file__).resolve()) not in identity or " serve " not in f" {identity} ":
+        return None
+    return pid
+
+
+def command_start(args: argparse.Namespace) -> int:
+    socket_path, pid_path, log_path = paths(args.name)
+    pid = read_pid(pid_path)
+    if pid and socket_path.is_socket():
+        return 0
+    command_stop(args)
+    socket_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with log_path.open("ab") as log:
+        process = subprocess.Popen(
+            [sys.executable, str(Path(__file__).resolve()), "serve", args.name],
+            stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+            start_new_session=True,
+        )
+    pid_path.write_text(f"{process.pid}\n", encoding="ascii")
+    os.chmod(pid_path, 0o600)
+    for _ in range(100):
+        if socket_path.is_socket():
+            return 0
+        if process.poll() is not None:
+            break
+        time.sleep(0.02)
+    print(f"host-broker: failed to start; see {log_path}", file=sys.stderr)
+    return 1
+
+
+def command_stop(args: argparse.Namespace) -> int:
+    socket_path, pid_path, _log_path = paths(args.name)
+    pid = read_pid(pid_path)
+    if pid:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        for _ in range(50):
+            if not process_identity(pid):
+                break
+            time.sleep(0.02)
+    pid_path.unlink(missing_ok=True)
+    socket_path.unlink(missing_ok=True)
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("action", choices=("start", "stop", "serve"))
+    parser.add_argument("name")
+    args = parser.parse_args()
+    if args.action == "start":
+        return command_start(args)
+    if args.action == "stop":
+        return command_stop(args)
+    socket_path, _pid_path, _log_path = paths(args.name)
+    return Broker(args.name, socket_path).serve()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

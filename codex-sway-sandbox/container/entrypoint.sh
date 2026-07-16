@@ -19,6 +19,7 @@ export SANDBOX_DESKTOP_MANAGER_DIR="${SANDBOX_DESKTOP_MANAGER_DIR:-/opt/desktop-
 export SANDBOX_WEB_LISTEN_PORT="${SANDBOX_WEB_LISTEN_PORT:-6080}"
 export SANDBOX_VNC_LISTEN_PORT="${SANDBOX_VNC_LISTEN_PORT:-5900}"
 export SANDBOX_SSH_LISTEN_PORT="${SANDBOX_SSH_LISTEN_PORT:-2222}"
+export SANDBOX_SERVICE_LISTEN_ADDRESS="${SANDBOX_SERVICE_LISTEN_ADDRESS:-0.0.0.0}"
 export SANDBOX_CONTAINER_NAME="${SANDBOX_CONTAINER_NAME:-sandbox}"
 
 mkdir -p \
@@ -34,6 +35,9 @@ mkdir -p \
 chmod 700 "$XDG_RUNTIME_DIR" "$HOME/.ssh"
 
 cleanup() {
+  if [[ -n "${forge_relay_pid:-}" ]]; then
+    kill "$forge_relay_pid" 2>/dev/null || true
+  fi
   if [[ -n "${sshd_pid:-}" ]]; then
     kill "$sshd_pid" 2>/dev/null || true
   fi
@@ -75,10 +79,10 @@ seed_agent_auth() {
   # /run/host-auth) into the persistent, writable sandbox home. Copied once so
   # tokens can refresh in here without ever modifying the host's real
   # credentials. Delete a seeded file to re-pull it from the host next start.
-  if [[ -d /run/host-auth/codex ]]; then
+  if [[ -f /run/host-auth/codex-auth.json ]]; then
     mkdir -p "$HOME/.codex"
     [[ -f "$HOME/.codex/auth.json" ]] \
-      || cp /run/host-auth/codex/auth.json "$HOME/.codex/auth.json" 2>/dev/null || true
+      || cp /run/host-auth/codex-auth.json "$HOME/.codex/auth.json" 2>/dev/null || true
     chmod 600 "$HOME/.codex/auth.json" 2>/dev/null || true
     if [[ ! -f "$HOME/.codex/config.toml" ]]; then
       # Force full autonomy at the top of the file (top-level keys, before any
@@ -89,32 +93,25 @@ seed_agent_auth() {
         echo 'approval_policy = "never"'
         echo 'sandbox_mode = "danger-full-access"'
         echo
-        if [[ -f /run/host-auth/codex/config.toml ]]; then
-          grep -vE '^[[:space:]]*(approval_policy|sandbox_mode)[[:space:]]*=' \
-            /run/host-auth/codex/config.toml
-        fi
       } > "$HOME/.codex/config.toml"
     fi
   fi
 
-  if [[ -d /run/host-auth/claude ]]; then
+  if [[ -f /run/host-auth/claude-credentials.json ]]; then
     mkdir -p "$HOME/.claude"
     [[ -f "$HOME/.claude/.credentials.json" ]] \
-      || cp /run/host-auth/claude/.credentials.json "$HOME/.claude/.credentials.json" 2>/dev/null || true
+      || cp /run/host-auth/claude-credentials.json "$HOME/.claude/.credentials.json" 2>/dev/null || true
     chmod 600 "$HOME/.claude/.credentials.json" 2>/dev/null || true
   fi
 
-  if [[ -f /run/host-auth/claude.json && ! -f "$HOME/.claude.json" ]]; then
-    # Minimal identity (account + userID) so Claude recognizes the login and
-    # skips onboarding, without dragging in the host's full project history.
-    python3 - <<'PY' 2>/dev/null || cp /run/host-auth/claude.json "$HOME/.claude.json"
-import json, os
-d = json.load(open("/run/host-auth/claude.json"))
-out = {k: d[k] for k in ("userID", "oauthAccount") if k in d}
-out["hasCompletedOnboarding"] = True
-json.dump(out, open(os.path.expanduser("~/.claude.json"), "w"))
-PY
+  if [[ -f /run/host-auth/claude-identity.json && ! -f "$HOME/.claude.json" ]]; then
+    cp /run/host-auth/claude-identity.json "$HOME/.claude.json"
     chmod 600 "$HOME/.claude.json" 2>/dev/null || true
+  fi
+
+  if [[ -f /run/host-auth/gitconfig && ! -f "$HOME/.gitconfig" ]]; then
+    cp /run/host-auth/gitconfig "$HOME/.gitconfig"
+    chmod 600 "$HOME/.gitconfig"
   fi
 }
 
@@ -185,9 +182,7 @@ prepare_ssh_access() {
   fi
 }
 
-# Written after sway is up (unlike the key setup above, which sshd needs at
-# start) because WAYLAND_DISPLAY is only known then: with the host-display
-# channel, sway auto-picks its socket name rather than being told one.
+# Written after sway is up because its client socket name is auto-selected.
 write_ssh_environment() {
   {
     cat <<EOF
@@ -239,7 +234,9 @@ start_sshd() {
   /usr/bin/sshd -D -e \
     -f /etc/ssh/sshd_config \
     -o "Port=$SANDBOX_SSH_LISTEN_PORT" \
-    -o "ListenAddress=0.0.0.0" \
+    -o "ListenAddress=$SANDBOX_SERVICE_LISTEN_ADDRESS" \
+    -o "AllowTcpForwarding=local" \
+    -o "PermitOpen=127.0.0.1:$SANDBOX_WEB_LISTEN_PORT 127.0.0.1:$SANDBOX_VNC_LISTEN_PORT" \
     > /tmp/sandbox-logs/sshd.log 2>&1 &
   sshd_pid=$!
 }
@@ -264,31 +261,15 @@ esac
 
 seed_agent_auth
 
+if [[ -S /run/host-control/forge-broker.sock ]]; then
+  /usr/local/libexec/forge-relay > /tmp/sandbox-logs/forge-relay.log 2>&1 &
+  forge_relay_pid=$!
+fi
+
 dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --fork --nopidfile
 start_sshd
 
-# Host-display channel: scripts/start bind-mounts the host compositor's
-# wayland socket under /run/host-wayland (on by default; --no-host-display
-# opts out). When present, sway boots with a second, initially windowless
-# wayland backend next to the headless one (WLR_WL_OUTPUTS=0), so a later
-# `./sandbox attach` can `create_output` a native window on a host monitor --
-# no VNC in that path. For the wayland *backend*, WAYLAND_DISPLAY is the
-# parent compositor to connect to (absolute path); it is overridden only for
-# the sway process, not the rest of this environment.
-host_wl_socket=""
-for candidate in /run/host-wayland/*; do
-  if [[ -S "$candidate" ]]; then
-    host_wl_socket="$candidate"
-    break
-  fi
-done
-
-if [[ -n "$host_wl_socket" ]]; then
-  WAYLAND_DISPLAY="$host_wl_socket" WLR_BACKENDS=wayland,headless WLR_WL_OUTPUTS=0 \
-    sway -d -c "$HOME/.config/sway/config" > /tmp/sandbox-logs/sway.log 2>&1 &
-else
-  sway -d -c "$HOME/.config/sway/config" > /tmp/sandbox-logs/sway.log 2>&1 &
-fi
+sway -d -c "$HOME/.config/sway/config" > /tmp/sandbox-logs/sway.log 2>&1 &
 sway_pid=$!
 
 for _ in $(seq 1 100); do

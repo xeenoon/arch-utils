@@ -2,11 +2,9 @@
 set -euo pipefail
 
 # Manages the sandbox's remote-view stack: wayvnc (raw VNC) plus noVNC (the
-# http:// browser endpoint). Split out of entrypoint.sh so the view can be
-# turned off and back on while the sandbox keeps running -- a native monitor
-# attach (scripts/attach on the host) stops it over ssh, detach starts it
-# again. Each service runs in its own process group (setsid) so stop also
-# kills helpers (novnc_proxy spawns a websockify child).
+# http:// browser endpoint). The services stay inside the container network;
+# the host opens a sudo-gated SSH forward when a view session is requested.
+# Each service runs in its own process group so stop also kills helpers.
 
 RUN_DIR=/tmp/sandbox-view
 LOG_DIR=/tmp/sandbox-logs
@@ -29,16 +27,19 @@ start_view() {
   if ! svc_running wayvnc; then
     # Dedicated control socket: the default location can collide with a
     # stale/other wayvnc and abort the start ("already running").
-    setsid wayvnc -S "$RUN_DIR/wayvncctl.sock" --output=HEADLESS-1 --render-cursor \
-      0.0.0.0 "$VNC_PORT" \
+    setsid wayvnc -C /run/sandbox-vnc/config -S "$RUN_DIR/wayvncctl.sock" \
+      --output=HEADLESS-1 --render-cursor \
       >> "$LOG_DIR/wayvnc.log" 2>&1 < /dev/null &
     echo $! > "$RUN_DIR/wayvnc.pid"
   fi
   if ! svc_running novnc; then
-    setsid /opt/noVNC/utils/novnc_proxy --listen "$WEB_PORT" --vnc "127.0.0.1:$VNC_PORT" \
+    setsid /opt/noVNC/utils/novnc_proxy --listen "${SANDBOX_SERVICE_LISTEN_ADDRESS:-0.0.0.0}:$WEB_PORT" \
+      --vnc "127.0.0.1:$VNC_PORT" --file-only \
       >> "$LOG_DIR/novnc.log" 2>&1 < /dev/null &
     echo $! > "$RUN_DIR/novnc.pid"
   fi
+  sleep 0.2
+  svc_running wayvnc && svc_running novnc
 }
 
 stop_view() {

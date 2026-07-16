@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Validated, non-executable persistence for sandbox instance settings."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+
+
+NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
+DISPLAY_RE = re.compile(r"([1-9][0-9]{1,4})x([1-9][0-9]{1,4})\Z")
+SIZE_RE = re.compile(r"(?:auto|[1-9][0-9]*(?:[kKmMgG]))\Z")
+PROFILES = {"desktop-manager", "minimal"}
+BOOL_KEYS = {"AUDIO", "BLUETOOTH", "WIFI", "BATTERY", "WINE", "HOST_DISPLAY", "CLIPBOARD"}
+FIELDS = (
+    "INSTANCE_NAME", "CONTAINER_NAME", "WEB_PORT", "VNC_PORT", "SSH_PORT",
+    "DISPLAY_SIZE", "PROFILE", "SHM_SIZE", "AUDIO", "BLUETOOTH", "WIFI",
+    "BATTERY", "WINE", "HOST_DISPLAY", "CLIPBOARD",
+)
+
+
+def valid_name(value: str) -> str:
+    if not NAME_RE.fullmatch(value) or value in {"all", ".", ".."}:
+        raise ValueError(f"invalid instance name: {value!r}")
+    return value
+
+
+def boolean(value: object, key: str) -> int:
+    if isinstance(value, bool):
+        return int(value)
+    text = str(value).lower()
+    if text in {"1", "true", "yes", "on"}:
+        return 1
+    if text in {"0", "false", "no", "off", ""}:
+        return 0
+    raise ValueError(f"{key} must be true or false")
+
+
+def validate(data: dict[str, object]) -> dict[str, object]:
+    name = valid_name(str(data["INSTANCE_NAME"]))
+    expected_container = f"sandbox-{name}"
+    if str(data.get("CONTAINER_NAME", expected_container)) != expected_container:
+        raise ValueError("container name does not match instance name")
+
+    result: dict[str, object] = {
+        "INSTANCE_NAME": name,
+        "CONTAINER_NAME": expected_container,
+    }
+    for key in ("WEB_PORT", "VNC_PORT", "SSH_PORT"):
+        value = int(data[key])
+        if not 1 <= value <= 65535:
+            raise ValueError(f"{key} must be between 1 and 65535")
+        result[key] = value
+
+    display = str(data["DISPLAY_SIZE"])
+    match = DISPLAY_RE.fullmatch(display)
+    if not match or int(match.group(1)) > 16384 or int(match.group(2)) > 16384:
+        raise ValueError("DISPLAY_SIZE must be a plausible WxH value")
+    result["DISPLAY_SIZE"] = display
+
+    profile = str(data["PROFILE"])
+    if profile not in PROFILES:
+        raise ValueError(f"unsupported profile: {profile!r}")
+    result["PROFILE"] = profile
+
+    shm_size = str(data.get("SHM_SIZE", "auto"))
+    if not SIZE_RE.fullmatch(shm_size):
+        raise ValueError("SHM_SIZE must be auto or a positive k/m/g size")
+    result["SHM_SIZE"] = shm_size.lower()
+
+    for key in BOOL_KEYS:
+        result[key] = boolean(data.get(key, 0), key)
+    return result
+
+
+def read_json(path: Path) -> dict[str, object]:
+    with path.open(encoding="utf-8") as stream:
+        payload = json.load(stream)
+    if not isinstance(payload, dict):
+        raise ValueError("instance state must be a JSON object")
+    return validate(payload)
+
+
+def read_legacy(path: Path) -> dict[str, object]:
+    data: dict[str, object] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line or line.lstrip().startswith("#"):
+            continue
+        key, separator, value = line.partition("=")
+        if not separator or key not in FIELDS:
+            raise ValueError(f"invalid legacy state line: {line!r}")
+        data[key] = value
+    return validate(data)
+
+
+def atomic_write(path: Path, data: dict[str, object]) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(validate(data), stream, indent=2, sort_keys=True)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+
+
+def command_validate_name(args: argparse.Namespace) -> int:
+    print(valid_name(args.name))
+    return 0
+
+
+def command_init(args: argparse.Namespace) -> int:
+    path = Path(args.path)
+    if path.exists():
+        read_json(path)
+        return 0
+    data = {
+        "INSTANCE_NAME": args.name,
+        "CONTAINER_NAME": f"sandbox-{args.name}",
+        "WEB_PORT": args.web_port,
+        "VNC_PORT": args.vnc_port,
+        "SSH_PORT": args.ssh_port,
+        "DISPLAY_SIZE": "1600x900",
+        "PROFILE": "desktop-manager",
+        "SHM_SIZE": "1g",
+        "AUDIO": 0,
+        "BLUETOOTH": 0,
+        "WIFI": 0,
+        "BATTERY": 0,
+        "WINE": 0,
+        "HOST_DISPLAY": 0,
+        "CLIPBOARD": 0,
+    }
+    atomic_write(path, data)
+    return 0
+
+
+def command_migrate(args: argparse.Namespace) -> int:
+    destination, legacy = Path(args.path), Path(args.legacy)
+    if destination.exists() or not legacy.exists():
+        return 0
+    data = read_legacy(legacy)
+    atomic_write(destination, data)
+    legacy.rename(legacy.with_suffix(legacy.suffix + ".migrated"))
+    return 0
+
+
+def command_export(args: argparse.Namespace) -> int:
+    data = read_json(Path(args.path))
+    output = sys.stdout.buffer
+    for key in FIELDS:
+        output.write(key.encode() + b"\0" + str(data[key]).encode() + b"\0")
+    return 0
+
+
+def command_write(args: argparse.Namespace) -> int:
+    data = read_json(Path(args.path)) if Path(args.path).exists() else {}
+    for item in args.value:
+        key, separator, value = item.partition("=")
+        if not separator or key not in FIELDS:
+            raise ValueError(f"unsupported state assignment: {item!r}")
+        data[key] = value
+    atomic_write(Path(args.path), data)
+    return 0
+
+
+def command_ports(args: argparse.Namespace) -> int:
+    root = Path(args.instances)
+    for path in sorted(root.glob("*/meta/instance.json")):
+        try:
+            data = read_json(path)
+        except (OSError, ValueError, KeyError, json.JSONDecodeError):
+            continue
+        for key in ("WEB_PORT", "VNC_PORT", "SSH_PORT"):
+            print(data[key])
+    return 0
+
+
+def parser() -> argparse.ArgumentParser:
+    result = argparse.ArgumentParser()
+    sub = result.add_subparsers(dest="command", required=True)
+    validate_name_parser = sub.add_parser("validate-name")
+    validate_name_parser.add_argument("name")
+    validate_name_parser.set_defaults(func=command_validate_name)
+    init = sub.add_parser("init")
+    init.add_argument("path")
+    init.add_argument("name")
+    init.add_argument("web_port", type=int)
+    init.add_argument("vnc_port", type=int)
+    init.add_argument("ssh_port", type=int)
+    init.set_defaults(func=command_init)
+    migrate = sub.add_parser("migrate")
+    migrate.add_argument("path")
+    migrate.add_argument("legacy")
+    migrate.set_defaults(func=command_migrate)
+    export = sub.add_parser("export")
+    export.add_argument("path")
+    export.set_defaults(func=command_export)
+    write = sub.add_parser("write")
+    write.add_argument("path")
+    write.add_argument("value", nargs="+")
+    write.set_defaults(func=command_write)
+    ports = sub.add_parser("ports")
+    ports.add_argument("instances")
+    ports.set_defaults(func=command_ports)
+    return result
+
+
+def main() -> int:
+    args = parser().parse_args()
+    try:
+        return args.func(args)
+    except (OSError, ValueError, KeyError, json.JSONDecodeError) as error:
+        print(f"instance-state: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

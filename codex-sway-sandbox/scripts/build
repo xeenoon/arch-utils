@@ -37,7 +37,7 @@ fi
 # from any readable host cache entries, and new downloads stay there for later
 # builds instead of being discarded with an overlay mount.
 build_args=(--format docker -t "$target_image")
-build_args+=(--network "${SANDBOX_BUILD_NETWORK:-host}")
+build_args+=(--network "${SANDBOX_BUILD_NETWORK:-private}")
 if [[ -d "$PROJECT_PKG_CACHE" ]]; then
   build_args+=(--build-arg EXTERNAL_PKG_CACHE=1)
   build_args+=(--volume "$PROJECT_PKG_CACHE:/var/cache/pacman/pkg")

@@ -7,7 +7,7 @@
 # devices) be driven programmatically. They are built here and only the
 # resulting binaries are copied into the final image, keeping the compiler
 # and protocol sources out of the runtime layer.
-FROM archlinux:base AS tools
+FROM archlinux@sha256:9edcc183d2505745a1da7a18bf12833dde174734610c72a5978031191504af1f AS tools
 
 SHELL ["/usr/bin/bash", "-o", "pipefail", "-c"]
 
@@ -34,7 +34,7 @@ RUN cd /build \
 # that framebuffer to the fullscreen surface, which makes otherwise native
 # text visibly soft. Build the exact packaged ABI with a small Wayland-backend
 # patch that presents a 2x buffer at buffer_scale=2.
-FROM archlinux:base AS wlroots-hidpi
+FROM archlinux@sha256:9edcc183d2505745a1da7a18bf12833dde174734610c72a5978031191504af1f AS wlroots-hidpi
 
 SHELL ["/usr/bin/bash", "-o", "pipefail", "-c"]
 
@@ -56,7 +56,7 @@ RUN mkdir -p /build \
  && ninja -C build libwlroots-0.20.so
 
 # --- runtime image ----------------------------------------------------------
-FROM archlinux:base
+FROM archlinux@sha256:9edcc183d2505745a1da7a18bf12833dde174734610c72a5978031191504af1f
 
 SHELL ["/usr/bin/bash", "-o", "pipefail", "-c"]
 
@@ -73,6 +73,8 @@ ARG OMNIPARSER_CAPTION_SHA256=01b934b0fe2d07b181e2d07752f16ae27c9d0ea88ddffe13a9
 COPY generated/host-explicit-packages.txt /tmp/host-explicit-packages.txt
 COPY generated/desktop-manager-packages.txt /tmp/desktop-manager-packages.txt
 COPY generated/foreign-packages/ /tmp/foreign-packages/
+COPY generated/desktop-manager/ /opt/desktop-manager/
+COPY container/sandbox-usb-devices.py /opt/desktop-manager/usb_devices.py
 
 RUN pacman-key --init \
  && pacman-key --populate archlinux
@@ -129,7 +131,6 @@ RUN mapfile -t packages < <( \
  && if compgen -G "/tmp/foreign-packages/*.pkg.tar.zst" >/dev/null; then \
       pacman -U --noconfirm /tmp/foreign-packages/*.pkg.tar.zst; \
     fi \
- && if [[ -x /usr/bin/ping ]]; then setcap cap_net_raw=ep /usr/bin/ping; fi \
  && setcap -r /usr/bin/sway \
  && if [[ "$EXTERNAL_PKG_CACHE" != 1 ]]; then rm -rf /var/cache/pacman/pkg/*; fi \
  && rm -rf /var/lib/pacman/sync/*
@@ -187,12 +188,19 @@ RUN curl -L --fail --retry 3 "${OMNIPARSER_REPO}/icon_detect/LICENSE" \
       -o /usr/share/licenses/omniparser-v2/florence-code-MIT.txt
 
 RUN useradd -m -u 1000 -s /bin/bash sandbox \
- && install -d -o sandbox -g sandbox /workspace /opt /etc/sway/config.d \
+ && install -d -o sandbox -g sandbox /workspace /etc/sway/config.d \
  && printf 'sandbox ALL=(ALL) NOPASSWD: ALL\nDefaults:sandbox !requiretty\n' > /etc/sudoers.d/sandbox \
  && chmod 440 /etc/sudoers.d/sandbox
 
-RUN git clone --depth=1 https://github.com/novnc/noVNC.git /opt/noVNC \
- && git clone --depth=1 https://github.com/novnc/websockify.git /opt/noVNC/utils/websockify \
+ARG NOVNC_COMMIT=7c36fabe599e053c5a81e98e091ac636f6c1e174
+ARG WEBSOCKIFY_COMMIT=3dd228b81ade1ff76a27ad12eed6e78df8c6f8a6
+RUN git init /opt/noVNC \
+ && git -C /opt/noVNC fetch --depth=1 https://github.com/novnc/noVNC.git "$NOVNC_COMMIT" \
+ && git -C /opt/noVNC checkout --detach FETCH_HEAD \
+ && git init /opt/noVNC/utils/websockify \
+ && git -C /opt/noVNC/utils/websockify fetch --depth=1 https://github.com/novnc/websockify.git "$WEBSOCKIFY_COMMIT" \
+ && git -C /opt/noVNC/utils/websockify checkout --detach FETCH_HEAD \
+ && rm -rf /opt/noVNC/.git /opt/noVNC/utils/websockify/.git \
  && ln -sf /opt/noVNC/vnc.html /opt/noVNC/index.html
 
 COPY container/entrypoint.sh /usr/local/bin/entrypoint.sh
@@ -201,6 +209,7 @@ COPY container/host-claude.sh /usr/local/bin/claude
 COPY container/sandbox-url.sh /usr/local/bin/sandbox-url
 COPY container/sandbox-help.sh /usr/local/bin/sandbox
 COPY container/sandbox-view.sh /usr/local/bin/sandbox-view
+COPY container/forge-relay.py /usr/local/libexec/forge-relay
 COPY container/sandbox-controller.sh /usr/local/bin/sandbox-controller
 COPY container/close-bashrc.sh /etc/sandbox/close-bashrc.sh
 COPY --from=tools /build/wlpointer /usr/local/bin/wlpointer
@@ -219,9 +228,10 @@ COPY config/waybar/style.css /etc/waybar/style.css
 
 RUN chmod 755 /usr/local/bin/entrypoint.sh /usr/local/bin/codex /usr/local/bin/claude /usr/local/bin/sandbox-url /usr/local/bin/sandbox /usr/local/bin/sandbox-view /usr/local/bin/sandbox-controller /usr/local/bin/wlpointer \
       /usr/local/bin/wlkeyboard /usr/local/bin/ui /usr/local/bin/ui-vision \
+      /usr/local/libexec/forge-relay \
  && chmod 644 /etc/ssh/sshd_config /etc/sway/config.template /etc/sway/headless-overlay.template \
       /etc/waybar/config.jsonc /etc/waybar/style.css /etc/sandbox/close-bashrc.sh \
- && chown -R sandbox:sandbox /home/sandbox /workspace
+ && chown -R sandbox:sandbox /home/sandbox /workspace /opt/desktop-manager
 
 USER sandbox
 WORKDIR /workspace

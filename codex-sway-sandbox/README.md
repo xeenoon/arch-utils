@@ -3,16 +3,15 @@
 This gives you a reusable `sway` desktop sandbox inside Podman with:
 
 - one headless `sway` output
-- browser access through `noVNC`
-- native monitor-filling attach of the desktop (`./sandbox attach`)
+- sudo-gated browser access through `noVNC`
+- monitor-filling TigerVNC attach on explicitly granted host outputs
 - `wtype` (keyboard) and `wlpointer` (cursor/clicks) for scripting the headless seat
 - SSH or local exec access to the sandbox shell
-- MIME-aware clipboard export, switching to two-way sharing while attached
-- your `~/desktop-manager` deployed into each instance by default
+- an explicit, size-bounded text/image clipboard bridge (`--clipboard`)
+- a tracked-file export of `~/repos/desktop-manager` baked into the image
 - your host explicit Arch packages installed into the image at build time
 - host-mounted `codex` and `claude` CLIs
-- VNC on port `5900`
-- browser access through `noVNC` on port `6080`
+- VNC/noVNC reachable only through a host-sudo-authenticated SSH forward
 
 ## Open an agent on a repo
 
@@ -98,14 +97,11 @@ Create or reuse the default sandbox and enter it:
 ./sandbox
 ```
 
-By default the sandbox gets full host network access (host network namespace,
-`NET_RAW`/`NET_ADMIN`, `/dev/net/tun`) — it shares the host's wifi/ethernet
-namespace while still listening on the per-instance ports printed by the
-launcher. Opt out to isolate it on Podman's NAT bridge instead:
-
-```bash
-./sandbox --no-host-network
-```
+By default the sandbox uses rootless NAT with host-loopback access disabled.
+Only SSH is published, and it binds to `127.0.0.1`; VNC/noVNC stay inside the
+container network until `./sandbox view` authenticates with host sudo and
+creates time-limited loopback forwards. Host networking, extra network
+capabilities, and `/dev/net/tun` passthrough are not available.
 
 Create or reuse a named sandbox and enter it:
 
@@ -120,21 +116,18 @@ Other settings are also flags instead of env vars prefixed on the command:
 ```
 
 Run `./sandbox --help` for the full list (profile, display size, ports,
-host network toggle, podman userns/user, `--no-ssh` for scripting).
+`--no-ssh` for scripting, and explicit optional host channels).
 
-Host audio, bluetooth, and battery/AC info are off by default (unlike
-networking, none are needed for the core agent workflow, and bluetooth in
-particular hands the sandbox the whole host system D-Bus, not just bluez).
-Opt in per sandbox:
+Host audio and battery/AC info are off by default. Raw host system D-Bus
+passthrough for Bluetooth and NetworkManager has been removed. Opt into the
+remaining channels per sandbox:
 
 ```bash
-./sandbox --audio --bluetooth --battery claude-test
+./sandbox --audio --battery claude-test
 ```
 
 - `--audio` passes through the host's PipeWire socket (and the Pulse
   compatibility socket if present).
-- `--bluetooth` passes through `/run/dbus/system_bus_socket` so `bluetoothctl`
-  and other bluez clients work against the host's `bluetoothd`.
 - `--battery` bind-mounts `/sys/class/power_supply` read-only.
 
 Each is skipped with a warning if the underlying host socket/path isn't
@@ -191,86 +184,55 @@ List known instances:
 
 ## Browser View
 
-After `./sandbox` or `./scripts/start <name>`, open the `browser=` URL printed by
-the launcher. From inside the sandbox (ssh or the agent shell), run
-`sandbox-url` to print the same `browser=`/`vnc=`/`ssh=` info without needing
-to go back to the host terminal.
-
-When a sandbox starts, the host launches a clipboard bridge for that instance.
-While detached, it mirrors text, images, and file URI lists copied inside the
-sandbox out to your host clipboard, but never imports the host clipboard. Native
-attach switches the bridge to bidirectional sharing and seeds the sandbox with
-the current host clipboard; detach restores one-way export.
-
-## Monitor View (attach / detach)
-
-The browser view is not the only way in: the whole sandbox desktop can fill a
-real host monitor as a **borderless native window — no VNC in the loop** — and
-be released again without stopping anything.
+VNC and noVNC are not published when a sandbox starts. Open a one-hour view
+session from the trusted host after entering your regular sudo password:
 
 ```bash
-./sandbox attach                 # put the default sandbox on the focused output
+./sandbox view claude-test
+./sandbox view-stop claude-test
+```
+
+The password is handled by host `sudo -v`; it never enters the container. The
+view command creates SSH local forwards for the instance's web and raw VNC
+ports, both bound to host `127.0.0.1`. Re-running it after expiry authenticates
+again. `SANDBOX_VIEW_TTL_SECONDS` can shorten the default 3600-second lease.
+
+Clipboard bridging is also off by default. `--clipboard` enables only plain
+text, PNG, and JPEG payloads, bounded to 16 MiB; arbitrary MIME types and file
+URI lists are rejected.
+
+## Device Grants
+
+Device access has two layers: a host allowlist and a per-instance grant. Stable
+identities are used for serial/video by-id links, filesystem UUIDs, monitor
+names, and USB vendor/product/serial identities; paths are re-resolved each
+time a container starts.
+
+```bash
+./sandbox devices discover
+./sandbox devices allow serial:usb-Espressif_USB_JTAG_serial_debug_unit-if00
+./sandbox devices grant claude-test serial:usb-Espressif_USB_JTAG_serial_debug_unit-if00 rw
+./sandbox devices list claude-test
+./sandbox devices revoke claude-test serial:usb-Espressif_USB_JTAG_serial_debug_unit-if00
+```
+
+Rootless device cgroups cannot enforce read-only I/O to character devices, so
+serial, camera, and raw USB grants deliberately offer only `rw`. Storage offers
+enforced `ro` or `rw`, and monitors use `attach`. Storage grants mount only the
+already-mounted filesystem beneath `/media`, with `nodev,nosuid,noexec`. The
+device dropdown from desktop-manager reads only the sanitized grant manifest;
+raw USB, tty, video, and DRM sysfs inventories are masked.
+
+To use a granted monitor, authenticate and open a host TigerVNC window. The
+viewer has host clipboard integration disabled and the sandbox never receives
+the host Wayland socket:
+
+```bash
+./sandbox devices allow monitor:DP-1
+./sandbox devices grant claude-test monitor:DP-1 attach
 ./sandbox attach --output=DP-1 claude-test
-./sandbox detach claude-test     # release from the host
+./sandbox detach claude-test
 ```
-
-From inside the sandbox (ssh or the agent shell):
-
-```bash
-sandbox detach                   # release the monitor; the sandbox keeps running
-```
-
-How it works: every new container gets the host compositor's wayland socket
-mounted in (`--no-host-display` to opt out), and sway inside boots with a
-second, initially windowless wayland backend against it next to the headless
-one. `attach` asks that sway for a new output (`swaymsg create_output`), which
-materializes as a native window on the host compositor; the host sway then
-makes it a borderless floating window covering the chosen output, and the
-sandbox's headless output is disabled so all workspaces land on the monitor.
-Unlike compositor fullscreen, this keeps normal TOP popups above the sandbox
-and waybar's OVERLAY layer above the popups. Frames are handed
-over as wayland buffers and input goes in directly — none of the
-encode/stream/decode latency of the VNC path.
-
-The host output's mode and scale are never changed. The sandbox image includes
-a narrowly patched wlroots Wayland backend which presents the nested desktop as
-a proper integer-HiDPI client: its render buffer is twice the host output's
-logical size and is declared with Wayland buffer scale `2`. This keeps sandbox
-text at the same apparent size as host text while avoiding fractional
-interpolation blur, without rearranging or rescaling host windows.
-
-While attached, the http://noVNC browser view (and raw VNC) is **off**: the
-`sandbox-view` controller inside the container stops wayvnc+noVNC on attach
-and restarts them on detach, so there's exactly one way in at a time.
-`sandbox-url` says so while it's off.
-
-`--wifi` mounts the host system D-Bus into a newly created sandbox so its
-NetworkManager-backed Wi-Fi popup and `nmcli` can view and change the host's
-networks. This intentionally grants access to the whole system bus, like
-`--bluetooth`. `--battery` exposes host battery data and enables the sandbox's
-battery Waybar module; without it the module is omitted. The KeePass module is
-always omitted from the sandbox Waybar.
-
-`detach` (from either side), closing the window, or killing the sandbox all
-end the session the same way: workspaces move back to the headless output at
-its configured `--display-size`, and the browser view comes back. The
-in-sandbox `sandbox detach` works by touching `~/.sandbox/detach-request` in
-the bind-mounted home; a host-side watcher started by `attach` (same pattern
-as the clipboard bridge) picks it up, so the sandbox never gets any direct
-control over the host.
-
-Caveats: the wayland backend must exist from sway's start, so containers
-created before this feature (or with `--no-host-display`) can't attach —
-recreate them after rebuilding the image (`./scripts/build`). The socket
-mount means the sandbox holds a client connection to your compositor for its
-whole life: it can open windows on your desktop, but sees only its own
-surfaces and input, like any wayland client. If the host compositor restarts,
-that connection (and with it the sandbox's sway) dies — treat sandboxes as
-per-login-session when using attach. As with the browser view, the host WM
-still grabs Super/Mod4, so use the Ctrl+Alt alias bindings inside.
-Holding Ctrl+Alt keeps both bars visible until either modifier is released.
-The bars remain pointer-interactive; clicking a popup button keeps the bar and
-popup open after release, matching the host desktop's popup behavior.
 
 ## Driving the UI
 
@@ -378,10 +340,10 @@ navigation, layout constants, or a screenshot for those.
 
 ## Notes
 
-- The default profile deploys your live `~/desktop-manager` repo inside the sandbox.
+- The default profile deploys a tracked-file export of `~/repos/desktop-manager`
+  baked at image build time; ignored files such as `.env` are excluded.
 - `Mod4` bindings come from `desktop-manager/config/sway/config`.
 - `codex` and `claude` run from your host-installed Node module trees mounted read-only into the container.
 - Rebuild the image after changing host packages with `./scripts/build`.
 - `instances/<name>/home` persists container-side home state for that sandbox.
 - `instances/<name>/workspace` is the working directory you can share across agents.
-- If rootless Podman user namespace setup is constrained, override it per launch with `./sandbox --podman-userns=host`.
