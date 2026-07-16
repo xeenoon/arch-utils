@@ -108,13 +108,13 @@ warn_if_stale_install "$HOME/.config/waybar/config" "$INSTALL_ROOT/popupctl togg
 warn_if_stale_install "$HOME/.tmux.conf" "$INSTALL_ROOT/vendor/tmux-resurrect/resurrect.tmux" "installed tmux config"
 
 echo "==> Stopping popup processes from this repo"
-for file in wifi_popup.py bluetooth_popup.py volume_popup.py launcher_popup.py; do
+for file in wifi_popup.py bluetooth_popup.py usb_popup.py volume_popup.py launcher_popup.py; do
   if [[ -f "$APP_DIR/$file" ]]; then
     kill_processes_for_arg "$APP_DIR/$file" TERM
   fi
 done
 sleep 0.15
-for file in wifi_popup.py bluetooth_popup.py volume_popup.py launcher_popup.py; do
+for file in wifi_popup.py bluetooth_popup.py usb_popup.py volume_popup.py launcher_popup.py; do
   if [[ -f "$APP_DIR/$file" ]]; then
     kill_processes_for_arg "$APP_DIR/$file" KILL
   fi

@@ -17,7 +17,7 @@ writers never block and reads never see EOF.
 Commands:
   toggle <popup> | flash <popup> | open <popup> | close <popup>
   close-all | status | quit          (<popup>: launcher volume
-                                      brightness wifi bluetooth)
+                                      brightness wifi bluetooth usb)
 
 CSS isolation: every popup installs a screen-global CssProvider with
 broad selectors (launcher styles `*`, volume styles bare label/button).
@@ -55,9 +55,9 @@ LOG_PREFIX = "popupd:"
 METRICS_PATH = os.environ.get("POPUPD_METRICS", "")
 
 POPUP_NAMES = ("launcher", "keepass", "volume", "brightness", "wifi",
-               "bluetooth", "battery", "power", "sandbox")
+               "bluetooth", "usb", "battery", "power", "sandbox")
 PREBUILT = ("launcher", "volume", "brightness", "power")
-TRANSIENT = ("wifi", "bluetooth", "battery", "keepass", "sandbox")
+TRANSIENT = ("wifi", "bluetooth", "usb", "battery", "keepass", "sandbox")
 ENABLE_WALLPAPER = True
 
 
@@ -111,6 +111,9 @@ def build_window(name: str):
     elif name == "bluetooth":
         import bluetooth_popup
         win = bluetooth_popup.BluetoothPopup(args)
+    elif name == "usb":
+        import usb_popup
+        win = usb_popup.UsbPopup(args)
     elif name == "battery":
         import battery_popup
         win = battery_popup.BatteryPopup(args)
@@ -213,7 +216,7 @@ def clear_active() -> None:
 # Esc), and an inotify watch keeps the bar in sync with every path.
 # ---------------------------------------------------------------------------
 
-MODULE_NAMES = ("launcher", "keepass", "bluetooth", "wifi", "volume",
+MODULE_NAMES = ("launcher", "keepass", "bluetooth", "usb", "wifi", "volume",
                 "brightness", "battery", "power", "sandbox")
 # literal glyphs (copied from the old waybar config) — codepoint
 # escapes already caused one wrong-icon bug
@@ -221,6 +224,7 @@ MODULE_ICON = {
     "launcher": "󰍉",
     "keepass": "󰌆",
     "bluetooth": "󰂯",
+    "usb": "󰕓",
     "volume": "󰕾",
     "brightness": "󰃠",
     "power": "󰐥",

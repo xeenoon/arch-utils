@@ -18,6 +18,7 @@ playerctl
 networkmanager
 bluez
 bluez-utils
+udisks2
 poweralertd
 keepassxc
 python

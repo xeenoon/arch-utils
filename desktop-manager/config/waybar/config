@@ -14,7 +14,7 @@
 
   "group/tray": {
     "orientation": "inherit",
-    "modules": ["custom/keepass", "custom/launcher", "custom/sandbox", "custom/bluetooth", "custom/wifi", "custom/volume", "custom/brightness", "custom/battery", "custom/power"]
+    "modules": ["custom/keepass", "custom/launcher", "custom/sandbox", "custom/bluetooth", "custom/usb", "custom/wifi", "custom/volume", "custom/brightness", "custom/battery", "custom/power"]
   },
   "modules-right": [],
 
@@ -82,6 +82,15 @@
     "signal": 9,
     "format": "{}",
     "on-click": "__REPO_DIR__/popupctl toggle bluetooth",
+    "tooltip": false
+  },
+  "custom/usb": {
+    "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-usb.json",
+    "return-type": "json",
+    "interval": "once",
+    "signal": 9,
+    "format": "{}",
+    "on-click": "__REPO_DIR__/popupctl toggle usb",
     "tooltip": false
   },
   "custom/wifi": {
