@@ -202,9 +202,9 @@ view command creates SSH local forwards for the instance's web and raw VNC
 ports, both bound to host `127.0.0.1`. Re-running it after expiry authenticates
 again. `SANDBOX_VIEW_TTL_SECONDS` can shorten the default 3600-second lease.
 
-Clipboard bridging is also off by default. `--clipboard` enables only plain
-text, PNG, and JPEG payloads, bounded to 16 MiB; arbitrary MIME types and file
-URI lists are rejected.
+Clipboard bridging is also off by default. `--clipboard` enables bidirectional
+host/sandbox transfer for only plain text, PNG, and JPEG payloads, bounded to
+16 MiB; arbitrary MIME types and file URI lists are rejected.
 
 ## Device Grants
 

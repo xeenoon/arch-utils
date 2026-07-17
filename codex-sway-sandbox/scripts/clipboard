@@ -9,6 +9,7 @@ usage() {
   cat <<'EOF'
 usage:
   ./scripts/clipboard start [instance]
+  ./scripts/clipboard export [instance]
   ./scripts/clipboard share [instance]
   ./scripts/clipboard stop [instance]
   ./scripts/clipboard status [instance]
@@ -214,7 +215,7 @@ run_loop() {
 }
 
 start_bridge() {
-  local mode="${1:-export}"
+  local mode="${1:-share}"
   mkdir -p "$META_DIR"
 
   if bridge_running; then
@@ -265,6 +266,12 @@ case "$ACTION" in
     run_loop "${3:-export}"
     ;;
   start)
+    # `start` is used for the explicitly enabled --clipboard bridge. Clipboard
+    # contents must therefore travel in both directions, including host images
+    # pasted into Codex inside a headless/browser-view sandbox.
+    start_bridge share
+    ;;
+  export)
     start_bridge export
     ;;
   share)
