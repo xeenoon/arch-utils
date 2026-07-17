@@ -24,6 +24,17 @@ shell_quote() {
 KNOWN_HOSTS="$(instance_meta_dir "$NAME")/known_hosts"
 CLIENT_KEY="$(instance_dir "$NAME")/ssh/client_ed25519"
 
+# An interactive SSH login is user-initiated foreground access to the sandbox,
+# just like `attach`, so enable bidirectional clipboard sharing for it. Without
+# this, plain SSH sessions have no host->sandbox clipboard channel at all, so
+# images (and text) copied on the host can never reach the sandbox clipboard for
+# Codex to paste. The call is idempotent and starts nothing when clipboard
+# prerequisites (wl-clipboard, a host display session) are missing. Skip it for
+# non-interactive remote commands (automation) which should not silently share.
+if [[ -t 1 ]]; then
+  "$SCRIPT_DIR/clipboard" share "$NAME" >/dev/null 2>&1 || true
+fi
+
 ssh_opts=(
   -i "$CLIENT_KEY"
   -o IdentitiesOnly=yes
