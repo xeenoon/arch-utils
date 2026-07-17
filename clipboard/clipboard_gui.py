@@ -41,10 +41,6 @@ from clipboard_popup import (  # noqa: E402
     visibility_path,
 )
 
-APPEAR_ANIMATION_MS = 130
-APPEAR_SLIDE_PX = 10
-
-
 class EntryButton(Gtk.Button):
     def __init__(self, entry: ClipEntry, store: HistoryStore, on_activate) -> None:
         super().__init__()
@@ -126,7 +122,6 @@ class PopupWindow(Gtk.Window):
         self.built_version = -1
         self.entry_buttons: list[EntryButton] = []
         self.empty_label: Optional[Gtk.Label] = None
-        self.appear_tick_id = 0
 
         self.set_decorated(False)
         self.set_app_paintable(True)
@@ -251,32 +246,24 @@ class PopupWindow(Gtk.Window):
         log("popup map-event")
         GLib.idle_add(self.search.grab_focus)
         # Sway only sends pointer-enter to a freshly mapped surface once the
-        # cursor moves; nudge it in place so the enter event (and with it the
-        # cursor position) arrives even when the mouse is stationary.
-        GLib.timeout_add(20, self._nudge_pointer)
-        GLib.timeout_add(120, self._nudge_pointer_hard)
-        return False
-
-    def _nudge_pointer(self) -> bool:
-        if self.awaiting_position:
-            subprocess.run(
-                ["swaymsg", "seat", "seat0", "cursor", "move", "0", "0"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-            )
+        # cursor moves; jiggle it immediately so the enter event (and with it
+        # the cursor position) arrives even when the mouse is stationary. The
+        # retry covers the surface not being mapped compositor-side yet.
+        self._nudge_pointer_hard()
+        GLib.timeout_add(60, self._nudge_pointer_hard)
         return False
 
     def _nudge_pointer_hard(self, force: bool = False) -> bool:
         # A +1/-1 jiggle produces real motion events, which GDK needs to
         # route wheel and click events correctly while the mouse is still.
+        # Popen, not run: blocking the main loop here would delay GTK's
+        # processing of the very enter event the jiggle provokes.
         if force or self.awaiting_position:
             for dx in ("1", "-1"):
-                subprocess.run(
+                subprocess.Popen(
                     ["swaymsg", "seat", "seat0", "cursor", "move", dx, "0"],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
-                    check=False,
                 )
         return False
 
@@ -446,38 +433,16 @@ class PopupWindow(Gtk.Window):
         target_y = max(0, min(target_y, total_h - height))
 
         self.frame_pos = (target_x, target_y)
-        self._animate_in(target_x, target_y)
+        # No appear animation: the frame lands at full opacity in its final
+        # spot the same frame the cursor position is known.
+        self.canvas.move(self.frame, target_x, target_y)
+        self.frame.set_opacity(1)
         GLib.timeout_add(30, self._nudge_pointer_hard, True)
         log(
             "position "
             f"pointer={x},{y} overlay={total_w}x{total_h} "
             f"size={width}x{height} target={target_x},{target_y}"
         )
-
-    def _animate_in(self, x: int, y: int) -> None:
-        # Frame-clock driven fade + short ease-out drift into place. Runs for
-        # ~8 frames and never blocks input; the frame's logical position
-        # (frame_pos) is final from the start so clicks land correctly.
-        if self.appear_tick_id:
-            self.frame.remove_tick_callback(self.appear_tick_id)
-            self.appear_tick_id = 0
-        duration = APPEAR_ANIMATION_MS / 1000.0
-        start_time: list[float] = []
-
-        def tick(_widget, clock) -> bool:
-            now = clock.get_frame_time() / 1_000_000.0
-            if not start_time:
-                start_time.append(now)
-            progress = min(1.0, (now - start_time[0]) / duration)
-            ease = 1.0 - (1.0 - progress) ** 3
-            self.canvas.move(self.frame, x, y + round(APPEAR_SLIDE_PX * (1.0 - ease)))
-            self.frame.set_opacity(ease)
-            if progress >= 1.0:
-                self.appear_tick_id = 0
-                return False
-            return True
-
-        self.appear_tick_id = self.frame.add_tick_callback(tick)
 
     def _fallback_position(self) -> bool:
         if self.awaiting_position and self.logical_visible:
@@ -487,9 +452,6 @@ class PopupWindow(Gtk.Window):
         return False
 
     def hide_popup(self, reason: str = "requested") -> None:
-        if self.appear_tick_id:
-            self.frame.remove_tick_callback(self.appear_tick_id)
-            self.appear_tick_id = 0
         self.hide()
         self.logical_visible = False
         self.awaiting_position = False

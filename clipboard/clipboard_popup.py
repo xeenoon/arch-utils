@@ -4,15 +4,49 @@ imports: the toggle keybinding and the per-copy capture hook run this file,
 and importing GTK costs ~10x the whole socket round-trip. The daemon lazily
 imports clipboard_gui, which holds all GTK code."""
 
+import os
+import socket
+import sys
+
+
+def _fast_socket_path() -> str:
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime:
+        return os.path.join(runtime, "clipboard-popup.sock")
+    base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+    return os.path.join(base, "clipboard-popup", "clipboard-popup.sock")
+
+
+def _fast_send(command: str) -> bool:
+    try:
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        client.settimeout(1.0)
+        client.connect(_fast_socket_path())
+        client.sendall(command.encode("utf-8"))
+        client.shutdown(socket.SHUT_WR)
+        response = client.recv(4096)
+        client.close()
+        return bool(response.strip())
+    except OSError:
+        return False
+
+
+# toggle is bound to a key and capture-hook runs on every copy; both are pure
+# socket sends when the daemon is up. Handle them before the imports below,
+# which triple interpreter startup time (~15ms vs ~50ms). Falls through to
+# the full CLI (which can spawn the daemon) only when the send fails.
+if __name__ == "__main__" and len(sys.argv) == 2 and sys.argv[1] in ("toggle", "capture-hook"):
+    if _fast_send("toggle" if sys.argv[1] == "toggle" else "capture"):
+        os._exit(0)
+    if sys.argv[1] == "capture-hook":
+        os._exit(0)
+
 import argparse
 import fcntl
 import hashlib
 import json
-import os
 import shutil
-import socket
 import subprocess
-import sys
 import threading
 import time
 import uuid
@@ -28,7 +62,7 @@ POPUP_DEFAULT_HEIGHT = 260
 POPUP_EDGE_GAP = 20
 POPUP_VERTICAL_FRACTION = 3
 IMAGE_PREVIEW_MAX_HEIGHT = 100
-POSITION_FALLBACK_MS = 300
+POSITION_FALLBACK_MS = 100
 FOCUS_RESTORE_DELAY_MS = 50
 
 TERMINAL_APP_IDS = (
@@ -83,7 +117,7 @@ def visibility_path() -> Path:
 def log(message: str) -> None:
     try:
         log_path().parent.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
         with log_path().open("a") as handle:
             handle.write(f"{stamp} {message}\n")
     except Exception:
