@@ -34,7 +34,7 @@ rm -f "$command_file"
 exit "\$rc"
 EOF
   chmod +x "$runner"
-  tmux new-session -d -s "$SESSION" "$runner"
+  tmux -u new-session -d -s "$SESSION" "$runner"
 }
 
 resurrect_available() {
@@ -75,7 +75,10 @@ if ! tmux has-session -t "$SESSION" 2>/dev/null; then
 fi
 
 set +e
-tmux attach-session -t "$SESSION"
+# The SSH server deliberately does not accept client locale variables. Force
+# UTF-8 for each attachment; otherwise tmux renders non-ASCII characters as
+# underscores when the connecting client's locale is missing or non-UTF-8.
+tmux -u attach-session -t "$SESSION"
 tmux_rc=$?
 set -e
 
