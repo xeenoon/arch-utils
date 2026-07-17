@@ -8,6 +8,15 @@ source "$SCRIPT_DIR/common.sh"
 ACTION="${1:-state}"
 NAME="${2:-default}"
 
+if [[ "$ACTION" == "states" ]]; then
+  # This is deliberately a single Podman query for UI polling. `state <name>`
+  # remains the strict lifecycle check and verifies a running container with
+  # an exec probe before an action may reuse it.
+  podman_cmd ps -a --filter label=io.ccw100.sway-sandbox=1 \
+    --format '{{.Label "io.ccw100.sway-sandbox.instance"}}\t{{.State}}'
+  exit
+fi
+
 if [[ ! -d "$(instance_dir "$NAME")" ]]; then
   echo "no such sandbox instance: $NAME (see ./sandbox list)" >&2
   exit 1
@@ -55,7 +64,7 @@ case "$ACTION" in
     echo "running=$NAME"
     ;;
   *)
-    echo "usage: $0 state|pause|resume [instance]" >&2
+    echo "usage: $0 state|states|pause|resume [instance]" >&2
     exit 1
     ;;
 esac
