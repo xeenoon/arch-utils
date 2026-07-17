@@ -67,7 +67,7 @@ class Broker:
         self.running = True
 
     def target_allowed(self, method: str, target: str) -> bool:
-        if method not in {"GET", "POST"}:
+        if method not in {"GET", "POST", "PATCH"}:
             return False
         parsed = urlsplit(target)
         path = parsed.path
@@ -75,6 +75,7 @@ class Broker:
             return False
         for owner, repo in self.policy["repos"]:
             git_root = f"/{owner}/{repo}.git"
+            pr_root = f"/api/v1/repos/{owner}/{repo}/pulls"
             if method == "GET" and path == f"{git_root}/info/refs" \
                     and parsed.query in {"service=git-upload-pack", "service=git-receive-pack"}:
                 return True
@@ -82,7 +83,9 @@ class Broker:
                 f"{git_root}/git-upload-pack", f"{git_root}/git-receive-pack",
             }:
                 return True
-            if method == "POST" and path == f"/api/v1/repos/{owner}/{repo}/pulls":
+            if method == "POST" and path == pr_root:
+                return True
+            if method == "PATCH" and path.startswith(f"{pr_root}/") and path.removeprefix(f"{pr_root}/").isdigit():
                 return True
         return False
 

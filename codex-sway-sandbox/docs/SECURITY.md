@@ -61,10 +61,11 @@ or modifying a specific removable filesystem is required.
 
 Repo sandboxes do not receive the host Forge token. The token is stored in a
 0600 `meta/host-private/forge.json` file that is not mounted. A host Unix-socket
-broker injects authentication only for smart-HTTP upload/fetch endpoints and
-the pull-request-create endpoint of the repositories assigned to that
-instance. Other methods, paths, encoded paths, repositories, and API endpoints
-receive HTTP 403.
+broker injects authentication only for smart-HTTP upload/fetch endpoints, the
+pull-request-create endpoint, and direct pull-request update (`PATCH
+/api/v1/repos/<owner>/<repo>/pulls/<number>`) for the repositories assigned to
+that instance. Other methods, paths, encoded paths, repositories, and API
+endpoints receive HTTP 403.
 
 ## Residual risk
 

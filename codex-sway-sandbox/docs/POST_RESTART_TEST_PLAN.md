@@ -19,9 +19,10 @@ and relevant `podman inspect` output.
    re-resolve changed host paths, absent devices disappear, modes are enforced,
    and the guest manifest contains no host paths.
 5. Start a fake loopback HTTP Forge service and a temporary broker policy.
-   Verify assigned Git upload/fetch and PR-create paths are forwarded with auth;
-   another repo, another API, PUT/DELETE, `..`, percent-encoded, oversized, and
-   malformed requests return 403 or close without reaching the fake service.
+   Verify assigned Git upload/fetch, PR-create, and direct PR-update paths are
+   forwarded with auth; another repo, another API, PUT/DELETE, non-numeric PR
+   paths, `..`, percent-encoded, oversized, and malformed requests return 403
+   or close without reaching the fake service.
 
 ## 2. Build and baseline runtime
 
@@ -90,8 +91,9 @@ Cleanup the host process and temporary directory at the end:
 3. Verify Git remotes contain no username/password/token. Search the instance
    directory for the known Forge token and confirm it exists only in the
    unmounted 0600 `meta/host-private/forge.json`.
-4. From the sandbox, fetch and push a disposable `wip/security-ut` branch and
-   create a disposable PR. Attempt another repository and unrelated Forge API
+4. From the sandbox, fetch and push a disposable `wip/security-ut` branch,
+   create a disposable PR, and patch its body or title through the direct PR
+   update endpoint. Attempt another repository and unrelated Forge API
    endpoints; those must return 403. Delete the test branch/PR afterward.
 
 ## 6. Device positive/negative matrix
