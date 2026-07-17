@@ -15,8 +15,8 @@ instance's state (running/paused/stopped, attached, VNC port) with:
   󰆴        kill the sandbox: container + instance directory
 
 State comes straight from the sandbox project's own on-disk layout
-(instances/<name>/meta/instance.env, attach.state, attach-watch.pid)
-plus TCP probes of the per-instance ports; actions shell out to the
+(instances/<name>/meta/instance.json, legacy instance.env, attach.state,
+attach-watch.pid) plus TCP probes of the per-instance ports; actions shell out to the
 project's `sandbox` launcher so this popup can never disagree with the
 CLI about semantics. Point SANDBOX_MANAGER_DIR elsewhere to override
 the default checkout location.
@@ -222,6 +222,25 @@ def parse_instance_env(path: str) -> dict:
     return values
 
 
+def parse_instance_json(path: str) -> dict:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            payload = json.load(fh)
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    return payload
+
+
+def load_instance_config(name: str) -> dict:
+    meta = os.path.join(instance_dir(name), "meta")
+    data = parse_instance_json(os.path.join(meta, "instance.json"))
+    if data:
+        return data
+    return parse_instance_env(os.path.join(meta, "instance.env"))
+
+
 def pid_alive(pid_path: str) -> bool:
     try:
         with open(pid_path, encoding="ascii") as fh:
@@ -255,23 +274,41 @@ def instance_state(name: str) -> str:
     return state if result.returncode == 0 and state in {"running", "paused", "stopped"} else "stopped"
 
 
+def sandbox_states() -> dict[str, str]:
+    """Read all container states with one Podman query via the launcher."""
+    result = sandbox_cli("states")
+    if result.returncode != 0:
+        message = result.stderr.strip() or result.stdout.strip() or "sandbox status query failed"
+        print(f"sandbox-popup: status query failed: {message}", flush=True)
+        # Keep the filesystem-backed rows available for recovery actions. A
+        # failed status query must not make a stuck sandbox impossible to kill.
+        return {}
+    states = {}
+    for line in result.stdout.splitlines():
+        name, separator, state = line.partition("\t")
+        if separator and state in {"running", "paused", "stopped", "created", "exited", "dead"}:
+            states[name] = "paused" if state == "paused" else (
+                "running" if state == "running" else "stopped"
+            )
+    return states
+
+
 def load_instances() -> list:
     instances = []
+    states = sandbox_states()
     for name in known_instance_names():
-        env_path = os.path.join(instance_dir(name), "meta", "instance.env")
-        if not os.path.isfile(env_path):
-            continue
-        env = parse_instance_env(env_path)
+        config = load_instance_config(name)
 
         def port_of(key):
             try:
-                return int(env[key])
-            except (KeyError, ValueError):
+                return int(config[key])
+            except (KeyError, TypeError, ValueError):
                 return None
 
         ssh_port = port_of("SSH_PORT")
         vnc_port = port_of("VNC_PORT")
         attached = instance_attached(name)
+        state = "running" if attached else states.get(name, "stopped")
         instances.append(Instance(
             name=name,
             web_port=port_of("WEB_PORT"),
@@ -281,7 +318,7 @@ def load_instances() -> list:
             # kernel backlog, so ports cannot distinguish paused from running.
             # The sandbox CLI reads Podman's lifecycle state and probes stale
             # "running" records left behind by unsafe exits.
-            state="running" if attached else instance_state(name),
+            state=state,
             attached=attached,
             vnc_on=port_open(vnc_port),
         ))
@@ -342,6 +379,7 @@ class SandboxPopup(Gtk.Window):
         self._refresh_in_progress = False
         self._refresh_pending = False
         self._busy_instances = {}
+        self._action_errors = {}
         self._last_instances = []
         self.set_decorated(False)
         self.set_resizable(False)
@@ -378,6 +416,14 @@ class SandboxPopup(Gtk.Window):
         content.set_margin_bottom(6)
         content.set_margin_start(SIDE_INSET + 6)
         content.set_margin_end(SIDE_INSET + 6)
+        self.action_warning = Gtk.Label()
+        self.action_warning.set_xalign(0)
+        self.action_warning.set_line_wrap(True)
+        self.action_warning.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        self.action_warning.set_selectable(True)
+        self.action_warning.set_no_show_all(True)
+        self.action_warning.get_style_context().add_class("action-warning")
+        content.pack_start(self.action_warning, False, False, 0)
         content.pack_start(scroller, False, False, 0)
         content.set_halign(Gtk.Align.FILL)
         content.set_valign(Gtk.Align.FILL)
@@ -523,6 +569,11 @@ class SandboxPopup(Gtk.Window):
           color: #f38ba8;
           font: 10px "Adwaita Sans";
         }
+        .action-warning {
+          color: #f9e2af;
+          font: 600 10px "Adwaita Sans";
+          padding: 2px 0 4px 0;
+        }
         scrollbar slider {
           background: #6c7086;
           border-radius: 9999px;
@@ -584,14 +635,14 @@ class SandboxPopup(Gtk.Window):
         for child in list(self.list_box.get_children()):
             self.list_box.remove(child)
 
-    def resize_to_content(self, row_count: int):
+    def resize_to_content(self, row_count: int, warning_height: int = 0):
         visible_rows = max(1, row_count)
         rows_height = (
             visible_rows * ROW_HEIGHT
             + max(0, visible_rows - 1) * ROW_SPACING
         )
         list_height = min(MAX_LIST_HEIGHT, rows_height)
-        window_height = list_height + BODY_HEIGHT_PAD + SHOULDER_H
+        window_height = list_height + warning_height + BODY_HEIGHT_PAD + SHOULDER_H
         self.scroller.set_min_content_height(list_height)
         self.scroller.set_max_content_height(MAX_LIST_HEIGHT)
         self.scroller.set_size_request(-1, list_height)
@@ -637,7 +688,21 @@ class SandboxPopup(Gtk.Window):
         return GLib.SOURCE_REMOVE
 
     def populate_instances(self, instances):
-        self.resize_to_content(len(instances) if instances else 1)
+        known_names = {inst.name for inst in instances}
+        messages = [
+            f"⚠ Kill failed for {name}: {message}"
+            for name, message in self._action_errors.items()
+            if name in known_names
+        ]
+        if messages:
+            self.action_warning.set_text("\n".join(messages))
+            self.action_warning.show()
+            _minimum, natural = self.action_warning.get_preferred_height_for_width(BODY_WIDTH - 12)
+            warning_height = natural
+        else:
+            self.action_warning.hide()
+            warning_height = 0
+        self.resize_to_content(len(instances) if instances else 1, warning_height)
         adjustment = self.scroller.get_vadjustment()
         scroll_position = adjustment.get_value()
         self.clear_rows()
@@ -745,6 +810,7 @@ class SandboxPopup(Gtk.Window):
     def run_action(self, inst: Instance, busy_label: str, worker):
         if self.args.dummy:
             return
+        self._action_errors.pop(inst.name, None)
         self._busy_instances[inst.name] = busy_label
         self.populate_instances(self._last_instances)
         threading.Thread(target=worker, args=(inst,), daemon=True).start()
@@ -799,6 +865,8 @@ class SandboxPopup(Gtk.Window):
         self._busy_instances.pop(name, None)
         if result.returncode != 0:
             message = result.stderr.strip() or result.stdout.strip() or "unknown error"
+            if action == "kill":
+                self._action_errors[name] = message
             print(f"sandbox-popup: {action} {name} failed: {message}", flush=True)
         elif action == "attach":
             # The sandbox is now fullscreen on this output; get out of its
