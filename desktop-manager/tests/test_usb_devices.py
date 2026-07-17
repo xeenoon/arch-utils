@@ -38,13 +38,33 @@ def test_storage_discovery_only_offers_filesystems_for_mounting():
             }
         ]
     }
-    result = subprocess.CompletedProcess([], 0, json.dumps(payload), "")
-    with mock.patch("usb_devices.subprocess.run", return_value=result):
+    lsblk = subprocess.CompletedProcess([], 0, json.dumps(payload), "")
+    findmnt = subprocess.CompletedProcess([], 0, '{"filesystems":[{"options":"rw,nosuid,nodev"}]}', "")
+    with mock.patch("usb_devices.subprocess.run", side_effect=[lsblk, findmnt]):
         devices = usb_devices.discover_storage()
     assert [(item.devnode, item.mountable, item.mounted) for item in devices] == [
         ("/dev/sdb1", True, True),
     ]
     assert [item.name for item in devices] == ["LOGS"]
+    assert devices[0].detail.endswith("/run/media/LOGS (read/write)")
+
+
+def test_mount_access_label_reports_read_only_mounts():
+    result = subprocess.CompletedProcess([], 0, '{"filesystems":[{"options":"ro,nosuid,nodev"}]}', "")
+    with mock.patch("usb_devices.subprocess.run", return_value=result):
+        assert usb_devices.mount_access_label("/run/media/LOCKED") == "read-only"
+
+
+def test_mount_access_label_suggests_fsck_for_read_only_fat_mounts():
+    result = subprocess.CompletedProcess([], 0, '{"filesystems":[{"options":"ro,nosuid,nodev"}]}', "")
+    with mock.patch("usb_devices.subprocess.run", return_value=result):
+        assert usb_devices.mount_access_label("/run/media/BLUEBUS", "vfat") == "read-only; run fsck"
+
+
+def test_mount_access_label_falls_back_when_findmnt_fails():
+    result = subprocess.CompletedProcess([], 1, "", "not found")
+    with mock.patch("usb_devices.subprocess.run", return_value=result):
+        assert usb_devices.mount_access_label("/run/media/UNKNOWN") == "mounted"
 
 
 def test_generic_usb_rows_keep_the_device_product_name(tmp_path: Path):

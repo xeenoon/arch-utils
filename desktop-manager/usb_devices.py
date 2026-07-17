@@ -31,6 +31,7 @@ class Device:
     mounted: bool = False
     mountpoint: str = ""
     mountable: bool = False
+    fstype: str = ""
     baud: int | None = None
     framing: str = ""
 
@@ -173,6 +174,38 @@ def _flatten_block(nodes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return result
 
 
+REPAIRABLE_FILESYSTEMS = {"exfat", "vfat", "fat", "msdos", "ntfs", "ntfs3", "fuseblk"}
+
+
+def mount_access_label(mountpoint: str, fstype: str = "") -> str:
+    if not mountpoint:
+        return ""
+    result = subprocess.run(
+        ["findmnt", "--json", "--target", mountpoint, "--output", "OPTIONS"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return "mounted"
+    try:
+        filesystems = json.loads(result.stdout).get("filesystems") or []
+    except json.JSONDecodeError:
+        return "mounted"
+    options = {
+        item
+        for item in str((filesystems[0] if filesystems else {}).get("options") or "").split(",")
+        if item
+    }
+    if "ro" in options:
+        if fstype.lower() in REPAIRABLE_FILESYSTEMS:
+            return "read-only; run fsck"
+        return "read-only"
+    if "rw" in options:
+        return "read/write"
+    return "mounted"
+
+
 def discover_storage() -> list[Device]:
     command = ["lsblk", "--json", "-o", "NAME,PATH,TYPE,FSTYPE,LABEL,SIZE,MOUNTPOINTS,RM,HOTPLUG,TRAN,VENDOR,MODEL,SERIAL"]
     result = subprocess.run(command, capture_output=True, text=True, check=False)
@@ -199,8 +232,23 @@ def discover_storage() -> list[Device]:
             continue
         model = " ".join(str(node.get(k) or "").strip() for k in ("vendor", "model")).strip()
         name = str(node.get("label") or model or node.get("name") or "USB storage")
-        detail = " · ".join(filter(None, (path, str(node.get("size") or ""), fstype or "unformatted", mounts[0] if mounts else "not mounted")))
-        devices.append(Device(f"storage:{path}", "storage", name, detail, path, bool(mounts), mounts[0] if mounts else "", mountable))
+        mount_detail = (
+            f"{mounts[0]} ({mount_access_label(mounts[0], fstype)})"
+            if mounts
+            else "not mounted"
+        )
+        detail = " · ".join(filter(None, (path, str(node.get("size") or ""), fstype or "unformatted", mount_detail)))
+        devices.append(Device(
+            f"storage:{path}",
+            "storage",
+            name,
+            detail,
+            path,
+            bool(mounts),
+            mounts[0] if mounts else "",
+            mountable,
+            fstype.lower(),
+        ))
     return devices
 
 
