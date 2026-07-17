@@ -7,7 +7,7 @@
 # Logo key. Use Mod1 for Alt.
 set $mod Mod4
 
-# Terminal launcher. Default is plain Foot; with ./deploy.sh --session-restore
+# Terminal launcher. Default is plain Foot; with ./build.sh --session-restore
 # every Foot window instead owns a named, durable tmux session.
 #__SR_BEGIN__
 set $term __REPO_DIR__/terminal-launch
@@ -15,7 +15,7 @@ set $term __REPO_DIR__/terminal-launch
 set $term foot
 #__SR_END__
 
-# Browser launcher. Default is plain Chromium; with ./deploy.sh --session-restore
+# Browser launcher. Default is plain Chromium; with ./build.sh --session-restore
 # it launches Chromium with the session-checkpoint extension loaded.
 #__SR_BEGIN__
 set $browser __REPO_DIR__/chromium_session/bin/chromium-with-session
@@ -224,7 +224,7 @@ exec_always ~/.config/sway/scripts/sandbox-bindings.sh '$term' '$browser'
 # Pre-spawn popup daemons (launcher/volume/brightness) so first use is instant
 exec_always __REPO_DIR__/popupctl warm
 # Transactional one-shot reconstruction of the previous session. Only deployed
-# with ./deploy.sh --session-restore; a clean deploy never relaunches anything.
+# with ./build.sh --session-restore; a clean build never relaunches anything.
 # Even when deployed it is a no-op without a committed snapshot and does not run
 # again on config reload.
 #__SR_BEGIN__

@@ -3,7 +3,7 @@
 # Locked-idle blanking goes through battery_saver.py idle-screen-off, which
 # refuses to power off any output while an external monitor is connected —
 # the screen must never turn off with a monitor attached. The repo is reached
-# through the stable install-root symlink deploy.sh maintains.
+# through the stable install-root symlink build.sh maintains.
 guard="${XDG_DATA_HOME:-$HOME/.local/share}/desktop-manager/current/battery_saver.py"
 
 exec swayidle -w \

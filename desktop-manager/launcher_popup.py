@@ -58,7 +58,7 @@ SHELL_R, SHELL_G, SHELL_B = 0x49 / 255.0, 0x4D / 255.0, 0x64 / 255.0
 GOOGLE_SEARCH = "https://www.google.com/search?q="
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 # The session-checkpoint Chromium wrapper is only used when the experimental
-# session-restore stack was opted into at deploy time (./deploy.sh
+# session-restore stack was opted into at build time (./build.sh
 # --session-restore writes this sentinel). Otherwise launch plain Chromium so
 # the launcher does not load the checkpoint extension or accumulate captures.
 _STATE_ROOT = os.path.join(

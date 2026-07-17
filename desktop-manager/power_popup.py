@@ -46,7 +46,7 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 SESSION_SCRIPT = os.path.join(APP_DIR, "sway_session.py")
 HIBERNATE_SETUP_SCRIPT = os.path.join(APP_DIR, "hibernate_setup.py")
 
-# The session-restore stack is opt-in at deploy time (./deploy.sh
+# The session-restore stack is opt-in at build time (./build.sh
 # --session-restore writes this sentinel). When it is absent the exact-resume
 # actions are still shown but refuse to run, so a clean desktop never captures
 # or replays a session.
@@ -56,7 +56,7 @@ _STATE_ROOT = os.path.join(
 )
 SESSION_RESTORE_FLAG = os.path.join(_STATE_ROOT, "session-restore.enabled")
 SESSION_RESTORE_DISABLED_MESSAGE = (
-    "Session restore is disabled — redeploy with ./deploy.sh --session-restore"
+    "Session restore is disabled — run ./build.sh --session-restore"
 )
 
 
