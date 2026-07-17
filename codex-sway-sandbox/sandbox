@@ -30,6 +30,7 @@ usage:
   ./sandbox pause [instance]      pause a running sandbox without deleting it
   ./sandbox resume [instance]     resume a sandbox paused with `sandbox pause`
   ./sandbox state [instance]      print running, paused, or stopped
+  ./sandbox states                print all instance states for fast UI refreshes
   ./sandbox kill [instance|all]   stop and remove a sandbox instance (or all of them)
   ./sandbox list                  list known sandbox instances
   ./sandbox logs [instance]       tail the container logs for an instance
@@ -131,7 +132,7 @@ case "${1:-default}" in
     shift
     exec "$SCRIPT_DIR/attach" detach "${1:-default}"
     ;;
-  pause|resume|state)
+  pause|resume|state|states)
     action="$1"
     shift
     exec "$SCRIPT_DIR/lifecycle" "$action" "${1:-default}"

@@ -7,28 +7,75 @@ source "$SCRIPT_DIR/common.sh"
 
 NAME="${1:-default}"
 
-if [[ "$NAME" == "all" ]]; then
-  while IFS= read -r container; do
-    [[ -n "$container" ]] || continue
-    podman_cmd rm -f "$container" >/dev/null 2>&1 || true
-  done < <(podman_cmd ps -a --filter label=io.ccw100.sway-sandbox=1 --format '{{.Names}}')
-  find "$ROOT_DIR/instances" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null \
-    | while IFS= read -r instance; do
-        # Best-effort: a clipboard-bridge or attach hiccup must never block
-        # removing the container/instance dir, the whole point of `kill`.
-        "$SCRIPT_DIR/attach" detach "$instance" >/dev/null 2>&1 || true
-        "$SCRIPT_DIR/clipboard" stop "$instance" || true
-        "$SCRIPT_DIR/view" stop "$instance" || true
-        "$SCRIPT_DIR/host-broker" stop "$instance" || true
-        rm -rf "$(instance_dir "$instance")"
-      done
-  exit 0
+stop_instance() {
+  local instance="$1"
+  local output cleanup_output rc instance_path
+
+  load_instance_env "$instance"
+  "$SCRIPT_DIR/attach" detach "$instance" >/dev/null 2>&1 || true
+  "$SCRIPT_DIR/clipboard" stop "$instance" || true
+  "$SCRIPT_DIR/view" stop "$instance" || true
+  "$SCRIPT_DIR/host-broker" stop "$instance" || true
+
+  # `container exists` distinguishes an already-removed container from a
+  # broken Podman runtime. Do not discard the instance record in the latter
+  # case: it is needed to retry the kill and show the caller the real error.
+  if output="$(podman_cmd container exists "$CONTAINER_NAME" 2>&1)"; then
+    if output="$(podman_cmd rm -f "$CONTAINER_NAME" 2>&1)"; then
+      :
+    else
+      rc=$?
+      printf "failed to remove sandbox '%s': %s\n" "$instance" "${output:-podman rm failed}" >&2
+      return "$rc"
+    fi
+  else
+    rc=$?
+    if [[ "$rc" -ne 1 ]]; then
+      printf "failed to query sandbox '%s': %s\n" "$instance" "${output:-podman container exists failed}" >&2
+      return "$rc"
+    fi
+  fi
+
+  instance_path="$(instance_dir "$instance")"
+  if cleanup_output="$(rm -rf "$instance_path" 2>&1)"; then
+    return
+  fi
+
+  # Files written by container root are owned by a subordinate host UID (for
+  # example 100000). Remove them from the same rootless user namespace rather
+  # than requiring host sudo or leaving a half-deleted instance behind.
+  if ! output="$(podman_cmd unshare rm -rf "$instance_path" 2>&1)"; then
+    printf "failed to remove sandbox files for '%s': %s; rootless cleanup also failed: %s\n" \
+      "$instance" "$cleanup_output" "${output:-podman unshare rm failed}" >&2
+    return 1
+  fi
+}
+
+if [[ "$NAME" != "all" ]]; then
+  stop_instance "$NAME"
+  exit
 fi
 
-load_instance_env "$NAME"
-"$SCRIPT_DIR/attach" detach "$NAME" >/dev/null 2>&1 || true
-"$SCRIPT_DIR/clipboard" stop "$NAME" || true
-"$SCRIPT_DIR/view" stop "$NAME" || true
-"$SCRIPT_DIR/host-broker" stop "$NAME" || true
-podman_cmd rm -f "$CONTAINER_NAME" >/dev/null 2>&1 || true
-rm -rf "$(instance_dir "$NAME")"
+status=0
+while IFS= read -r instance; do
+  [[ -n "$instance" ]] || continue
+  stop_instance "$instance" || status=1
+done < <(find "$ROOT_DIR/instances" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null)
+
+# Remove labelled containers that have no instance directory (for example, a
+# previous interrupted cleanup). A Podman query failure is also a kill failure.
+if ! containers="$(podman_cmd ps -a --filter label=io.ccw100.sway-sandbox=1 --format '{{.Names}}' 2>&1)"; then
+  printf 'failed to list orphaned sandbox containers: %s\n' "${containers:-podman ps failed}" >&2
+  status=1
+else
+  while IFS= read -r container; do
+    [[ -n "$container" ]] || continue
+    if ! output="$(podman_cmd rm -f "$container" 2>&1)"; then
+      printf 'failed to remove orphaned sandbox container %q: %s\n' \
+        "$container" "${output:-podman rm failed}" >&2
+      status=1
+    fi
+  done <<< "$containers"
+fi
+
+exit "$status"
