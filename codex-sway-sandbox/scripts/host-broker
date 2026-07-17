@@ -136,12 +136,18 @@ class Broker:
         request_target = parsed_target.path + (f"?{parsed_target.query}" if parsed_target.query else "")
         filtered = [
             line for line in lines[1:]
-            if not line.lower().startswith((b"authorization:", b"proxy-authorization:", b"host:"))
+            if not line.lower().startswith((
+                b"authorization:", b"proxy-authorization:", b"host:", b"connection:",
+            ))
         ]
         rewritten = [
             f"{method} {request_target} {version}".encode(),
             f"Host: {self.policy['host_header']}".encode(),
             f"Authorization: Basic {self.policy['authorization']}".encode(),
+            # Authenticate one HTTP request per upstream connection. Git reuses
+            # its relay connection after receive-pack discovery; without this,
+            # the following POST bypasses the request parser and loses auth.
+            b"Connection: close",
             *filtered,
         ]
         try:
