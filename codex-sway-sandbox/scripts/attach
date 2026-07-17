@@ -195,7 +195,9 @@ cleanup_attach() {
   fi
   restart_sandbox_waybar
   sandbox_ssh "sandbox-view start" >/dev/null 2>&1 || true
-  "$SCRIPT_DIR/clipboard" start "$NAME" >/dev/null 2>&1 || true
+  # Detached sandboxes without an explicit --clipboard session retain the
+  # one-way export behavior used after native monitor attachment.
+  "$SCRIPT_DIR/clipboard" export "$NAME" >/dev/null 2>&1 || true
   rm -f "$STATE_FILE" "$WATCH_PID_FILE"
 }
 
