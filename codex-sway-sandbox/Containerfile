@@ -83,6 +83,8 @@ RUN pacman-key --init \
 # Some cached packages can be mode 600 and unreadable to the rootless build user.
 # Drop only those unreadable entries so pacman re-downloads them into the
 # persistent cache with usable permissions for later runs.
+# Prefer rustup below if the host package snapshot contains the conflicting
+# unversioned `rust` package; the sandbox pins its toolchain independently.
 RUN mapfile -t packages < <( \
       { \
         printf '%s\n' \
@@ -101,8 +103,10 @@ RUN mapfile -t packages < <( \
           pipewire-pulse \
           python \
           python-pillow \
+          python-pip \
           crun \
           curl \
+          rustup \
           sudo \
           sway \
           tesseract-data-eng \
@@ -124,7 +128,7 @@ RUN mapfile -t packages < <( \
           printf '%s\n' wine wine-mono wine-gecko winetricks cabextract; \
         fi; \
         cat /tmp/host-explicit-packages.txt /tmp/desktop-manager-packages.txt; \
-      } | sed '/^[[:space:]]*#/d;/^[[:space:]]*$/d' | sort -u \
+      } | sed '/^[[:space:]]*#/d;/^[[:space:]]*$/d;/^rust$/d' | sort -u \
     ) \
  && { find /var/cache/pacman/pkg -maxdepth 1 -type f ! -readable -delete 2>/dev/null || true; } \
  && pacman -Syu --noconfirm "${packages[@]}" \
@@ -134,6 +138,20 @@ RUN mapfile -t packages < <( \
  && setcap -r /usr/bin/sway \
  && if [[ "$EXTERNAL_PKG_CACHE" != 1 ]]; then rm -rf /var/cache/pacman/pkg/*; fi \
  && rm -rf /var/lib/pacman/sync/*
+
+# Keep the baseline Python and Rust development environments outside /home and
+# /workspace: both are bind-mounted at runtime, so tooling installed there in
+# the image would disappear when a sandbox boots.  The venv deliberately sees
+# Arch's GTK/Pillow packages; repo sandboxes expose it as an ignored .venv when
+# the checkout does not provide its own environment.
+ENV RUSTUP_HOME=/opt/rustup
+ARG RUST_TOOLCHAIN=1.88.0
+RUN python -m venv --system-site-packages /opt/sandbox-venv \
+ && rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal \
+ && rustup default "$RUST_TOOLCHAIN" \
+ && /opt/sandbox-venv/bin/python -c 'import gi, PIL' \
+ && rustc --version \
+ && cargo --version
 
 # OmniParser is deliberately local and one-frame-at-a-time. PyTorch comes from
 # Arch so it supports the image's current Python ABI; pure/abi3 Python packages

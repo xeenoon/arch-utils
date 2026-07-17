@@ -325,6 +325,12 @@ The `ui` and `ui-vision` commands are symlinks to readable source under
 `/usr/local/share/codex-sway-sandbox/`, so agents can inspect the implementation
 as well as run the tools.
 
+Fresh repo sandboxes also boot with the pinned Rust 1.88.0 toolchain and a
+Python virtual environment that can import the image's GTK and Pillow packages.
+Because `/workspace` is bind-mounted at runtime, each new checkout gets an
+ignored `.venv` symlink to `/opt/sandbox-venv` when it does not already have a
+`.venv`; repositories remain free to replace it with their own environment.
+
 Underneath sit the raw injectors, also usable directly: `wlpointer` for
 pointer motion/clicks/**drags**/scroll through
 `zwlr_virtual_pointer_manager_v1` (clicks take sway's normal input path, so
