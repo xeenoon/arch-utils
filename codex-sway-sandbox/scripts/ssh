@@ -38,7 +38,10 @@ if [[ -z "${SANDBOX_HOST_TMUX_WRAPPED:-}" && -t 0 && -t 1 ]] && command -v tmux 
   for arg in "$@"; do
     tmux_command+=" $(shell_quote "$arg")"
   done
-  exec tmux new-session -A -s "$CONTAINER_NAME" "$tmux_command"
+  # SSH does not forward locale variables unless both the client and server are
+  # configured for it. Force UTF-8 for this client so tmux does not replace
+  # non-ASCII characters with underscores when the host locale is absent.
+  exec tmux -u new-session -A -s "$CONTAINER_NAME" "$tmux_command"
 fi
 
 if [[ $# -gt 0 ]]; then
