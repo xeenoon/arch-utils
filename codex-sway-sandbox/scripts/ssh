@@ -33,15 +33,30 @@ ssh_opts=(
 )
 
 if [[ -z "${SANDBOX_HOST_TMUX_WRAPPED:-}" && -t 0 && -t 1 ]] && command -v tmux >/dev/null 2>&1; then
-  tmux_command="unset TMUX; export SANDBOX_HOST_TMUX_WRAPPED=1; exec $(shell_quote "$SCRIPT_DIR/ssh")"
+  # tmux itself returns 0 when its last pane exits, regardless of the command's
+  # status. Pass the inner SSH status through a file so `close` can still
+  # return 42 to the launcher and trigger instance removal. Keep the file
+  # stable per instance: after a detach, a later client attaches to the
+  # existing host tmux session rather than creating the command, but it must
+  # still be able to read the status written when that session eventually ends.
+  tmux_status_file="$(instance_meta_dir "$NAME")/host-tmux.status"
+  rm -f "$tmux_status_file"
+
+  tmux_command="unset TMUX; export SANDBOX_HOST_TMUX_WRAPPED=1; $(shell_quote "$SCRIPT_DIR/ssh")"
   tmux_command+=" $(shell_quote "$NAME")"
   for arg in "$@"; do
     tmux_command+=" $(shell_quote "$arg")"
   done
+  tmux_command+="; rc=\$?; printf '%s\\n' \"\$rc\" > $(shell_quote "$tmux_status_file"); exit \"\$rc\""
   # SSH does not forward locale variables unless both the client and server are
   # configured for it. Force UTF-8 for this client so tmux does not replace
   # non-ASCII characters with underscores when the host locale is absent.
-  exec tmux -u new-session -A -s "$CONTAINER_NAME" "$tmux_command"
+  tmux_rc=0
+  tmux -u new-session -A -s "$CONTAINER_NAME" "$tmux_command" || tmux_rc=$?
+  if [[ -f "$tmux_status_file" ]]; then
+    read -r tmux_rc < "$tmux_status_file" || tmux_rc=1
+  fi
+  exit "$tmux_rc"
 fi
 
 if [[ $# -gt 0 ]]; then
