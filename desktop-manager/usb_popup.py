@@ -45,6 +45,7 @@ CONTENT_WIDTH = WINDOW_WIDTH - CONTENT_SIDE_MARGIN * 2
 REPO_DIR = Path(__file__).resolve().parent
 
 KIND_ICON = {"serial": "󰆍", "storage": "󰋊", "display": "󰍹", "usb": "󰕓"}
+USER_OWNED_FILESYSTEMS = {"exfat", "vfat", "fat", "msdos", "ntfs", "ntfs3", "fuseblk"}
 
 DUMMY_DEVICES = [
     Device("serial:ttyACM0", "serial", "Espressif ESP32-S3", "/dev/ttyACM0 · 115200 baud · 8N1, no flow · RX 12.4 kB/s", "/dev/ttyACM0", baud=115200, framing="8N1, no flow"),
@@ -75,6 +76,20 @@ def parse_args():
     parser.add_argument("--center-bar", action="store_true")
     parser.add_argument("--hosted", action="store_true")
     return parser.parse_args()
+
+
+def mount_options(device: Device) -> str:
+    options = ["rw"]
+    if device.fstype.lower() in USER_OWNED_FILESYSTEMS:
+        options.extend((f"uid={os.getuid()}", f"gid={os.getgid()}", "umask=0022"))
+    return ",".join(options)
+
+
+def udisksctl_command(device: Device, action: str) -> list[str]:
+    command = ["udisksctl", action, "--block-device", device.devnode, "--no-user-interaction"]
+    if action == "mount":
+        command.extend(("--options", mount_options(device)))
+    return command
 
 
 def focused_output_rect():
@@ -392,7 +407,8 @@ class UsbPopup(Gtk.Window):
         if self.args.dummy:
             mounted = not device.mounted
             mountpoint = "/run/media/FIELD_LOGS" if mounted else ""
-            detail = device.detail.rsplit(" · ", 1)[0] + f" · {mountpoint or 'not mounted'}"
+            mount_detail = f"{mountpoint} (read/write)" if mounted else "not mounted"
+            detail = device.detail.rsplit(" · ", 1)[0] + f" · {mount_detail}"
             updated = dataclasses.replace(device, mounted=mounted, mountpoint=mountpoint, detail=detail)
             self._devices = [updated if item.key == device.key else item for item in self._devices]
             self.set_message("Mounted FIELD_LOGS" if updated.mounted else "Unmounted FIELD_LOGS")
@@ -407,7 +423,7 @@ class UsbPopup(Gtk.Window):
         threading.Thread(target=self._mount_worker, args=(device, action), daemon=True).start()
 
     def _mount_worker(self, device, action):
-        result = subprocess.run(["udisksctl", action, "--block-device", device.devnode, "--no-user-interaction"], capture_output=True, text=True, check=False)
+        result = subprocess.run(udisksctl_command(device, action), capture_output=True, text=True, check=False)
         GLib.idle_add(self._mount_finished, device.key, result)
 
     def _mount_finished(self, key, result):
