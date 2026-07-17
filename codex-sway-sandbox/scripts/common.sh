@@ -153,6 +153,11 @@ reset_stale_container() {
     "$ROOT_DIR/scripts/clipboard" stop "$instance_name" >/dev/null 2>&1 || true
     "$ROOT_DIR/scripts/view" stop "$instance_name" >/dev/null 2>&1 || true
     "$ROOT_DIR/scripts/host-broker" stop "$instance_name" >/dev/null 2>&1 || true
+    # The native attach watcher normally clears these when its window or the
+    # container goes away. An unsafe crash can leave the files behind, making
+    # `sandbox attach status` report an old monitor attachment after recovery.
+    rm -f "$(instance_meta_dir "$instance_name")/attach.state" \
+          "$(instance_meta_dir "$instance_name")/attach-watch.pid"
     rm -f "$(instance_meta_dir "$instance_name")/clipboard-sync.pid"
   fi
 }
