@@ -167,6 +167,15 @@ for i in "${!REPONAMES[@]}"; do
   git -C "$dest" remote set-url origin "${CONTAINER_ORIGINS[$i]}"   # reachable from inside the sandbox
   REPO_DIRS+=("/workspace/$reponame")
 
+  # /workspace is bind-mounted, so an image-baked .venv would be hidden at
+  # runtime. Expose the image's system-site-packages environment per checkout,
+  # unless the repository already supplies or creates its own .venv.
+  if [[ ! -e "$dest/.venv" && ! -L "$dest/.venv" ]]; then
+    ln -s /opt/sandbox-venv "$dest/.venv"
+    grep -qxF '/.venv' "$dest/.git/info/exclude" 2>/dev/null \
+      || echo '/.venv' >> "$dest/.git/info/exclude"
+  fi
+
   read -r -d '' AGENTS_DOC <<EOF || true
 # Agent workflow (sandbox)
 
