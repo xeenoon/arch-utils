@@ -43,13 +43,14 @@ Inside the sandbox, run **`close`** to kill the container and remove the instanc
 (these `<dir>` sandboxes are throwaway, so this keeps them from piling up). It
 warns first if you have uncommitted changes or unpushed commits (`close -f` to
 force). The host launcher opens a local tmux session named after the container
-(for example `sandbox-default`) and SSH attaches to a tmux session named
-`controller` inside the sandbox. Plain **`exit`** ends the controller shell and
-closes the local tmux session while leaving the container running; detach from
-tmux or reconnect with `./sandbox <name>` (see `sandbox list` for the name) to
-return to the same in-sandbox controller session. Clean up later with
-`sandbox kill <name>`. A reattached session gets the same `new-task`/`open-pr`
-tooling and `close` command as the original session.
+(for example `sandbox-default`) which SSHes straight into an interactive shell
+in the sandbox — no nested tmux session inside the container. Plain **`exit`**
+ends that shell and closes the local tmux session while leaving the container
+running; detach from the host tmux (`Ctrl-b d`) or reconnect with
+`./sandbox <name>` (see `sandbox list` for the name) to get back to the same
+host-side session. Clean up later with `sandbox kill <name>`. A reattached
+session gets the same `new-task`/`open-pr` tooling and `close` command as the
+original session.
 
 `close` also works from any plain named sandbox (`./sandbox <name>`), not just
 `<dir>` repo sandboxes — there it just warns if `/workspace` has files in it
@@ -67,11 +68,9 @@ in podman's database while its process is dead is not handed back as if healthy.
 Instead the leftover is cleaned up (unpaused if needed, force-removed, its stale
 clipboard bridge cleared) and the container is recreated from the persistent
 `instances/<name>/` home and workspace, so persisted files are kept. Live
-process state inside the old container, including tmux sessions and running
-shell jobs, cannot be restored after the container is force-removed.
-New images include tmux-resurrect: tmux layout, pane working directories, pane
-contents, and supported commands are periodically saved under the persistent
-home and restored when the controller session is recreated after a restart.
+process state inside the old container, including running shell jobs, cannot
+be restored after the container is force-removed. Reconnecting always lands
+in a fresh interactive shell.
 
 ## Layout
 
