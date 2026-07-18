@@ -80,8 +80,7 @@ if [[ $# -gt 0 ]]; then
     /usr/local/bin/sandbox-controller -- "$remote_command"
 fi
 
-# No remote command: attach to the persistent in-sandbox controller tmux
-# session. The controller's default command is the interactive sandbox shell
-# with `close` defined, so its exit code (42 when the user runs `close`) still
-# propagates back to the `sandbox` launcher after the controller session exits.
+# No remote command: run the controller entrypoint, whose default command is
+# the interactive sandbox shell with `close` defined, so its exit code (42
+# when the user runs `close`) propagates back to the `sandbox` launcher.
 exec ssh -tt "${ssh_opts[@]}" sandbox@127.0.0.1 /usr/local/bin/sandbox-controller
