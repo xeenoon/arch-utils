@@ -89,6 +89,7 @@ RUN mapfile -t packages < <( \
       { \
         printf '%s\n' \
           bluez-utils \
+          clang \
           dbus \
           foot \
           git \
@@ -96,6 +97,8 @@ RUN mapfile -t packages < <( \
           jack2 \
           libcap \
           libpulse \
+          lld \
+          llvm \
           nodejs \
           npm \
           openssh \
@@ -107,6 +110,7 @@ RUN mapfile -t packages < <( \
           crun \
           curl \
           rustup \
+          sdl3 \
           sudo \
           sway \
           tesseract-data-eng \
@@ -138,6 +142,48 @@ RUN mapfile -t packages < <( \
  && setcap -r /usr/bin/sway \
  && if [[ "$EXTERNAL_PKG_CACHE" != 1 ]]; then rm -rf /var/cache/pacman/pkg/*; fi \
  && rm -rf /var/lib/pacman/sync/*
+
+# --- Apple/iOS cross-compilation toolchain ----------------------------------
+# The sandbox can build iOS (arm64-apple-ios) binaries natively: clang targets
+# Apple platforms out of the box and lld ships ld64.lld, LLVM's Mach-O linker
+# (both installed above; llvm supplies llvm-objdump/llvm-otool for inspecting
+# the results). What stock Linux packages cannot provide are Apple's platform
+# headers and .tbd link stubs, so a community-repacked iPhoneOS SDK
+# (github.com/theos/sdks, pinned by commit) is baked into /opt/ios-toolchain --
+# sparse-cloned so only the one SDK is fetched, .git stripped from the layer.
+# rcodesign (from apple-platform-rs, prebuilt musl binary, pinned by sha256)
+# codesigns and verifies Mach-O bundles/IPAs from Linux, the step between
+# "binary cross-compiles" and "installable on a device". The layer ends by
+# actually linking an arm64-apple-ios executable against the SDK's libSystem
+# stubs, so a broken toolchain fails the image build, not the first user.
+# examples/ios-triangle consumes all of this via $IOS_TOOLCHAIN_DIR.
+ARG IOS_SDKS_COMMIT=0222fd5413cf4b9af096f37b4621afa2688572f7
+ARG IOS_SDK_NAME=iPhoneOS16.5.sdk
+ARG RCODESIGN_VERSION=0.29.0
+ARG RCODESIGN_SHA256=dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
+ENV IOS_TOOLCHAIN_DIR=/opt/ios-toolchain
+RUN git clone --filter=blob:none --sparse https://github.com/theos/sdks /tmp/ios-sdks \
+ && git -C /tmp/ios-sdks checkout "$IOS_SDKS_COMMIT" \
+ && git -C /tmp/ios-sdks sparse-checkout set "$IOS_SDK_NAME" \
+ && install -d "$IOS_TOOLCHAIN_DIR/sdks" \
+ && mv "/tmp/ios-sdks/$IOS_SDK_NAME" "$IOS_TOOLCHAIN_DIR/sdks/$IOS_SDK_NAME" \
+ && rm -rf /tmp/ios-sdks \
+ && curl -L --fail --retry 3 \
+      "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/${RCODESIGN_VERSION}/apple-codesign-${RCODESIGN_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+      -o /tmp/rcodesign.tar.gz \
+ && echo "${RCODESIGN_SHA256}  /tmp/rcodesign.tar.gz" | sha256sum -c - \
+ && tar -xzf /tmp/rcodesign.tar.gz -C /tmp \
+ && install -m 755 "/tmp/apple-codesign-${RCODESIGN_VERSION}-x86_64-unknown-linux-musl/rcodesign" \
+      /usr/local/bin/rcodesign \
+ && rm -rf /tmp/rcodesign.tar.gz "/tmp/apple-codesign-${RCODESIGN_VERSION}-x86_64-unknown-linux-musl" \
+ && printf 'int main(void){return 0;}\n' > /tmp/ios-smoke.c \
+ && clang -target arm64-apple-ios15.0 \
+      -isysroot "$IOS_TOOLCHAIN_DIR/sdks/$IOS_SDK_NAME" -fuse-ld=lld \
+      /tmp/ios-smoke.c -o /tmp/ios-smoke \
+ && llvm-objdump --macho --private-header /tmp/ios-smoke | grep ARM64 >/dev/null \
+ && rcodesign sign /tmp/ios-smoke \
+ && rcodesign print-signature-info /tmp/ios-smoke | grep CodeDirectory >/dev/null \
+ && rm /tmp/ios-smoke.c /tmp/ios-smoke
 
 # Keep the baseline Python and Rust development environments outside /home and
 # /workspace: both are bind-mounted at runtime, so tooling installed there in
