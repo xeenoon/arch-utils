@@ -1,0 +1,24 @@
+{
+  "name": "ios-triangle GLES smoke test",
+  "comment": "Re-runnable proof for examples/ios-triangle: launches the SDL3+GLES3 app on the live sway display, verifies rendered pixels from real screenshots, and exercises keyboard + pointer input. Run via examples/ios-triangle/run-test.sh (it gates on the pixel-check log, since exec steps are fire-and-forget), or directly from the repo root: ui run examples/ios-triangle/triangle-flow.json. The settle waits give the async pixel checks time to screenshot before the next state change; check-pixels.py also verifies the title so a race surfaces as FAIL, never a false pass.",
+  "steps": [
+    {"do": "exec", "cmd": "./examples/ios-triangle/triangle",
+     "wait_window": "ios-triangle", "timeout": 15},
+    {"do": "wait", "window": "clicks=0 bg=slate"},
+    {"do": "exec", "cmd": "python3 examples/ios-triangle/check-pixels.py slate"},
+    {"do": "wait", "settle": 700},
+    {"do": "key", "combo": ["space"]},
+    {"do": "wait", "window": "clicks=1 bg=teal"},
+    {"do": "exec", "cmd": "python3 examples/ios-triangle/check-pixels.py teal"},
+    {"do": "wait", "settle": 700},
+    {"do": "exec",
+     "cmd": "ui click $(python3 examples/ios-triangle/check-pixels.py --center)"},
+    {"do": "wait", "window": "clicks=2 bg=orange"},
+    {"do": "exec", "cmd": "python3 examples/ios-triangle/check-pixels.py orange"},
+    {"do": "wait", "settle": 700},
+    {"do": "exec",
+     "cmd": "grim -g \"$(python3 examples/ios-triangle/check-pixels.py --geometry)\" proof/ios-triangle-orange.png"},
+    {"do": "wait", "settle": 700},
+    {"do": "key", "combo": ["Escape"]}
+  ]
+}

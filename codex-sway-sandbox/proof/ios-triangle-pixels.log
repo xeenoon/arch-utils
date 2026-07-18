@@ -1,0 +1,6 @@
+OK: corner is slate background rgb(31, 31, 46) vs expected rgb(31, 31, 46) (max delta 0)
+OK: triangle centroid is RGB blend rgb(85, 85, 85) vs expected rgb(85, 85, 85) (max delta 0)
+OK: corner is teal background rgb(0, 128, 128) vs expected rgb(0, 128, 128) (max delta 0)
+OK: triangle centroid is RGB blend rgb(85, 85, 85) vs expected rgb(85, 85, 85) (max delta 0)
+OK: corner is orange background rgb(217, 115, 13) vs expected rgb(217, 115, 13) (max delta 0)
+OK: triangle centroid is RGB blend rgb(85, 85, 85) vs expected rgb(85, 85, 85) (max delta 0)
