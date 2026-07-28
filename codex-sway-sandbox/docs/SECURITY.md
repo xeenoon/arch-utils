@@ -40,6 +40,23 @@ boundary.
 - Clipboard bridging is opt-in and accepts only bounded plain text, PNG, and
   JPEG payloads. File URI lists and arbitrary MIME data are rejected.
 
+## Android/KVM opt-in
+
+`--android` selects a separate image and passes exactly `/dev/kvm` read-write
+with Podman's `--group-add keep-groups`. KVM is not part of the generic device
+allowlist and is never present in baseline or Wine containers. Container reuse
+also compares the `io.ccw100.sway-sandbox.variant` label, so changing the
+requested variant recreates an otherwise healthy container rather than reusing
+one with the wrong device/image boundary.
+
+KVM exposes a substantial host-kernel virtualization interface to untrusted
+container code. Hardware acceleration makes the Android emulator practical,
+but a KVM or kernel vulnerability could cross the container boundary; this is
+why exposure is explicit and mutually exclusive with Wine. The emulator, ADB,
+console, gRPC, VNC, and noVNC ports are not published by the Android feature.
+The launcher's only steady publication remains SSH on host `127.0.0.1`; VNC
+still uses the existing authenticated loopback forwarding workflow.
+
 ## Device grants
 
 Device access requires both a host allowlist entry and an instance grant.
@@ -77,6 +94,8 @@ endpoints receive HTTP 403.
 - Explicit `--audio`, `--battery`, raw USB, camera, serial, and writable
   storage grants expose the corresponding host service, kernel driver, or
   physical device.
+- `--android` exposes `/dev/kvm` read-write and therefore the host KVM kernel
+  attack surface to the container.
 - The Forge token may retain broader server privileges, but the broker limits
   what the sandbox can ask it to do. A dedicated Forge bot token with only
   repository write/PR permissions would reduce host-side secret impact.

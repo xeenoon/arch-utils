@@ -3,19 +3,25 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-usage: ./scripts/build [--wine]
+usage: ./scripts/build [--wine | --android]
 
   --wine   also bake Wine (wine, wine-mono, wine-gecko, winetricks,
            cabextract) into the image, tagged separately (see
            WINE_IMAGE_NAME in scripts/common.sh) so `./sandbox --wine`
            boots instantly instead of installing Wine at every boot.
+  --android
+           bake Google's Android SDK, emulator, API 36 AOSP ATD image, and
+           JDK 17 into a separately tagged image (see ANDROID_IMAGE_NAME in
+           scripts/common.sh).
 EOF
 }
 
 wine_opt=""
+android_opt=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --wine) wine_opt=1; shift ;;
+    --android) android_opt=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown option: $1" >&2; usage >&2; exit 1 ;;
   esac
@@ -25,12 +31,19 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 source "$SCRIPT_DIR/common.sh"
 
+if [[ -n "$wine_opt" && -n "$android_opt" ]]; then
+  echo "error: --android and --wine are mutually exclusive" >&2
+  exit 2
+fi
+
 sync_build_context
 prepare_build_package_cache
 
 target_image="$IMAGE_NAME"
 if [[ -n "$wine_opt" ]]; then
   target_image="$WINE_IMAGE_NAME"
+elif [[ -n "$android_opt" ]]; then
+  target_image="$ANDROID_IMAGE_NAME"
 fi
 
 # Reuse a persistent project-local pacman cache during the build. It is seeded
@@ -44,6 +57,8 @@ if [[ -d "$PROJECT_PKG_CACHE" ]]; then
 fi
 if [[ -n "$wine_opt" ]]; then
   build_args+=(--build-arg SANDBOX_WITH_WINE=1)
+elif [[ -n "$android_opt" ]]; then
+  build_args+=(--build-arg SANDBOX_WITH_ANDROID=1)
 fi
 
 podman_cmd build "${build_args[@]}" "$ROOT_DIR"

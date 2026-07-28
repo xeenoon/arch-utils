@@ -6,6 +6,9 @@ IMAGE_NAME="${IMAGE_NAME:-localhost/codex-sway-sandbox:latest}"
 # Built by `./scripts/build --wine`: same image with Wine baked in at build
 # time, selected at boot by `./sandbox --wine` (see wine_enabled() below).
 WINE_IMAGE_NAME="${WINE_IMAGE_NAME:-${IMAGE_NAME%:*}:wine}"
+# Built by `./scripts/build --android`: same image with Google's Android SDK
+# and emulator baked in, selected at boot by `./sandbox --android`.
+ANDROID_IMAGE_NAME="${ANDROID_IMAGE_NAME:-${IMAGE_NAME%:*}:android}"
 HOST_HOME="${HOST_HOME:-/home/ccw100}"
 DESKTOP_MANAGER_DIR="${DESKTOP_MANAGER_DIR:-$HOST_HOME/repos/desktop-manager}"
 # Self-hosted Forgejo git server (see ~/repos/git-server). Used by `scripts/open`
@@ -105,6 +108,36 @@ battery_enabled() {
 
 wine_enabled() {
   truthy "${SANDBOX_WINE:-}"
+}
+
+android_enabled() {
+  truthy "${SANDBOX_ANDROID:-}"
+}
+
+validate_image_variant_selection() {
+  if wine_enabled && android_enabled; then
+    echo "error: --android and --wine are mutually exclusive" >&2
+    return 2
+  fi
+}
+
+selected_image_variant() {
+  validate_image_variant_selection || return
+  if android_enabled; then
+    printf '%s\n' android
+  elif wine_enabled; then
+    printf '%s\n' wine
+  else
+    printf '%s\n' baseline
+  fi
+}
+
+selected_image_name() {
+  case "$(selected_image_variant)" in
+    android) printf '%s\n' "$ANDROID_IMAGE_NAME" ;;
+    wine) printf '%s\n' "$WINE_IMAGE_NAME" ;;
+    baseline) printf '%s\n' "$IMAGE_NAME" ;;
+  esac
 }
 
 container_forge_url() {
@@ -411,6 +444,7 @@ load_instance_env() {
   SANDBOX_WIFI="${SANDBOX_WIFI:-${WIFI:-0}}"
   SANDBOX_BATTERY="${SANDBOX_BATTERY:-${BATTERY:-0}}"
   SANDBOX_WINE="${SANDBOX_WINE:-${WINE:-0}}"
+  SANDBOX_ANDROID="${SANDBOX_ANDROID:-${ANDROID:-0}}"
   SANDBOX_HOST_DISPLAY="${SANDBOX_HOST_DISPLAY:-${HOST_DISPLAY:-0}}"
   SANDBOX_CLIPBOARD="${SANDBOX_CLIPBOARD:-${CLIPBOARD:-0}}"
 }
@@ -450,6 +484,7 @@ save_instance_env() {
     "WIFI=${SANDBOX_WIFI:-0}" \
     "BATTERY=${SANDBOX_BATTERY:-0}" \
     "WINE=${SANDBOX_WINE:-0}" \
+    "ANDROID=${SANDBOX_ANDROID:-0}" \
     "HOST_DISPLAY=${SANDBOX_HOST_DISPLAY:-0}" \
     "CLIPBOARD=${SANDBOX_CLIPBOARD:-0}"
 }

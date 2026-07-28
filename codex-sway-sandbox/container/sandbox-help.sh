@@ -67,6 +67,12 @@ if command -v wine >/dev/null 2>&1; then
 EOF
 fi
 
+if command -v android >/dev/null 2>&1; then
+  cat <<'EOF'
+  android --help          build/test apps and manage the headless API 36 AVD
+EOF
+fi
+
 if [[ -d /workspace/.agent/bin ]]; then
   cat <<'EOF'
 
