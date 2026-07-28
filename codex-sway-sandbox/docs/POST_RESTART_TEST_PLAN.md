@@ -139,3 +139,59 @@ Run `./sandbox detach security-ut`, `./sandbox view-stop security-ut`, and
 `./sandbox kill security-ut`. Remove temporary device policies, fixture files,
 Forge branches/PRs, sentinels, listeners, and test processes. Confirm no helper,
 SSH-forward, broker, viewer, or container process remains.
+
+## 9. Android variant (opt-in, KVM-capable hosts only)
+
+Run the following from the normal host shell before building and record the
+successful exit status plus loaded modules:
+
+```bash
+test -c /dev/kvm
+test -r /dev/kvm
+test -w /dev/kvm
+lsmod | grep '^kvm'
+```
+
+1. Record the baseline image ID/digest and `pacman -Qq | sha256sum`. Run
+   `./scripts/build --android`, then prove the baseline tag, digest, and package
+   hash are unchanged and the separate Android tag exists. Confirm
+   `./scripts/build --android --wine` and `./sandbox --android --wine` fail with
+   the mutual-exclusion error.
+2. With the Android image temporarily absent or renamed, confirm
+   `./sandbox --android --no-ssh android-check` fails clearly and recommends
+   `./scripts/build --android` before it touches a container.
+3. Start disposable baseline and Android instances. Inspect Podman devices,
+   groups, labels, image IDs, memory/CPU/shm configuration, mounts, and port
+   mappings. Baseline must have variant `baseline` and no `/dev/kvm`; Android
+   must have variant `android`, exactly `/dev/kvm:/dev/kvm:rw`, keep-groups,
+   8 GiB memory, 8 CPUs on a 16-CPU host, and 2 GiB `/dev/shm`.
+4. Run `./sandbox --android --no-ssh android-check`, then inside run
+   `emulator -accel-check` and `android doctor`. Both must pass, including JDK
+   17 and every revision in `/etc/sandbox/android-sdk-packages.txt`.
+5. In the repository checkout inside the Android instance, run:
+
+   ```bash
+   ui run examples/android-smoke/android-smoke-flow.json \
+     --transcript /tmp/android-smoke-flow.txt
+   ```
+
+   Require `PASS` in the transcript. Preserve the `run-smoke.sh` terminal
+   output plus `proof/before.png`, `proof/after.png`, both UI XML dumps, and
+   logcat. This gates `assembleDebug`, unit tests, lint,
+   `connectedDebugAndroidTest`, install, launch, screenshot, UI dump, tap, text,
+   key input, and log collection.
+6. Stop the emulator, record a harmless marker in the AVD, remove/recreate only
+   the container (not `instances/android-check`), restart, and verify the marker
+   and `~/.android/avd/ssh-test-api36.avd` survive. Run `android reset` and prove
+   writable device data is reset while the AVD definition remains.
+7. Re-select baseline and Android for one disposable instance (updating its
+   persisted validated `ANDROID` boolean through the launcher/state helper).
+   Each switch must recreate the container, change both image and variant
+   label, and add/remove `/dev/kvm` accordingly; a healthy wrong variant must
+   never be reused.
+8. Inspect host listeners and Podman port mappings while the emulator runs.
+   Reject any non-loopback emulator, ADB, console, VNC, or gRPC listener. No
+   Android-specific port may be published at all.
+9. Stop the emulator and kill the disposable instances. Record disk use for the
+   image, persistent AVD, Gradle cache, and build outputs before removing the
+   disposable artifacts.

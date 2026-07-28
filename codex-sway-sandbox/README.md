@@ -162,6 +162,59 @@ sandbox — app-specific prerequisites (e.g. `winetricks vcrun2008` for an
 older MFC app) are on you to install same as anything else; `--wine` only
 guarantees Wine itself is there.
 
+Android development is another opt-in image variant. It contains JDK 17 and
+Google's official command-line SDK, emulator, API 36 platform/build tools, and
+the lightweight `aosp_atd;x86_64` system image under `/opt/android-sdk`:
+
+```bash
+./scripts/build --android             # builds codex-sway-sandbox:android
+./sandbox --android android-dev       # persists Android selection for this instance
+./sandbox --android --no-ssh android-check
+./scripts/ssh android-check emulator -accel-check
+```
+
+`--android` and `--wine` are mutually exclusive. Only Android instances receive
+`/dev/kvm`; the launcher fails before container creation unless it is a readable
+and writable character device. The default resource envelope on a 16-CPU host
+is 8 GiB memory, 8 CPUs, and (for a newly selected Android instance) 2 GiB of
+lazily allocated `/dev/shm`. The wrapper keeps one 2048 MiB AVD running at a
+time and configures Gradle for a 2048 MiB heap with two workers.
+
+Inside the Android sandbox, the `android` helper wraps the standard tools:
+
+```bash
+android doctor
+android avd-create                 # persistent ~/.android/avd/ssh-test-api36.avd
+android start
+android build                      # ./gradlew assembleDebug
+android unit-test
+android lint
+android instrumented-test
+android install [app-debug.apk]
+android launch [application.id]
+android screenshot [screen.png]
+android dump-ui [window.xml]
+android tap 540 1200
+android text 'hello world'
+android keyevent KEYCODE_BACK
+android logcat -d
+android stop
+android reset
+```
+
+Run `examples/android-smoke/run-smoke.sh` inside that image for the complete
+build/emulator proof, or replay its checked-in `ui run` flow as documented in
+the fixture README. AVD state lives in persistent `~/.android`; the read-only
+system image stays in `/opt/android-sdk`. Gradle caches live in persistent
+`~/.gradle`. Budget approximately 5–8 GiB for the Android image, 2–6 GiB per
+AVD, 1–4 GiB per Gradle cache, plus project-dependent APK/build outputs.
+
+The image intentionally excludes Android Studio, a host JDK, host QEMU/libvirt,
+Gradle/Kotlin packages, and `android-tools`. Projects provide `./gradlew`; the
+SDK's platform-tools provides `adb`; Google's emulator provides its own QEMU.
+The AOSP ATD image has no Google Play services. Release keys must never be put
+in the image or persistent sandbox home—only debug signing is supported here.
+
 Kill the default sandbox:
 
 ```bash

@@ -1,0 +1,8 @@
+# sdkmanager identifier|expected Pkg.Revision|source.properties path|mode
+# The build fails when a floating identifier resolves to a different revision.
+cmdline-tools;latest|22.0|cmdline-tools/latest/source.properties|manual
+platform-tools|37.0.0|platform-tools/source.properties
+emulator|36.6.11|emulator/source.properties
+platforms;android-36|2|platforms/android-36/source.properties
+build-tools;36.0.0|36.0.0|build-tools/36.0.0/source.properties
+system-images;android-36;aosp_atd;x86_64|1|system-images/android-36/aosp_atd/x86_64/source.properties

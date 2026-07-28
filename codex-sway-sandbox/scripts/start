@@ -8,6 +8,7 @@ source "$SCRIPT_DIR/common.sh"
 NAME="${1:-default}"
 
 load_instance_env "$NAME"
+validate_image_variant_selection
 ensure_instance_keys "$NAME"
 prepare_instance_auth_seed "$NAME"
 scrub_instance_remote_credentials "$NAME"
@@ -40,6 +41,8 @@ if [[ -n "${SANDBOX_PROFILE:-}" ]]; then
 fi
 if [[ -n "${SANDBOX_SHM_SIZE:-}" ]]; then
   SHM_SIZE="$SANDBOX_SHM_SIZE"
+elif android_enabled && [[ "$SHM_SIZE" == 1g ]]; then
+  SHM_SIZE=2g
 fi
 SANDBOX_HOST_DISPLAY=0
 SANDBOX_BLUETOOTH=0
@@ -57,18 +60,25 @@ PODMAN_USERNS_MODE=keep-id
 CONTAINER_USER=1000:1000
 NETWORK_MODE="$(sandbox_network_mode)"
 SERVICE_LISTEN_ADDRESS=0.0.0.0
-TARGET_IMAGE="$IMAGE_NAME"
+REQUESTED_VARIANT="$(selected_image_variant)"
+TARGET_IMAGE="$(selected_image_name)"
 HOST_XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 if [[ -n "${WAYLAND_DISPLAY:-}" && "$WAYLAND_DISPLAY" = /* ]]; then
   HOST_WAYLAND_SOCKET="$WAYLAND_DISPLAY"
 else
   HOST_WAYLAND_SOCKET="$HOST_XDG_RUNTIME_DIR/${WAYLAND_DISPLAY:-wayland-0}"
 fi
-if wine_enabled; then
-  TARGET_IMAGE="$WINE_IMAGE_NAME"
+if [[ "$REQUESTED_VARIANT" != baseline ]]; then
   if ! podman_cmd image exists "$TARGET_IMAGE"; then
-    echo "error: --wine needs the '$TARGET_IMAGE' image; build it first with:" >&2
-    echo "  ./scripts/build --wine" >&2
+    echo "error: --$REQUESTED_VARIANT needs the '$TARGET_IMAGE' image; build it first with:" >&2
+    echo "  ./scripts/build --$REQUESTED_VARIANT" >&2
+    exit 1
+  fi
+fi
+
+if android_enabled; then
+  if [[ ! -c /dev/kvm || ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+    echo "error: --android requires readable and writable host device /dev/kvm" >&2
     exit 1
   fi
 fi
@@ -78,7 +88,10 @@ fi
 # is dead; container_responsive probes it rather than trusting that state, so a
 # stale container is recovered instead of being handed back as if healthy.
 container_security_version="$(podman_cmd inspect -f '{{index .Config.Labels "io.ccw100.sway-sandbox.security-version"}}' "$CONTAINER_NAME" 2>/dev/null || true)"
-if container_responsive "$CONTAINER_NAME" && [[ "$container_security_version" == "$SECURITY_VERSION" ]]; then
+container_variant="$(podman_cmd inspect -f '{{index .Config.Labels "io.ccw100.sway-sandbox.variant"}}' "$CONTAINER_NAME" 2>/dev/null || true)"
+if container_responsive "$CONTAINER_NAME" \
+    && [[ "$container_security_version" == "$SECURITY_VERSION" ]] \
+    && [[ "$container_variant" == "$REQUESTED_VARIANT" ]]; then
   if [[ -f "$(instance_dir "$NAME")/meta/host-private/forge.json" ]]; then
     "$SCRIPT_DIR/host-broker" start "$NAME"
   fi
@@ -132,6 +145,9 @@ device_args=()
 while IFS= read -r -d '' argument; do
   device_args+=("$argument")
 done < <("$SCRIPT_DIR/device-control" podman-args "$NAME")
+if android_enabled; then
+  device_args+=(--device /dev/kvm:/dev/kvm:rw --group-add keep-groups)
+fi
 
 if [[ -f "$SEED_AUTH_DIR/gitconfig" ]]; then
   mount_args+=(--volume "$SEED_AUTH_DIR/gitconfig:/run/host-auth/gitconfig:ro")
@@ -181,6 +197,7 @@ run_args=(
   --label io.ccw100.sway-sandbox=1
   --label "io.ccw100.sway-sandbox.instance=$INSTANCE_NAME"
   --label "io.ccw100.sway-sandbox.security-version=$SECURITY_VERSION"
+  --label "io.ccw100.sway-sandbox.variant=$REQUESTED_VARIANT"
 )
 run_args+=("${device_args[@]}")
 run_args+=(

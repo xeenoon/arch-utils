@@ -65,6 +65,10 @@ ARG EXTERNAL_PKG_CACHE=0
 # instead of installing it at container boot (see entrypoint.sh) -- avoids
 # paying the ~1GB install cost on every freshly-created --wine container.
 ARG SANDBOX_WITH_WINE=0
+# Set by `./scripts/build --android` to bake the official Google SDK and the
+# API 36 AOSP ATD emulator image into an opt-in image. It is deliberately
+# separate from Wine so the project maintains three, not four, combinations.
+ARG SANDBOX_WITH_ANDROID=0
 ARG OMNIPARSER_REPO=https://huggingface.co/microsoft/OmniParser-v2.0/resolve/main
 ARG FLORENCE_REPO=https://huggingface.co/microsoft/Florence-2-base/resolve/main
 ARG OMNIPARSER_DETECT_SHA256=dab3d4351ad00b035db829909a4db98354d5a90f6990e4ac00222a9a95d4bf57
@@ -75,6 +79,8 @@ COPY generated/desktop-manager-packages.txt /tmp/desktop-manager-packages.txt
 COPY generated/foreign-packages/ /tmp/foreign-packages/
 COPY generated/desktop-manager/ /opt/desktop-manager/
 COPY container/sandbox-usb-devices.py /opt/desktop-manager/usb_devices.py
+COPY container/android-sdk-packages.txt /etc/sandbox/android-sdk-packages.txt
+COPY container/android /tmp/android
 
 RUN pacman-key --init \
  && pacman-key --populate archlinux
@@ -131,9 +137,23 @@ RUN mapfile -t packages < <( \
         if [[ "$SANDBOX_WITH_WINE" == 1 ]]; then \
           printf '%s\n' wine wine-mono wine-gecko winetricks cabextract; \
         fi; \
+        if [[ "$SANDBOX_WITH_ANDROID" == 1 ]]; then \
+          printf '%s\n' \
+            ca-certificates curl git jdk17-openjdk unzip zip \
+            glibc gcc-libs zlib bzip2 ncurses \
+            alsa-lib fontconfig freetype2 libglvnd libpulse mesa nss \
+            vulkan-icd-loader \
+            libx11 libxcb libxcomposite libxcursor libxdamage libxext \
+            libxfixes libxi libxkbcommon libxrandr libxrender libxtst \
+            xcb-util-cursor dbus xorg-xwayland; \
+        fi; \
         cat /tmp/host-explicit-packages.txt /tmp/desktop-manager-packages.txt; \
       } | sed '/^[[:space:]]*#/d;/^[[:space:]]*$/d;/^rust$/d' | sort -u \
     ) \
+ && if [[ "$SANDBOX_WITH_ANDROID" == 1 ]]; then \
+      mapfile -t packages < <(printf '%s\n' "${packages[@]}" | grep -vxE \
+        'android-tools|android-emulator|gradle|kotlin|qemu-base|qemu-desktop|libvirt|dnsmasq|bridge-utils|linux-headers|android-studio'); \
+    fi \
  && { find /var/cache/pacman/pkg -maxdepth 1 -type f ! -readable -delete 2>/dev/null || true; } \
  && pacman -Syu --noconfirm "${packages[@]}" \
  && if compgen -G "/tmp/foreign-packages/*.pkg.tar.zst" >/dev/null; then \
@@ -142,6 +162,54 @@ RUN mapfile -t packages < <( \
  && setcap -r /usr/bin/sway \
  && if [[ "$EXTERNAL_PKG_CACHE" != 1 ]]; then rm -rf /var/cache/pacman/pkg/*; fi \
  && rm -rf /var/lib/pacman/sync/*
+
+# --- opt-in Android SDK -----------------------------------------------------
+# sdkmanager accepts floating identifiers for emulator and platform-tools.
+# Their resolved revisions are therefore checked against the reviewed manifest
+# so an upstream update cannot silently change this image. The system image is
+# immutable under /opt; only per-AVD data under persistent ~/.android changes.
+ARG ANDROID_COMMANDLINE_TOOLS=commandlinetools-linux-15859902_latest.zip
+ARG ANDROID_COMMANDLINE_TOOLS_SHA256=4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583
+RUN if [[ "$SANDBOX_WITH_ANDROID" == 1 ]]; then \
+      install -d /opt/android-sdk/cmdline-tools /usr/local/bin; \
+      curl -L --fail --retry 3 \
+        "https://dl.google.com/android/repository/${ANDROID_COMMANDLINE_TOOLS}" \
+        -o /tmp/android-commandline-tools.zip; \
+      echo "${ANDROID_COMMANDLINE_TOOLS_SHA256}  /tmp/android-commandline-tools.zip" \
+        | sha256sum -c -; \
+      unzip -q /tmp/android-commandline-tools.zip -d /opt/android-sdk/cmdline-tools; \
+      mv /opt/android-sdk/cmdline-tools/cmdline-tools \
+        /opt/android-sdk/cmdline-tools/latest; \
+      rm /tmp/android-commandline-tools.zip; \
+      mapfile -t sdk_packages < <(awk -F'|' '!/^#/ && NF && $4 != "manual" {print $1}' \
+        /etc/sandbox/android-sdk-packages.txt); \
+      yes | /opt/android-sdk/cmdline-tools/latest/bin/sdkmanager \
+        --sdk_root=/opt/android-sdk --licenses >/dev/null \
+        || test "${PIPESTATUS[1]}" -eq 0; \
+      /opt/android-sdk/cmdline-tools/latest/bin/sdkmanager \
+        --sdk_root=/opt/android-sdk --install "${sdk_packages[@]}"; \
+      while IFS='|' read -r component expected properties install_mode; do \
+        [[ -n "$component" && "$component" != \#* ]] || continue; \
+        actual="$(sed -n 's/^Pkg.Revision=//p' "/opt/android-sdk/$properties")"; \
+        if [[ "$actual" != "$expected" ]]; then \
+          printf 'Android SDK lock mismatch: %s expected %s, installed %s\n' \
+            "$component" "$expected" "$actual" >&2; \
+          exit 1; \
+        fi; \
+      done < /etc/sandbox/android-sdk-packages.txt; \
+      install -m 755 /tmp/android /usr/local/bin/android; \
+      test "$(/usr/lib/jvm/java-17-openjdk/bin/java -version 2>&1 | \
+        sed -n '1s/.*version "\([0-9]*\).*/\1/p')" = 17; \
+      /opt/android-sdk/platform-tools/adb version; \
+      /opt/android-sdk/emulator/emulator -version; \
+      /opt/android-sdk/build-tools/36.0.0/aapt2 version; \
+      for forbidden in android-tools android-emulator gradle kotlin qemu-base \
+          qemu-desktop libvirt dnsmasq bridge-utils linux-headers android-studio; do \
+        ! pacman -Q "$forbidden" >/dev/null 2>&1; \
+      done; \
+    else \
+      rm -f /tmp/android /etc/sandbox/android-sdk-packages.txt; \
+    fi
 
 # --- Apple/iOS cross-compilation toolchain ----------------------------------
 # The sandbox can build iOS (arm64-apple-ios) binaries natively: clang targets
@@ -306,6 +374,17 @@ USER sandbox
 WORKDIR /workspace
 
 ENV HOME=/home/sandbox
+ENV ANDROID_HOME=/opt/android-sdk
+ENV ANDROID_SDK_ROOT=/opt/android-sdk
+ENV ANDROID_USER_HOME=/home/sandbox/.android
+ENV GRADLE_USER_HOME=/home/sandbox/.gradle
+ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk
+ENV PATH=/usr/local/bin:/opt/android-sdk/cmdline-tools/latest/bin:/opt/android-sdk/platform-tools:/opt/android-sdk/emulator:/opt/android-sdk/build-tools/36.0.0:$PATH
+
+RUN if [[ "$SANDBOX_WITH_ANDROID" == 1 ]]; then \
+      test "$(command -v android)" = /usr/local/bin/android; \
+      android --help | grep -q '^  doctor'; \
+    fi
 
 EXPOSE 2222 5900 6080
 

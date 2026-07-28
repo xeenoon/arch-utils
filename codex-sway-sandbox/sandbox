@@ -62,6 +62,9 @@ options (apply to the create/reuse forms above):
   --wine                        boot the Wine-enabled image variant, for
                                  running Windows GUI apps (off by default;
                                  build it first with `./scripts/build --wine`)
+  --android                     boot the Android SDK/emulator image variant
+                                 with KVM access (off by default; build it
+                                 first with `./scripts/build --android`)
   --output=<name>               (attach only) host output to use, e.g. DP-1
                                  (default: the focused output)
 EOF
@@ -77,6 +80,7 @@ audio_opt=""
 battery_opt=""
 clipboard_opt=""
 wine_opt=""
+android_opt=""
 attach_output_opt=""
 args=()
 
@@ -97,6 +101,7 @@ while [[ $# -gt 0 ]]; do
     --battery) battery_opt=1; shift ;;
     --clipboard) clipboard_opt=1; shift ;;
     --wine) wine_opt=1; shift ;;
+    --android) android_opt=1; shift ;;
     --output=*) attach_output_opt="${1#*=}"; shift ;;
     --output) attach_output_opt="${2:?--output requires a value}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -107,6 +112,11 @@ while [[ $# -gt 0 ]]; do
 done
 set -- "${args[@]}"
 
+if [[ -n "$wine_opt" && -n "$android_opt" ]]; then
+  echo "error: --android and --wine are mutually exclusive" >&2
+  exit 2
+fi
+
 [[ -n "$profile_opt" ]] && export SANDBOX_PROFILE="$profile_opt"
 [[ -n "$display_size_opt" ]] && export SWAY_DISPLAY_SIZE="$display_size_opt"
 [[ -n "$web_port_opt" ]] && export SANDBOX_WEB_PORT="$web_port_opt"
@@ -116,7 +126,11 @@ set -- "${args[@]}"
 [[ -n "$audio_opt" ]] && export SANDBOX_AUDIO=1
 [[ -n "$battery_opt" ]] && export SANDBOX_BATTERY=1
 [[ -n "$clipboard_opt" ]] && export SANDBOX_CLIPBOARD=1
-[[ -n "$wine_opt" ]] && export SANDBOX_WINE=1
+if [[ -n "$wine_opt" ]]; then
+  export SANDBOX_WINE=1 SANDBOX_ANDROID=0
+elif [[ -n "$android_opt" ]]; then
+  export SANDBOX_ANDROID=1 SANDBOX_WINE=0
+fi
 [[ -n "$attach_output_opt" ]] && export SANDBOX_ATTACH_OUTPUT="$attach_output_opt"
 
 case "${1:-default}" in
