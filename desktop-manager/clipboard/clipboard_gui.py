@@ -2,6 +2,7 @@
 """GTK side of clipboard-popup. Imported only by the daemon process so the
 toggle/capture CLI paths never pay the GTK import cost."""
 
+import os
 import socket
 import subprocess
 import threading
@@ -9,6 +10,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
+import cairo
 import gi
 
 gi.require_version("Gdk", "3.0")
@@ -23,6 +25,7 @@ import clipboard_popup  # noqa: E402
 from clipboard_popup import (  # noqa: E402
     FOCUS_RESTORE_DELAY_MS,
     IMAGE_PREVIEW_MAX_HEIGHT,
+    PAGE_SIZE,
     POPUP_DEFAULT_HEIGHT,
     POPUP_EDGE_GAP,
     POPUP_VERTICAL_FRACTION,
@@ -33,6 +36,7 @@ from clipboard_popup import (  # noqa: E402
     HistoryStore,
     focused_window_info,
     format_timestamp,
+    is_terminal_app,
     log,
     socket_path,
     state_dir,
@@ -40,38 +44,16 @@ from clipboard_popup import (  # noqa: E402
     visibility_path,
 )
 
-APPEAR_ANIMATION_MS = 130
-APPEAR_SLIDE_PX = 10
-ENTRY_SIDE_MARGIN = 14
-CARD_SCROLLBAR_GAP = 6
-SCROLLBAR_EDGE_CLEARANCE = 0
-FRAME_CHROME = 10  # .window-shell CSS: 1px border + 4px padding per side
-ENTRY_BORDER = 2  # .entry-button CSS: 1px border per side
-DELETE_CONTENT_CLEARANCE = 28
-
-
 class EntryButton(Gtk.Button):
-    def __init__(
-        self,
-        entry: ClipEntry,
-        store: HistoryStore,
-        on_activate,
-        on_delete,
-        content_width: int,
-    ) -> None:
+    def __init__(self, entry: ClipEntry, store: HistoryStore, on_activate, on_delete) -> None:
         super().__init__()
         self.entry = entry
         self.store = store
         self.on_activate = on_activate
         self.on_delete = on_delete
-        self.content_width = content_width
         self.search_text = (entry.text or "").lower()
         self.deleted = False
         self.set_relief(Gtk.ReliefStyle.NONE)
-        # The gap lives on the button, not the wrapper: a margin inside the
-        # button would inset the content but leave the card's background and
-        # outline flush against the scrollbar trough.
-        self.set_margin_end(CARD_SCROLLBAR_GAP)
         self.get_style_context().add_class("entry-button")
         # Buttons must select scroll events or the wheel dies over them
         # instead of reaching the scrolled list.
@@ -82,14 +64,14 @@ class EntryButton(Gtk.Button):
     def _build(self) -> Gtk.Widget:
         overlay = Gtk.Overlay()
         wrapper = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        wrapper.set_margin_top(4)
-        wrapper.set_margin_bottom(3)
-        wrapper.set_margin_start(ENTRY_SIDE_MARGIN)
-        wrapper.set_margin_end(ENTRY_SIDE_MARGIN)
+        wrapper.set_margin_top(5)
+        wrapper.set_margin_bottom(4)
+        wrapper.set_margin_start(8)
+        wrapper.set_margin_end(8)
 
         content = self._content_widget()
         if isinstance(content, Gtk.Label):
-            content.set_margin_end(DELETE_CONTENT_CLEARANCE)
+            content.set_margin_end(22)
         wrapper.pack_start(content, True, True, 0)
 
         self.meta_label = Gtk.Label(xalign=1)
@@ -145,7 +127,7 @@ class EntryButton(Gtk.Button):
 
         pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(
             str(image_path),
-            self.content_width,
+            POPUP_WIDTH - 24,
             IMAGE_PREVIEW_MAX_HEIGHT,
             True,
         )
@@ -177,8 +159,11 @@ class PopupWindow(Gtk.Window):
         self.target_window: Optional[tuple[int, str]] = None
         self.built_version = -1
         self.entry_buttons: list[EntryButton] = []
-        self.empty_label: Optional[Gtk.Label] = None
-        self.appear_tick_id = 0
+        self.page = 0
+        self._target_token = 0
+        self._show_started = 0.0
+        self._pending_first_frame = False
+        self._pending_placed_frame = False
 
         self.set_decorated(False)
         self.set_app_paintable(True)
@@ -194,6 +179,7 @@ class PopupWindow(Gtk.Window):
         )
         self.connect("key-press-event", self._on_key_press)
         self.connect("map-event", self._on_map)
+        self.connect_after("draw", self._on_draw_after)
         self.connect("enter-notify-event", self._on_pointer_event)
         self.connect("motion-notify-event", self._on_pointer_event)
         self.connect("button-press-event", self._on_button_press)
@@ -233,14 +219,39 @@ class PopupWindow(Gtk.Window):
 
         self.scroller = Gtk.ScrolledWindow()
         self.scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self.scroller.set_overlay_scrolling(False)
-        self.scroller.set_margin_end(SCROLLBAR_EDGE_CLEARANCE)
         self.scroller.set_propagate_natural_height(False)
         self.scroller.set_min_content_height(0)
         self.scroller.set_max_content_height(POPUP_DEFAULT_HEIGHT - 44)
 
+        # The scroller holds entries, the empty-state label, and the page bar.
+        # Only list_box is rebuilt when history changes; the page bar lives at
+        # the bottom so it is reached by scrolling past the last entry.
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         self.list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        self.scroller.add(self.list_box)
+        content.pack_start(self.list_box, False, False, 0)
+
+        self.empty_label = Gtk.Label(xalign=0.5, yalign=0.5)
+        self.empty_label.get_style_context().add_class("empty-state")
+        self.empty_label.set_text("No clipboard items")
+        self.empty_label.set_margin_top(48)
+        self.empty_label.set_margin_bottom(48)
+        content.pack_start(self.empty_label, True, True, 0)
+
+        self.page_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        self.prev_button = Gtk.Button(label="‹ Prev")
+        self.prev_button.get_style_context().add_class("page-button")
+        self.prev_button.connect("clicked", lambda *_: self._change_page(-1))
+        self.page_label = Gtk.Label()
+        self.page_label.get_style_context().add_class("entry-meta")
+        self.next_button = Gtk.Button(label="Next ›")
+        self.next_button.get_style_context().add_class("page-button")
+        self.next_button.connect("clicked", lambda *_: self._change_page(1))
+        self.page_bar.pack_start(self.prev_button, True, True, 0)
+        self.page_bar.set_center_widget(self.page_label)
+        self.page_bar.pack_end(self.next_button, True, True, 0)
+        content.pack_end(self.page_bar, False, False, 0)
+
+        self.scroller.add(content)
         outer.pack_start(self.scroller, True, True, 0)
 
         self.search = Gtk.SearchEntry()
@@ -261,25 +272,6 @@ class PopupWindow(Gtk.Window):
             border-radius: 8px;
             padding: 4px;
         }
-        scrollbar {
-            background: transparent;
-            border: none;
-        }
-        scrollbar.vertical {
-            min-width: 11px;
-            padding-top: 2px;
-            padding-bottom: 2px;
-        }
-        scrollbar slider {
-            background: #343434;
-            border: none;
-            border-radius: 7px;
-            box-shadow: inset 0 0 0 1px #555555;
-            min-width: 10px;
-        }
-        scrollbar slider:hover {
-            background: #3e3e3e;
-        }
         .entry-button {
             background: #222222;
             border: 1px solid #363636;
@@ -297,7 +289,7 @@ class PopupWindow(Gtk.Window):
             color: #cfcfcf;
             min-height: 20px;
             min-width: 20px;
-            padding: 1px;
+            padding: 0;
         }
         .entry-delete:hover {
             background: #453030;
@@ -314,6 +306,21 @@ class PopupWindow(Gtk.Window):
         .empty-state {
             color: #b3b3b3;
             font: 12px "Adwaita Sans";
+        }
+        .page-button {
+            background: #222222;
+            border: 1px solid #363636;
+            border-radius: 8px;
+            color: #f5f5f5;
+            font: 11px "Adwaita Sans";
+            padding: 2px 6px;
+            min-height: 0;
+        }
+        .page-button:hover {
+            background: #2b2b2b;
+        }
+        .page-button:disabled {
+            color: #5a5a5a;
         }
         entry {
             background: #202020;
@@ -333,38 +340,86 @@ class PopupWindow(Gtk.Window):
             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
         )
 
-    def _on_map(self, *_args):
-        log("popup map-event")
-        GLib.idle_add(self.search.grab_focus)
-        # Sway only sends pointer-enter to a freshly mapped surface once the
-        # cursor moves; nudge it in place so the enter event (and with it the
-        # cursor position) arrives even when the mouse is stationary.
-        GLib.timeout_add(20, self._nudge_pointer)
-        GLib.timeout_add(120, self._nudge_pointer_hard)
+    def _on_draw_after(self, _widget, _cr) -> bool:
+        # Perf-test landmarks. first-frame = overlay painted after the show
+        # request; frame-visible = the frame box itself painted at its final
+        # position, i.e. the popup is actually on screen for the user.
+        if self._pending_first_frame:
+            self._pending_first_frame = False
+            log(
+                "popup first-frame "
+                f"+{(time.monotonic() - self._show_started) * 1000:.1f}ms after show request"
+            )
+            # The commit carrying the restored input region is now in flight;
+            # jiggle the cursor so the pointer-enter (and with it the cursor
+            # position) arrives right away instead of at the 60ms retry.
+            if self.awaiting_position:
+                GLib.timeout_add(5, self._nudge_pointer_hard, True)
+        elif self._pending_placed_frame and self.frame_pos is not None:
+            self._pending_placed_frame = False
+            log(
+                "popup frame-visible "
+                f"+{(time.monotonic() - self._show_started) * 1000:.1f}ms after show request"
+            )
         return False
 
-    def _nudge_pointer(self) -> bool:
-        if self.awaiting_position:
-            subprocess.run(
-                ["swaymsg", "seat", "seat0", "cursor", "move", "0", "0"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-            )
+    def _set_inert(self, inert: bool) -> None:
+        # The surface stays mapped while logically hidden: unmapping and
+        # remapping costs a compositor configure round trip with occasional
+        # ~90ms outliers. An empty input region plus no keyboard grab makes
+        # the transparent overlay completely inert instead.
+        gdk_window = self.get_window()
+        if inert:
+            GtkLayerShell.set_keyboard_mode(self, GtkLayerShell.KeyboardMode.NONE)
+            if gdk_window is not None:
+                gdk_window.input_shape_combine_region(cairo.Region(), 0, 0)
+        else:
+            GtkLayerShell.set_keyboard_mode(self, GtkLayerShell.KeyboardMode.EXCLUSIVE)
+            if gdk_window is not None:
+                full = cairo.Region(cairo.RectangleInt(0, 0, 1 << 15, 1 << 15))
+                gdk_window.input_shape_combine_region(full, 0, 0)
+
+    def _on_map(self, *_args):
+        log(f"popup map-event +{(time.monotonic() - self._show_started) * 1000:.1f}ms")
+        if not self.logical_visible:
+            # Warm-up map at daemon start: stay mapped but inert.
+            self._set_inert(True)
+            return False
+        GLib.idle_add(self.search.grab_focus)
+        # Sway only sends pointer-enter to a freshly mapped surface once the
+        # cursor moves; jiggle it immediately so the enter event (and with it
+        # the cursor position) arrives even when the mouse is stationary. The
+        # retry covers the surface not being mapped compositor-side yet.
+        self._nudge_pointer_hard()
+        GLib.timeout_add(60, self._nudge_pointer_hard)
         return False
 
     def _nudge_pointer_hard(self, force: bool = False) -> bool:
         # A +1/-1 jiggle produces real motion events, which GDK needs to
         # route wheel and click events correctly while the mouse is still.
+        # Raw sway IPC, not swaymsg: spawning a process costs tens of ms when
+        # the system is cold, which alone can blow the popup's latency budget.
         if force or self.awaiting_position:
-            for dx in ("1", "-1"):
-                subprocess.run(
-                    ["swaymsg", "seat", "seat0", "cursor", "move", dx, "0"],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    check=False,
-                )
+            self._sway_command("seat seat0 cursor move 1 0; seat seat0 cursor move -1 0")
         return False
+
+    def _sway_command(self, command: str) -> None:
+        sock = os.environ.get("SWAYSOCK")
+        if not sock:
+            return
+        try:
+            client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            client.settimeout(0.5)
+            client.connect(sock)
+            payload = command.encode("utf-8")
+            header = b"i3-ipc" + len(payload).to_bytes(4, "little") + (0).to_bytes(4, "little")
+            client.sendall(header + payload)
+            # Read the reply: closing early races sway's command processing
+            # and the command can be dropped entirely.
+            client.recv(4096)
+            client.close()
+        except OSError:
+            pass
 
     def _on_key_press(self, _widget, event):
         if event.keyval == Gdk.KEY_Escape:
@@ -432,12 +487,17 @@ class PopupWindow(Gtk.Window):
         # No debounce: filtering only flips visibility on already-built
         # widgets, so it is cheap enough to run on every keystroke.
         self.search_term = self.search.get_text().strip().lower()
+        self.page = 0
         self._apply_filter()
         self.scroller.get_vadjustment().set_value(0)
 
     def refresh(self) -> None:
-        # Widgets are built once per history version (image previews come
-        # from disk); searching never rebuilds, it only toggles visibility.
+        # Widgets are keyed by entry_id and reused across history versions:
+        # a copy inserts one new widget, a delete removes one, everything else
+        # (image previews included) is untouched. A full rebuild costs ~300ms
+        # on a 200-entry history, which is exactly the "first open after a
+        # copy" lag if paid in the show path. Searching never rebuilds, it
+        # only toggles visibility.
         if self.built_version == self.store.version:
             for button in self.entry_buttons:
                 button.refresh_meta()
@@ -445,66 +505,83 @@ class PopupWindow(Gtk.Window):
             return
 
         started = time.monotonic()
-        for child in self.list_box.get_children():
-            self.list_box.remove(child)
-        self.entry_buttons = []
+        existing = {button.entry.entry_id: button for button in self.entry_buttons}
+        entries = self.store.all()
+        wanted = {entry.entry_id for entry in entries}
 
-        # Widest an entry's content can be without the button overflowing the
-        # viewport: hscrollbar policy is NEVER, so any overflow is silently
-        # clipped under the scrollbar (taking the entry outlines with it).
-        scrollbar_width = self.scroller.get_vscrollbar().get_preferred_width().natural_width
-        content_width = (
-            POPUP_WIDTH
-            - FRAME_CHROME
-            - SCROLLBAR_EDGE_CLEARANCE
-            - scrollbar_width
-            - CARD_SCROLLBAR_GAP
-            - (ENTRY_SIDE_MARGIN * 2)
-            - ENTRY_BORDER
-        )
+        for entry_id, button in existing.items():
+            if entry_id not in wanted:
+                self.list_box.remove(button)
 
-        for entry in self.store.all():
-            button = EntryButton(
-                entry,
-                self.store,
-                self._activate_entry,
-                self._delete_entry,
-                content_width,
-            )
-            self.entry_buttons.append(button)
-            self.list_box.pack_start(button, False, False, 0)
+        created = 0
+        buttons = []
+        for index, entry in enumerate(entries):
+            button = existing.get(entry.entry_id)
+            if button is None:
+                button = EntryButton(entry, self.store, self._activate_entry, self._delete_entry)
+                self.list_box.pack_start(button, False, False, 0)
+                created += 1
+            else:
+                button.refresh_meta()
+            self.list_box.reorder_child(button, index)
+            buttons.append(button)
 
-        self.empty_label = Gtk.Label(xalign=0.5, yalign=0.5)
-        self.empty_label.get_style_context().add_class("empty-state")
-        self.empty_label.set_text("No clipboard items")
-        self.empty_label.set_margin_top(48)
-        self.empty_label.set_margin_bottom(48)
-        self.list_box.pack_start(self.empty_label, True, True, 0)
-
+        self.entry_buttons = buttons
         self.list_box.show_all()
         self.built_version = self.store.version
-        log(f"rebuilt {len(self.entry_buttons)} entries in {(time.monotonic() - started) * 1000:.1f}ms")
+        log(
+            f"refreshed {len(buttons)} entries ({created} new) "
+            f"in {(time.monotonic() - started) * 1000:.1f}ms"
+        )
         self._apply_filter()
 
     def _apply_filter(self) -> None:
+        # Pagination rides on the same visibility toggling as search: the
+        # filtered matches are windowed to PAGE_SIZE per page, so no widgets
+        # are ever rebuilt when paging or filtering.
         started = time.monotonic()
         term = self.search_term
-        visible = 0
+        matches = []
         for button in self.entry_buttons:
             if term:
                 match = button.entry.kind != "image" and term in button.search_text
             else:
                 match = True
-            button.set_no_show_all(not match)
-            button.set_visible(match)
-            visible += match
+            if match:
+                matches.append(button)
 
-        if self.empty_label is not None:
-            show_empty = visible == 0
-            self.empty_label.set_no_show_all(not show_empty)
-            self.empty_label.set_visible(show_empty)
+        total_pages = max(1, -(-len(matches) // PAGE_SIZE))
+        self.page = max(0, min(self.page, total_pages - 1))
+        start = self.page * PAGE_SIZE
+        page_buttons = set(matches[start : start + PAGE_SIZE])
+        for button in self.entry_buttons:
+            visible = button in page_buttons
+            button.set_no_show_all(not visible)
+            button.set_visible(visible)
+
+        show_empty = not matches
+        self.empty_label.set_no_show_all(not show_empty)
+        self.empty_label.set_visible(show_empty)
+
+        show_bar = total_pages > 1
+        self.page_bar.set_no_show_all(not show_bar)
+        self.page_bar.set_visible(show_bar)
+        if show_bar:
+            self.page_bar.show_all()
+            self.page_label.set_text(f"Page {self.page + 1} / {total_pages}")
+            self.prev_button.set_sensitive(self.page > 0)
+            self.next_button.set_sensitive(self.page < total_pages - 1)
         if term:
-            log(f"filter '{term}' matched {visible} in {(time.monotonic() - started) * 1000:.2f}ms")
+            log(
+                f"filter '{term}' matched {len(matches)} "
+                f"page {self.page + 1}/{total_pages} in {(time.monotonic() - started) * 1000:.2f}ms"
+            )
+
+    def _change_page(self, delta: int) -> None:
+        self.page += delta
+        self._apply_filter()
+        self.scroller.get_vadjustment().set_value(0)
+        log(f"page changed to {self.page + 1}")
 
     def _activate_entry(self, entry: ClipEntry) -> None:
         log(f"entry activated kind={entry.kind} sha={entry.sha256[:12]}")
@@ -530,7 +607,7 @@ class PopupWindow(Gtk.Window):
             log(f"refocused target con_id={con_id} app={app}")
         # swaymsg blocks until sway has applied the focus change, so the
         # keystroke can be injected immediately afterwards.
-        paste_cmd = self.backend.paste_command(kind, app)
+        paste_cmd = self.backend.paste_command(kind, is_terminal_app(app))
         if paste_cmd:
             subprocess.Popen(paste_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return False
@@ -561,38 +638,21 @@ class PopupWindow(Gtk.Window):
         target_y = max(0, min(target_y, total_h - height))
 
         self.frame_pos = (target_x, target_y)
-        self._animate_in(target_x, target_y)
+        # No appear animation: the frame lands at full opacity in its final
+        # spot the same frame the cursor position is known.
+        self.canvas.move(self.frame, target_x, target_y)
+        self.frame.set_opacity(1)
+        self._pending_placed_frame = True
+        gdk_window = self.get_window()
+        if gdk_window is not None:
+            self.queue_draw()
+            gdk_window.process_updates(True)
         GLib.timeout_add(30, self._nudge_pointer_hard, True)
         log(
             "position "
             f"pointer={x},{y} overlay={total_w}x{total_h} "
             f"size={width}x{height} target={target_x},{target_y}"
         )
-
-    def _animate_in(self, x: int, y: int) -> None:
-        # Frame-clock driven fade + short ease-out drift into place. Runs for
-        # ~8 frames and never blocks input; the frame's logical position
-        # (frame_pos) is final from the start so clicks land correctly.
-        if self.appear_tick_id:
-            self.frame.remove_tick_callback(self.appear_tick_id)
-            self.appear_tick_id = 0
-        duration = APPEAR_ANIMATION_MS / 1000.0
-        start_time: list[float] = []
-
-        def tick(_widget, clock) -> bool:
-            now = clock.get_frame_time() / 1_000_000.0
-            if not start_time:
-                start_time.append(now)
-            progress = min(1.0, (now - start_time[0]) / duration)
-            ease = 1.0 - (1.0 - progress) ** 3
-            self.canvas.move(self.frame, x, y + round(APPEAR_SLIDE_PX * (1.0 - ease)))
-            self.frame.set_opacity(ease)
-            if progress >= 1.0:
-                self.appear_tick_id = 0
-                return False
-            return True
-
-        self.appear_tick_id = self.frame.add_tick_callback(tick)
 
     def _fallback_position(self) -> bool:
         if self.awaiting_position and self.logical_visible:
@@ -602,34 +662,83 @@ class PopupWindow(Gtk.Window):
         return False
 
     def hide_popup(self, reason: str = "requested") -> None:
-        if self.appear_tick_id:
-            self.frame.remove_tick_callback(self.appear_tick_id)
-            self.appear_tick_id = 0
-        self.hide()
+        if self.get_mapped():
+            self._set_inert(True)
+            self.frame.set_opacity(0)
+            self.canvas.move(self.frame, -POPUP_WIDTH * 2, 0)
+            # Widget-level hide (surface stays mapped) so the widgets stop
+            # reporting as showing to accessibility/UI tests while parked.
+            self.frame.hide()
+        else:
+            self.hide()
         self.logical_visible = False
         self.awaiting_position = False
+        self._pending_first_frame = False
+        self._pending_placed_frame = False
+        if self.page != 0:
+            self.page = 0
+            self._apply_filter()
         visibility_path().write_text("hidden")
         log(f"popup hidden reason={reason}")
 
     def show_popup(self) -> None:
+        self._show_started = time.monotonic()
+        self._pending_first_frame = True
         log("popup show requested")
-        self.target_window = focused_window_info()
+        # focused_window_info shells out to `swaymsg -t get_tree`, which costs
+        # tens of ms. The result is only needed at paste time (after a human
+        # click), so fetch it off the show path.
+        self.target_window = None
+        self._target_token += 1
+        threading.Thread(
+            target=self._fetch_target_window, args=(self._target_token,), daemon=True
+        ).start()
         if self.search.get_text():
             self.search.set_text("")
+        self.page = 0
         self.refresh()
         self.scroller.get_vadjustment().set_value(0)
         self.frame_pos = None
         self.awaiting_position = True
         self.frame.set_opacity(0)
         self.canvas.move(self.frame, -POPUP_WIDTH * 2, 0)
-        self.show_all()
-        self.present()
         self.logical_visible = True
+        if self.get_mapped():
+            # Persistent surface: restore input + keyboard and provoke the
+            # pointer-enter event; no map/configure round trip needed.
+            self._set_inert(False)
+            self.show_all()
+            # After the output has been idle a while the frame clock can sit
+            # frozen on a stale frame callback for ~300ms. Painting outside
+            # the frame clock commits the restored input region immediately.
+            gdk_window = self.get_window()
+            if gdk_window is not None:
+                self.queue_draw()
+                gdk_window.process_updates(True)
+            self._nudge_pointer_hard(True)
+            # Retry ladder: a jiggle can race the compositor applying the
+            # restored input region (notably right after a quick open/close),
+            # and a lost jiggle means waiting for the position fallback.
+            for delay in (20, 40, 60):
+                GLib.timeout_add(delay, self._nudge_pointer_hard)
+        else:
+            self.show_all()
+            self.present()
         visibility_path().write_text("visible")
-        log("popup shown")
+        log(f"popup shown +{(time.monotonic() - self._show_started) * 1000:.1f}ms")
         GLib.idle_add(self.search.grab_focus)
         GLib.timeout_add(POSITION_FALLBACK_MS, self._fallback_position)
         GLib.timeout_add(250, self._log_focus_state)
+
+    def _fetch_target_window(self, token: int) -> None:
+        info = focused_window_info()
+
+        def apply() -> bool:
+            if token == self._target_token:
+                self.target_window = info
+            return False
+
+        GLib.idle_add(apply)
 
     def _log_focus_state(self) -> bool:
         log(
@@ -638,6 +747,35 @@ class PopupWindow(Gtk.Window):
             f"visible={self.logical_visible}"
         )
         return False
+
+    def warm_up(self) -> None:
+        # The first map of a GTK window pays surface creation, CSS/font setup
+        # and the first allocation of the whole widget tree (~75ms measured).
+        # Map once at daemon start — transparent overlay, frame parked
+        # off-canvas at opacity 0, keyboard grab disabled — and stay mapped
+        # forever: _on_map flips the surface inert, and show/hide only toggle
+        # the input region, keyboard grab, and frame placement.
+        if self.logical_visible:
+            return
+        log("warm-up map")
+        GtkLayerShell.set_keyboard_mode(self, GtkLayerShell.KeyboardMode.NONE)
+        # Paint the frame on-canvas at imperceptible opacity: the commit needs
+        # real visible damage or sway never renders it, never sends the frame
+        # callback, and the frame clock stays frozen — which would stall the
+        # first real open by hundreds of ms.
+        self.frame.set_opacity(0.02)
+        self.canvas.move(self.frame, 0, 0)
+        self.show_all()
+
+        def park() -> bool:
+            if not self.logical_visible:
+                self.frame.set_opacity(0)
+                self.canvas.move(self.frame, -POPUP_WIDTH * 2, 0)
+                self.frame.hide()
+            log("warm-up done")
+            return False
+
+        GLib.timeout_add(150, park)
 
     def toggle(self) -> None:
         log(f"popup toggle visible={self.logical_visible}")
@@ -703,8 +841,10 @@ class ClipboardApp:
         self.backend.capture_current(self.store)
         visibility_path().write_text("hidden")
         # Pre-build the entry widgets so the first open reuses a warm,
-        # already-constructed tree just like every later open.
+        # already-constructed tree just like every later open, then map once
+        # invisibly to pay the first-map GTK costs up front.
         GLib.idle_add(self.window.refresh)
+        GLib.idle_add(self.window.warm_up)
         log("daemon entering gtk main")
         Gtk.main()
 
@@ -715,6 +855,9 @@ class ClipboardApp:
             self.window.toggle()
         elif command == "capture":
             changed = self.backend.capture_current(self.store)
-            if changed and self.window.is_popup_visible():
+            if changed:
+                # Refresh even while hidden: paying the (now incremental)
+                # widget update at capture time keeps the tree warm so the
+                # next open never rebuilds anything.
                 self.window.refresh()
         return False

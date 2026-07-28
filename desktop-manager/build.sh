@@ -292,10 +292,26 @@ restart_live_desktop() {
     "$RUNTIME_DIR"/waybar-popup-active
 
   echo "==> Reloading waybar"
+  # A healthy bar is always a child of the sway that spawned it. A waybar whose
+  # parent is init (PID 1) is a leftover from an earlier reload; left running it
+  # overlaps the live bar on the same output and doubles the tray icons. Reap
+  # those (and wait for them to exit) so a redeploy self-heals a duplicated bar.
+  if pkill --parent 1 -x waybar 2>/dev/null; then
+    for _ in $(seq 1 20); do
+      pgrep --parent 1 -x waybar >/dev/null 2>&1 || break
+      sleep 0.05
+    done
+  fi
   if pgrep -x waybar >/dev/null 2>&1; then
+    # A sway-tracked bar is live: reload it in place to pick up the new config.
     pkill -USR2 -x waybar 2>/dev/null || true
-  else
-    swaymsg bar mainbar swaybar_command waybar >/dev/null 2>&1 || true
+  elif swaymsg -t get_version >/dev/null 2>&1; then
+    # No bar left running: ask sway to respawn its bar { } blocks as tracked
+    # children. `swaymsg reload` restarts both mainbar and bottombar. (The old
+    # `swaymsg bar mainbar swaybar_command waybar` here was rejected by sway at
+    # runtime -- "Can only be used in the config file" -- so it silently did
+    # nothing, and it only ever named mainbar, never bottombar.)
+    swaymsg reload >/dev/null 2>&1 || true
   fi
   sleep 0.3
 

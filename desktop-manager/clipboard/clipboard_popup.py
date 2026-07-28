@@ -4,15 +4,52 @@ imports: the toggle keybinding and the per-copy capture hook run this file,
 and importing GTK costs ~10x the whole socket round-trip. The daemon lazily
 imports clipboard_gui, which holds all GTK code."""
 
+import os
+import socket
+import sys
+
+
+def _fast_socket_path() -> str:
+    override = os.environ.get("CLIPBOARD_POPUP_SOCK")
+    if override:
+        return override
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime:
+        return os.path.join(runtime, "clipboard-popup.sock")
+    base = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+    return os.path.join(base, "clipboard-popup", "clipboard-popup.sock")
+
+
+def _fast_send(command: str) -> bool:
+    try:
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        client.settimeout(1.0)
+        client.connect(_fast_socket_path())
+        client.sendall(command.encode("utf-8"))
+        client.shutdown(socket.SHUT_WR)
+        response = client.recv(4096)
+        client.close()
+        return bool(response.strip())
+    except OSError:
+        return False
+
+
+# toggle is bound to a key and capture-hook runs on every copy; both are pure
+# socket sends when the daemon is up. Handle them before the imports below,
+# which triple interpreter startup time (~15ms vs ~50ms). Falls through to
+# the full CLI (which can spawn the daemon) only when the send fails.
+if __name__ == "__main__" and len(sys.argv) == 2 and sys.argv[1] in ("toggle", "capture-hook"):
+    if _fast_send("toggle" if sys.argv[1] == "toggle" else "capture"):
+        os._exit(0)
+    if sys.argv[1] == "capture-hook":
+        os._exit(0)
+
 import argparse
 import fcntl
 import hashlib
 import json
-import os
 import shutil
-import socket
 import subprocess
-import sys
 import threading
 import time
 import uuid
@@ -23,12 +60,13 @@ from typing import Optional
 
 
 MAX_ENTRIES = 200
+PAGE_SIZE = 50
 POPUP_WIDTH = 252
 POPUP_DEFAULT_HEIGHT = 260
 POPUP_EDGE_GAP = 20
 POPUP_VERTICAL_FRACTION = 3
 IMAGE_PREVIEW_MAX_HEIGHT = 100
-POSITION_FALLBACK_MS = 300
+POSITION_FALLBACK_MS = 100
 FOCUS_RESTORE_DELAY_MS = 50
 
 TERMINAL_APP_IDS = (
@@ -52,11 +90,6 @@ TERMINAL_APP_IDS = (
     "contour",
 )
 
-SANDBOX_MANAGER_DIR = Path(os.environ.get(
-    "SANDBOX_MANAGER_DIR",
-    Path.home() / "repos" / "codex-sway-sandbox",
-))
-
 
 def is_terminal_app(app: Optional[str]) -> bool:
     if not app:
@@ -71,6 +104,9 @@ def state_dir() -> Path:
 
 
 def socket_path() -> Path:
+    override = os.environ.get("CLIPBOARD_POPUP_SOCK")
+    if override:
+        return Path(override)
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     if runtime:
         return Path(runtime) / "clipboard-popup.sock"
@@ -88,7 +124,7 @@ def visibility_path() -> Path:
 def log(message: str) -> None:
     try:
         log_path().parent.mkdir(parents=True, exist_ok=True)
-        stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
         with log_path().open("a") as handle:
             handle.write(f"{stamp} {message}\n")
     except Exception:
@@ -146,16 +182,8 @@ class HistoryStore:
 
     def add(self, entry: ClipEntry) -> bool:
         with self.lock:
-            for index, existing in enumerate(self.entries):
-                if existing.sha256 != entry.sha256 or existing.kind != entry.kind:
-                    continue
-                if index == 0:
-                    return False
-                self.entries.pop(index)
-                self.entries.insert(0, entry)
-                self._save()
-                self.version += 1
-                return True
+            if self.entries and self.entries[0].sha256 == entry.sha256 and self.entries[0].kind == entry.kind:
+                return False
             self.entries.insert(0, entry)
             stale = self.entries[MAX_ENTRIES:]
             self.entries = self.entries[:MAX_ENTRIES]
@@ -263,15 +291,11 @@ class ClipboardBackend:
             stderr=subprocess.DEVNULL,
         )
 
-    def paste_command(self, kind: str, app: Optional[str]) -> Optional[list[str]]:
-        if (app or "").lower() == "wlroots":
-            # Host virtual-keyboard events are re-encoded by the nested
-            # compositor. Inject the paste chord on the sandbox's own seat.
-            return [str(SANDBOX_MANAGER_DIR / "scripts" / "paste-attached"), kind]
+    def paste_command(self, kind: str, terminal: bool) -> Optional[list[str]]:
         # Terminals paste with Ctrl+Shift+V; plain Ctrl+V is a literal control
         # byte there, and TUIs like Codex bind it to image-attach. Image
         # entries still get Ctrl+V so that image-attach path keeps working.
-        use_shift = is_terminal_app(app) and kind != "image"
+        use_shift = terminal and kind != "image"
         if shutil.which("wtype"):
             if use_shift:
                 return ["wtype", "-M", "ctrl", "-M", "shift", "-k", "v", "-m", "shift", "-m", "ctrl"]
