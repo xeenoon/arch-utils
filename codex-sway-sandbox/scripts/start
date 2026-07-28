@@ -187,11 +187,16 @@ run_args+=(
   --cap-drop NET_ADMIN
   --cap-drop NET_RAW
   --cap-drop MKNOD
-  --security-opt mask=/sys/bus/usb/devices
   --security-opt mask=/sys/class/tty
   --security-opt mask=/sys/class/video4linux
   --security-opt mask=/sys/class/drm
 )
+# libusb enumerates through sysfs even when the exact raw device node is
+# present. Keep USB topology hidden unless an active raw USB grant needs it;
+# device I/O remains restricted to the exact --device entries above.
+if ! "$SCRIPT_DIR/device-control" has-usb "$NAME"; then
+  run_args+=(--security-opt mask=/sys/bus/usb/devices)
+fi
 
 if [[ -n "$NETWORK_MODE" ]]; then
   run_args+=(--network "$NETWORK_MODE")

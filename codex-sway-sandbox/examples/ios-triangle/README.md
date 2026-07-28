@@ -10,6 +10,8 @@ arm64-apple-ios with stock LLVM.
 |---|---|
 | `renderer.h` / `triangle.c` | the app proper — pure OpenGL ES 3.0, **zero platform calls**; compiles unchanged for Linux (mesa, `<GLES3/gl3.h>`) and iOS (`<OpenGLES/ES3/gl.h>`) |
 | `main_sdl.c` | SDL3 platform layer (window, GL ES context, input loop). SDL also supports iOS, where it provides the UIKit lifecycle — so this file is the eventual iOS entry point too |
+| `main_ios.m` | minimal native UIKit/EAGL shell for the first physical-device proof; taps cycle the same renderer palette |
+| `Info.plist.in` / `build-ipa.sh` | builds and packages a real unsigned `Payload/Triangle.app` IPA, ready for free signing in iLoader |
 | `Makefile` | native Linux build (`make triangle`) |
 | `triangle-flow.json` | re-runnable `ui run` flow: launch, assert rendered pixels, cycle state via keyboard + pointer, quit |
 | `check-pixels.py` | screenshots the window with `grim` and asserts actual rendered colours (background + triangle centroid); logs verdicts to `proof/ios-triangle-pixels.log` |
@@ -26,6 +28,9 @@ examples/ios-triangle/run-test.sh
 # iOS cross-build (one-time SDK fetch, then build)
 examples/ios-triangle/setup-ios-toolchain.sh
 examples/ios-triangle/build-ios.sh
+
+# Real unsigned IPA for a sideloader (run in the sandbox image)
+examples/ios-triangle/build-ipa.sh
 ```
 
 ## How the app is testable without AT-SPI
@@ -44,6 +49,6 @@ the checks match with delta 0.
   against the Xcode EULA — the clean route is extracting your own Xcode
   `.xip` with `xar` + `pbzx`).
 - Next steps toward a device: build SDL for iOS as a static lib with this
-  toolchain, bundle `Payload/App.app/{binary,Info.plist}` into an `.ipa`,
-  sign with `rcodesign`/`zsign` + a free-Apple-ID provisioning profile,
-  sideload with SideStore/Sideloadly.
+  toolchain and replace the small native shell in `main_ios.m`. The first
+  physical-device proof already packages `Payload/Triangle.app` as an unsigned
+  IPA; iLoader can obtain a free-Apple-ID profile, sign it, and install it.

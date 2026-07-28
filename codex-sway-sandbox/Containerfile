@@ -117,6 +117,7 @@ RUN mapfile -t packages < <( \
           tk \
           tmux \
           ttf-dejavu \
+          usbmuxd \
           waybar \
           wayvnc \
           wmenu \
@@ -159,8 +160,8 @@ RUN mapfile -t packages < <( \
 # examples/ios-triangle consumes all of this via $IOS_TOOLCHAIN_DIR.
 ARG IOS_SDKS_COMMIT=0222fd5413cf4b9af096f37b4621afa2688572f7
 ARG IOS_SDK_NAME=iPhoneOS16.5.sdk
-ARG RCODESIGN_VERSION=0.29.0
-ARG RCODESIGN_SHA256=dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
+ARG APPLE_CODESIGN_VERSION=0.29.0
+ARG APPLE_CODESIGN_SHA256=dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
 ENV IOS_TOOLCHAIN_DIR=/opt/ios-toolchain
 RUN git clone --filter=blob:none --sparse https://github.com/theos/sdks /tmp/ios-sdks \
  && git -C /tmp/ios-sdks checkout "$IOS_SDKS_COMMIT" \
@@ -169,13 +170,13 @@ RUN git clone --filter=blob:none --sparse https://github.com/theos/sdks /tmp/ios
  && mv "/tmp/ios-sdks/$IOS_SDK_NAME" "$IOS_TOOLCHAIN_DIR/sdks/$IOS_SDK_NAME" \
  && rm -rf /tmp/ios-sdks \
  && curl -L --fail --retry 3 \
-      "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/${RCODESIGN_VERSION}/apple-codesign-${RCODESIGN_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+      "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/${APPLE_CODESIGN_VERSION}/apple-codesign-${APPLE_CODESIGN_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
       -o /tmp/rcodesign.tar.gz \
- && echo "${RCODESIGN_SHA256}  /tmp/rcodesign.tar.gz" | sha256sum -c - \
+ && echo "${APPLE_CODESIGN_SHA256}  /tmp/rcodesign.tar.gz" | sha256sum -c - \
  && tar -xzf /tmp/rcodesign.tar.gz -C /tmp \
- && install -m 755 "/tmp/apple-codesign-${RCODESIGN_VERSION}-x86_64-unknown-linux-musl/rcodesign" \
+ && install -m 755 "/tmp/apple-codesign-${APPLE_CODESIGN_VERSION}-x86_64-unknown-linux-musl/rcodesign" \
       /usr/local/bin/rcodesign \
- && rm -rf /tmp/rcodesign.tar.gz "/tmp/apple-codesign-${RCODESIGN_VERSION}-x86_64-unknown-linux-musl" \
+ && rm -rf /tmp/rcodesign.tar.gz "/tmp/apple-codesign-${APPLE_CODESIGN_VERSION}-x86_64-unknown-linux-musl" \
  && printf 'int main(void){return 0;}\n' > /tmp/ios-smoke.c \
  && clang -target arm64-apple-ios15.0 \
       -isysroot "$IOS_TOOLCHAIN_DIR/sdks/$IOS_SDK_NAME" -fuse-ld=lld \
@@ -254,7 +255,12 @@ RUN curl -L --fail --retry 3 "${OMNIPARSER_REPO}/icon_detect/LICENSE" \
       -o /usr/share/licenses/omniparser-v2/florence-code-MIT.txt
 
 RUN useradd -m -u 1000 -s /bin/bash sandbox \
- && install -d -o sandbox -g sandbox /workspace /etc/sway/config.d \
+ && install -d -o sandbox -g sandbox \
+      /workspace \
+      /etc/sway/config.d \
+      /home/sandbox/.local/share/usbmuxd/lockdown \
+ && rm -rf /var/lib/lockdown \
+ && ln -s /home/sandbox/.local/share/usbmuxd/lockdown /var/lib/lockdown \
  && printf 'sandbox ALL=(ALL) NOPASSWD: ALL\nDefaults:sandbox !requiretty\n' > /etc/sudoers.d/sandbox \
  && chmod 440 /etc/sudoers.d/sandbox
 

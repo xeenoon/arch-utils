@@ -47,9 +47,17 @@ Stable identities are re-resolved at every start; a saved host device path is
 not trusted. Serial and camera grants expose exact character devices under
 dedicated names, storage exposes one already-mounted filesystem with
 `nodev,nosuid,noexec`, and raw USB exposes one bus node. Local Wayland monitor
-attach is outside the device-grant security model. Raw USB/tty/video/DRM sysfs
-inventories are masked, and the desktop-manager dropdown reads only a
+attach is outside the device-grant security model. Tty/video/DRM sysfs
+inventories are masked. The USB sysfs inventory is also masked unless an
+active raw USB grant requires it for libusb enumeration; only the granted bus
+node is exposed for device I/O. The desktop-manager dropdown reads only a
 sanitized manifest.
+
+When an Apple raw USB device is granted, the container starts its own
+`usbmuxd`; it can enumerate only USB nodes present in the container. Its device
+pairing records persist in the instance home at
+`~/.local/share/usbmuxd/lockdown`. These records authorize access to the paired
+phone and should be treated as credentials.
 
 Rootless device cgroups cannot enforce read-only character-device I/O, so
 serial, camera, and raw USB grants offer only `rw`; storage retains enforced

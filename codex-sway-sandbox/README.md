@@ -225,7 +225,36 @@ serial, camera, and raw USB grants deliberately offer only `rw`. Storage offers
 enforced `ro` or `rw`. Storage grants mount only the
 already-mounted filesystem beneath `/media`, with `nodev,nosuid,noexec`. The
 device dropdown from desktop-manager reads only the sanitized grant manifest;
-raw USB, tty, video, and DRM sysfs inventories are masked.
+tty, video, and DRM sysfs inventories are masked. USB sysfs metadata becomes
+read-only-visible while a raw USB grant is active because libusb requires it
+for enumeration; device I/O remains limited to the exact granted bus node.
+
+Apple mobile devices need a raw USB grant as well as the `usbmuxd` broker.
+The image includes `usbmuxd` and starts it automatically when a granted USB
+device has Apple's `05ac` vendor ID. Pairing records live under
+`~/.local/share/usbmuxd/lockdown`, in the persistent instance home.
+
+With the iPhone unlocked and connected, copy its `usb:05ac:...` ID from the
+discovery output, then allow and grant it on the trusted host:
+
+```bash
+./sandbox devices discover
+./sandbox devices allow usb:05ac:<product-id>:<device-identity>
+./sandbox devices grant claude-test usb:05ac:<product-id>:<device-identity> rw
+./sandbox claude-test
+```
+
+Inside the restarted sandbox, finish the Trust prompt and verify the pairing:
+
+```bash
+idevice_id -l
+idevicepair pair
+idevicepair validate
+```
+
+Device grants are applied when the container starts, so restart an already
+running instance after adding or changing the iPhone grant. If discovery fails,
+inspect `/tmp/sandbox-logs/usbmuxd.log` inside the sandbox.
 
 To attach a sandbox to a host monitor, the launcher asks the sandbox's nested
 Sway to create a Wayland output on the local host compositor, moves the sandbox

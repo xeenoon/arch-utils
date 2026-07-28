@@ -36,6 +36,9 @@ mkdir -p \
 chmod 700 "$XDG_RUNTIME_DIR" "$HOME/.ssh"
 
 cleanup() {
+  if [[ -n "${usbmuxd_pid:-}" ]]; then
+    kill "$usbmuxd_pid" 2>/dev/null || true
+  fi
   if [[ -n "${tmux_resurrect_autosave_pid:-}" ]]; then
     kill "$tmux_resurrect_autosave_pid" 2>/dev/null || true
   fi
@@ -298,6 +301,57 @@ start_sshd() {
   sshd_pid=$!
 }
 
+has_apple_usb_grant() {
+  python3 - /run/sandbox-devices/devices.json <<'PY'
+import json
+import sys
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as stream:
+        devices = json.load(stream).get("devices", [])
+except (FileNotFoundError, json.JSONDecodeError, OSError):
+    raise SystemExit(1)
+
+for device in devices:
+    parts = str(device.get("id", "")).split(":", 3)
+    if device.get("kind") == "usb" and len(parts) >= 3 and parts[1].lower() == "05ac":
+        raise SystemExit(0)
+raise SystemExit(1)
+PY
+}
+
+start_usbmuxd() {
+  if ! has_apple_usb_grant; then
+    return
+  fi
+  if ! command -v usbmuxd >/dev/null; then
+    echo "sandbox: Apple USB device granted, but usbmuxd is not installed" >&2
+    return
+  fi
+
+  # usbmuxd's standard pairing directory is an image-provided symlink into
+  # the persistent sandbox home. The daemon needs root for its /run socket and
+  # preserves the container's supplementary device groups for rootless Podman.
+  mkdir -p "$HOME/.local/share/usbmuxd/lockdown"
+  sudo -n -P /usr/bin/usbmuxd -f -v \
+    > /tmp/sandbox-logs/usbmuxd.log 2>&1 &
+  usbmuxd_pid=$!
+
+  for _ in $(seq 1 50); do
+    if [[ -S /var/run/usbmuxd ]]; then
+      return
+    fi
+    if ! kill -0 "$usbmuxd_pid" 2>/dev/null; then
+      break
+    fi
+    sleep 0.1
+  done
+
+  echo "sandbox: usbmuxd failed to create /var/run/usbmuxd; last log lines:" >&2
+  tail -n 20 /tmp/sandbox-logs/usbmuxd.log >&2 || true
+  usbmuxd_pid=""
+}
+
 prepare_headless_overlay
 prepare_audio_access
 prepare_ssh_access
@@ -325,6 +379,7 @@ if [[ -S /run/host-control/forge-broker.sock ]]; then
   forge_relay_pid=$!
 fi
 
+start_usbmuxd
 dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --fork --nopidfile
 start_sshd
 start_tmux_resurrect_autosave

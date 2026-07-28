@@ -344,6 +344,11 @@ def command_has_monitor_grant(args) -> int:
                     for device, mode in resolved_grants(args.instance)) else 1
 
 
+def command_has_usb(args) -> int:
+    return 0 if any(device["kind"] == "usb"
+                    for device, _mode in resolved_grants(args.instance)) else 1
+
+
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser()
     sub = result.add_subparsers(dest="command", required=True)
@@ -355,6 +360,7 @@ def parser() -> argparse.ArgumentParser:
     item = sub.add_parser("podman-args"); item.add_argument("instance"); item.set_defaults(func=command_podman_args)
     item = sub.add_parser("has-monitor"); item.add_argument("instance"); item.add_argument("output"); item.set_defaults(func=command_has_monitor)
     item = sub.add_parser("has-monitor-grant"); item.add_argument("instance"); item.set_defaults(func=command_has_monitor_grant)
+    item = sub.add_parser("has-usb"); item.add_argument("instance"); item.set_defaults(func=command_has_usb)
     return result
 
 
