@@ -87,8 +87,9 @@ input type:touchpad {
     # Open Chromium
     bindsym $mod+c exec $browser >/dev/null 2>&1
 
-    # Screenshot region to clipboard
-    bindsym $mod+Shift+s exec sh -c 'grim -g "$(slurp)" - | wl-copy'
+    # Drag a region, then pick a duration and hit Record to save an mp4
+    # to ~/recordings/
+    bindsym $mod+Shift+s exec python3 __REPO_DIR__/screen_recorder.py
 
     # Drag floating windows by holding down $mod and left mouse button.
     # Resize them with right mouse button + $mod.
