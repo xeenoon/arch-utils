@@ -20,6 +20,11 @@ arm64-apple-ios with stock LLVM.
 ## Run it
 
 ```sh
+# or build the isolated iOS sandbox image, which already contains the SDK and
+# rcodesign at $IOS_TOOLCHAIN_DIR:
+./scripts/build --ios
+./sandbox --ios ios-dev
+
 # native: build + full display test (needs the sandbox's live sway session)
 examples/ios-triangle/run-test.sh
 

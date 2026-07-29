@@ -9,6 +9,9 @@ WINE_IMAGE_NAME="${WINE_IMAGE_NAME:-${IMAGE_NAME%:*}:wine}"
 # Built by `./scripts/build --android`: same image with Google's Android SDK
 # and emulator baked in, selected at boot by `./sandbox --android`.
 ANDROID_IMAGE_NAME="${ANDROID_IMAGE_NAME:-${IMAGE_NAME%:*}:android}"
+# Built by `./scripts/build --ios`: same image with the iOS SDK and signing
+# tools baked in, selected at boot by `./sandbox --ios`.
+IOS_IMAGE_NAME="${IOS_IMAGE_NAME:-${IMAGE_NAME%:*}:ios}"
 HOST_HOME="${HOST_HOME:-/home/ccw100}"
 DESKTOP_MANAGER_DIR="${DESKTOP_MANAGER_DIR:-$HOST_HOME/repos/desktop-manager}"
 # Self-hosted Forgejo git server (see ~/repos/git-server). Used by `scripts/open`
@@ -114,9 +117,17 @@ android_enabled() {
   truthy "${SANDBOX_ANDROID:-}"
 }
 
+ios_enabled() {
+  truthy "${SANDBOX_IOS:-}"
+}
+
 validate_image_variant_selection() {
-  if wine_enabled && android_enabled; then
-    echo "error: --android and --wine are mutually exclusive" >&2
+  local enabled=0
+  wine_enabled && ((enabled += 1))
+  android_enabled && ((enabled += 1))
+  ios_enabled && ((enabled += 1))
+  if ((enabled > 1)); then
+    echo "error: --wine, --android, and --ios are mutually exclusive" >&2
     return 2
   fi
 }
@@ -127,6 +138,8 @@ selected_image_variant() {
     printf '%s\n' android
   elif wine_enabled; then
     printf '%s\n' wine
+  elif ios_enabled; then
+    printf '%s\n' ios
   else
     printf '%s\n' baseline
   fi
@@ -136,6 +149,7 @@ selected_image_name() {
   case "$(selected_image_variant)" in
     android) printf '%s\n' "$ANDROID_IMAGE_NAME" ;;
     wine) printf '%s\n' "$WINE_IMAGE_NAME" ;;
+    ios) printf '%s\n' "$IOS_IMAGE_NAME" ;;
     baseline) printf '%s\n' "$IMAGE_NAME" ;;
   esac
 }
@@ -445,6 +459,7 @@ load_instance_env() {
   SANDBOX_BATTERY="${SANDBOX_BATTERY:-${BATTERY:-0}}"
   SANDBOX_WINE="${SANDBOX_WINE:-${WINE:-0}}"
   SANDBOX_ANDROID="${SANDBOX_ANDROID:-${ANDROID:-0}}"
+  SANDBOX_IOS="${SANDBOX_IOS:-${IOS:-0}}"
   SANDBOX_HOST_DISPLAY="${SANDBOX_HOST_DISPLAY:-${HOST_DISPLAY:-0}}"
   SANDBOX_CLIPBOARD="${SANDBOX_CLIPBOARD:-${CLIPBOARD:-0}}"
 }
@@ -485,6 +500,7 @@ save_instance_env() {
     "BATTERY=${SANDBOX_BATTERY:-0}" \
     "WINE=${SANDBOX_WINE:-0}" \
     "ANDROID=${SANDBOX_ANDROID:-0}" \
+    "IOS=${SANDBOX_IOS:-0}" \
     "HOST_DISPLAY=${SANDBOX_HOST_DISPLAY:-0}" \
     "CLIPBOARD=${SANDBOX_CLIPBOARD:-0}"
 }
