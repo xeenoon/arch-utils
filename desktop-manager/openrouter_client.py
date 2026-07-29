@@ -92,7 +92,9 @@ def _request_body(text: str) -> bytes:
         "reasoning": {"effort": "none", "exclude": True},
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": text},
+            # Qwen3's model-native switch is honored even when a routed
+            # provider ignores OpenRouter's generic reasoning effort setting.
+            {"role": "user", "content": f"{text}\n/no_think"},
         ],
     }).encode("utf-8")
 

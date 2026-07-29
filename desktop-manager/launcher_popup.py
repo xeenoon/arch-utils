@@ -445,6 +445,17 @@ def rounded_rect(cr, x, y, w, h, tl, tr, br, bl):
     cr.close_path()
 
 
+def set_scroller_content_height(scroller, height: int) -> None:
+    """Set equal min/max content heights without violating GTK's invariant."""
+    # Clear the old upper bound first. Growing the minimum above the old
+    # maximum (or shrinking the maximum below the old minimum) makes GTK
+    # reject the update and leaves the scroller with stale constraints.
+    scroller.set_max_content_height(-1)
+    scroller.set_min_content_height(height)
+    scroller.set_max_content_height(height)
+    scroller.set_size_request(-1, height)
+
+
 class LauncherPopup(Gtk.Window):
     def __init__(self, args):
         super().__init__(title=WINDOW_TITLE)
@@ -566,7 +577,10 @@ class LauncherPopup(Gtk.Window):
         self.answer_tags = self._create_answer_tags()
 
         self.input_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        self.input_box.set_valign(Gtk.Align.CENTER)
+        # The TextView must receive the height measured for its wrapped text.
+        # CENTER keeps the box at its one-line natural height and vertically
+        # clips the additional display lines inside the taller stack.
+        self.input_box.set_valign(Gtk.Align.FILL)
         self.input_box.pack_start(self.input_view, True, True, 0)
         self.answer_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.answer_box.pack_start(self.answer_view, True, True, 0)
@@ -940,9 +954,7 @@ class LauncherPopup(Gtk.Window):
         target = self.measure_visible_child_height()
         content_height = max(MIN_CONTENT_HEIGHT, min(MAX_CONTENT_HEIGHT, target))
         window_height = content_height + BODY_HEIGHT_PAD + SHOULDER_H
-        self.scroller.set_min_content_height(content_height)
-        self.scroller.set_max_content_height(content_height)
-        self.scroller.set_size_request(-1, content_height)
+        set_scroller_content_height(self.scroller, content_height)
         # AUTOMATIC in both modes: the search input can also outgrow
         # MAX_CONTENT_HEIGHT (long/many-line query), and it must scroll rather
         # than spill past the padding at the bottom of the shell.
