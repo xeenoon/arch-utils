@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import unittest
 
-from launcher_popup import set_scroller_content_height
+from launcher_popup import WrappingTextView, set_scroller_content_height
 
 
 class ConstraintCheckingScroller:
@@ -29,6 +29,16 @@ class ConstraintCheckingScroller:
 
 
 class LauncherPopupSizingTests(unittest.TestCase):
+    def test_wrapping_text_view_does_not_request_content_width(self) -> None:
+        self.assertEqual(
+            WrappingTextView.do_get_preferred_width(None),
+            (0, 0),
+        )
+        self.assertEqual(
+            WrappingTextView.do_get_preferred_width_for_height(None, 120),
+            (0, 0),
+        )
+
     def test_scroller_constraints_can_grow(self) -> None:
         scroller = ConstraintCheckingScroller(58)
 
