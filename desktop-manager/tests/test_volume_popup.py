@@ -14,11 +14,12 @@ def _match(line):
 def test_plain_sink_line():
     m = _match(" │      57. Ryzen HD Audio Controller Speaker   [vol: 0.00]")
     assert m is not None
-    active, sid, name, vol = m.groups()
+    active, sid, name, vol, state = m.groups()
     assert active == ""
     assert sid == "57"
     assert name == "Ryzen HD Audio Controller Speaker"
     assert vol == "0.00"
+    assert state == ""
 
 
 def test_active_muted_sink_line():
@@ -26,8 +27,9 @@ def test_active_muted_sink_line():
     # must still match it (regression: Bluetooth headset vanished when muted).
     m = _match(" │  *   48. WH-XB910N                           [vol: 0.33 MUTED]")
     assert m is not None
-    active, sid, name, vol = m.groups()
+    active, sid, name, vol, state = m.groups()
     assert active == "*"
     assert sid == "48"
     assert name == "WH-XB910N"
     assert vol == "0.33"
+    assert state.strip() == "MUTED"
