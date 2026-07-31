@@ -61,7 +61,7 @@ NOWPLAYING_GAP = 8
 # writes go out during the drag (not just on release) but no faster than this.
 VOLUME_COMMIT_MS = 60
 
-SINK_LINE = re.compile(r"^(\*?)\s*(\d+)\.\s+(.+?)\s+\[vol:\s*([0-9.]+)[^\]]*\]$")
+SINK_LINE = re.compile(r"^(\*?)\s*(\d+)\.\s+(.+?)\s+\[vol:\s*([0-9.]+)([^\]]*)\]$")
 
 
 @dataclass
@@ -70,6 +70,7 @@ class AudioSink:
     name: str
     volume_percent: int
     active: bool
+    muted: bool
 
 
 @dataclass
@@ -183,13 +184,14 @@ def load_audio_sinks():
         match = SINK_LINE.match(normalized)
         if not match:
             continue
-        active_marker, sink_id, name, volume = match.groups()
+        active_marker, sink_id, name, volume, state = match.groups()
         sinks.append(
             AudioSink(
                 sink_id=int(sink_id),
                 name=name.strip(),
                 volume_percent=max(0, min(100, round(float(volume) * 100))),
                 active=active_marker == "*",
+                muted="MUTED" in state.split(),
             )
         )
     return sinks
@@ -202,6 +204,44 @@ def set_default_sink(sink_id: int):
 def set_sink_volume(sink_id: int, percent: int):
     clamped = max(0, min(100, percent))
     return wpctl("set-volume", str(sink_id), f"{clamped / 100.0:.2f}")
+
+
+def set_sink_mute(sink_id: int, muted: bool):
+    return wpctl("set-mute", str(sink_id), "1" if muted else "0")
+
+
+def draw_mute_icon(widget, cr, muted: bool):
+    """Draw a compact speaker glyph rather than relying on emoji fonts."""
+    allocation = widget.get_allocation()
+    width, height = allocation.width, allocation.height
+    # GTK may give the drawing area more than its requested height; keep the
+    # icon itself on a fixed 14px canvas so the mute slash never stretches.
+    x0 = (width - 14.0) / 2.0
+    y0 = (height - 14.0) / 2.0
+    cr.set_line_width(1.5)
+    cr.set_line_cap(cairo.LINE_CAP_ROUND)
+    cr.set_line_join(cairo.LINE_JOIN_ROUND)
+    if muted:
+        cr.set_source_rgb(0.95, 0.55, 0.66)
+    else:
+        cr.set_source_rgb(0.80, 0.84, 0.96)
+
+    mid = y0 + 7.0
+    cr.move_to(x0 + 2.0, mid - 2.5)
+    cr.line_to(x0 + 5.0, mid - 2.5)
+    cr.line_to(x0 + 8.5, mid - 5.0)
+    cr.line_to(x0 + 8.5, mid + 5.0)
+    cr.line_to(x0 + 5.0, mid + 2.5)
+    cr.line_to(x0 + 2.0, mid + 2.5)
+    cr.close_path()
+    cr.stroke()
+    if muted:
+        cr.move_to(x0 + 4.0, y0 + 4.0)
+        cr.line_to(x0 + 10.0, y0 + 10.0)
+    else:
+        cr.arc(x0 + 8.0, mid, 3.5, -0.75, 0.75)
+    cr.stroke()
+    return False
 
 
 # -- now playing (MPRIS) ---------------------------------------------------
@@ -554,6 +594,19 @@ class VolumePopup(Gtk.Window):
           color: #aeb6c8;
           font: 10px "Adwaita Sans";
         }
+        .mute-button {
+          background: transparent;
+          border: none;
+          min-width: 16px;
+          min-height: 18px;
+          padding: 0;
+        }
+        .mute-button:hover {
+          background: #3b4053;
+        }
+        .mute-button-muted {
+          color: #f38ba8;
+        }
         .now-playing-card {
           background: #232634;
           border-radius: 8px;
@@ -808,7 +861,7 @@ class VolumePopup(Gtk.Window):
         btn.set_valign(Gtk.Align.CENTER)
         top.pack_end(btn, False, False, 0)
 
-        slider_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        slider_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         slider = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
         slider.set_draw_value(False)
         slider.set_hexpand(True)
@@ -826,10 +879,23 @@ class VolumePopup(Gtk.Window):
 
         percent = Gtk.Label(label=f"{self._pending_volume.get(sink.sink_id, sink.volume_percent)}")
         percent.set_width_chars(3)
-        percent.set_xalign(1.0)
+        percent.set_xalign(0.0)
         percent.get_style_context().add_class("volume-value")
         slider.connect("value-changed", lambda scale, label=percent: label.set_text(str(int(round(scale.get_value())))))
         slider_box.pack_end(percent, False, False, 0)
+
+        mute_button = Gtk.Button()
+        mute_button.set_tooltip_text("Unmute output" if sink.muted else "Mute output")
+        mute_button.set_size_request(16, 18)
+        mute_button.get_style_context().add_class("mute-button")
+        if sink.muted:
+            mute_button.get_style_context().add_class("mute-button-muted")
+        icon = Gtk.DrawingArea()
+        icon.set_size_request(14, 14)
+        icon.connect("draw", lambda widget, cr: draw_mute_icon(widget, cr, sink.muted))
+        mute_button.add(icon)
+        mute_button.connect("clicked", lambda *_: self.toggle_sink_mute(sink))
+        slider_box.pack_end(mute_button, False, False, 0)
 
         info.pack_start(slider_box, False, False, 0)
         outer.pack_start(top, False, False, 0)
@@ -896,6 +962,29 @@ class VolumePopup(Gtk.Window):
         # place and commit it. The stale `value` never clobbers the newer one.
         if self._pending_volume.get(sink_id) is not None:
             self._arm_commit(sink_id)
+        self.refresh_sinks()
+        return GLib.SOURCE_REMOVE
+
+    def toggle_sink_mute(self, sink: AudioSink):
+        if self._flash_mode and self._visible:
+            bump_flash_deadline()
+        threading.Thread(
+            target=self._set_mute_worker,
+            args=(sink.sink_id, not sink.muted),
+            daemon=True,
+        ).start()
+
+    def _set_mute_worker(self, sink_id: int, muted: bool):
+        result = set_sink_mute(sink_id, muted)
+        GLib.idle_add(self._on_mute_result, sink_id, result)
+
+    def _on_mute_result(self, sink_id: int, result):
+        if result.returncode != 0:
+            print(
+                f"volume-popup: set mute for sink {sink_id} failed: "
+                f"{result.stderr.strip() or result.stdout.strip() or 'unknown error'}",
+                flush=True,
+            )
         self.refresh_sinks()
         return GLib.SOURCE_REMOVE
 
