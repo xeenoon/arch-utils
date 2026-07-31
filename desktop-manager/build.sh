@@ -270,12 +270,23 @@ restart_live_desktop() {
   if [[ -f "$REPO_DIR/popupctl" ]] && popupctl_daemon_supported; then
     "$REPO_DIR/popupctl" daemon stop || true
   fi
+  # A previous deploy can leave a daemon alive after its pid file has been
+  # replaced. Two host daemons would then read the same FIFO, making each
+  # popup command land on one of them unpredictably. Match only our host
+  # checkout/install paths: sandbox daemons live under their own home paths
+  # and must remain untouched.
+  for popupd_path in "$REPO_DIR/popupd.py" "$INSTALL_ROOT/popupd.py"; do
+    [[ -f "$popupd_path" ]] && kill_processes_for_arg "$popupd_path" TERM
+  done
   for file in wifi_popup.py bluetooth_popup.py usb_popup.py volume_popup.py brightness_popup.py launcher_popup.py keepass_popup.py battery_popup.py power_popup.py sandbox_popup.py; do
     if [[ -f "$REPO_DIR/$file" ]]; then
       kill_processes_for_arg "$REPO_DIR/$file" TERM
     fi
   done
   sleep 0.15
+  for popupd_path in "$REPO_DIR/popupd.py" "$INSTALL_ROOT/popupd.py"; do
+    [[ -f "$popupd_path" ]] && kill_processes_for_arg "$popupd_path" KILL
+  done
   for file in wifi_popup.py bluetooth_popup.py usb_popup.py volume_popup.py brightness_popup.py launcher_popup.py keepass_popup.py battery_popup.py power_popup.py sandbox_popup.py; do
     if [[ -f "$REPO_DIR/$file" ]]; then
       kill_processes_for_arg "$REPO_DIR/$file" KILL
