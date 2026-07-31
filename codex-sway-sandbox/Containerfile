@@ -69,6 +69,10 @@ ARG SANDBOX_WITH_WINE=0
 # API 36 AOSP ATD emulator image into an opt-in image. It is deliberately
 # separate from Wine so the project maintains three, not four, combinations.
 ARG SANDBOX_WITH_ANDROID=0
+# Set by `./scripts/build --ios` to bake the iPhoneOS SDK and rcodesign into
+# an opt-in image. Keep it independent so an iOS toolchain issue cannot block
+# Android image builds.
+ARG SANDBOX_WITH_IOS=0
 ARG OMNIPARSER_REPO=https://huggingface.co/microsoft/OmniParser-v2.0/resolve/main
 ARG FLORENCE_REPO=https://huggingface.co/microsoft/Florence-2-base/resolve/main
 ARG OMNIPARSER_DETECT_SHA256=dab3d4351ad00b035db829909a4db98354d5a90f6990e4ac00222a9a95d4bf57
@@ -230,8 +234,11 @@ ARG IOS_SDK_NAME=iPhoneOS16.5.sdk
 ARG RCODESIGN_VERSION=0.29.0
 ARG RCODESIGN_SHA256=dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
 ENV IOS_TOOLCHAIN_DIR=/opt/ios-toolchain
-RUN git clone --filter=blob:none --sparse https://github.com/theos/sdks /tmp/ios-sdks \
- && git -C /tmp/ios-sdks checkout "$IOS_SDKS_COMMIT" \
+RUN if [[ "$SANDBOX_WITH_IOS" == 1 ]]; then \
+      git init /tmp/ios-sdks \
+ && git -C /tmp/ios-sdks remote add origin https://github.com/theos/sdks \
+ && git -C /tmp/ios-sdks fetch --depth=1 origin "$IOS_SDKS_COMMIT" \
+ && git -C /tmp/ios-sdks checkout --detach FETCH_HEAD \
  && git -C /tmp/ios-sdks sparse-checkout set "$IOS_SDK_NAME" \
  && install -d "$IOS_TOOLCHAIN_DIR/sdks" \
  && mv "/tmp/ios-sdks/$IOS_SDK_NAME" "$IOS_TOOLCHAIN_DIR/sdks/$IOS_SDK_NAME" \
@@ -249,9 +256,10 @@ RUN git clone --filter=blob:none --sparse https://github.com/theos/sdks /tmp/ios
       -isysroot "$IOS_TOOLCHAIN_DIR/sdks/$IOS_SDK_NAME" -fuse-ld=lld \
       /tmp/ios-smoke.c -o /tmp/ios-smoke \
  && llvm-objdump --macho --private-header /tmp/ios-smoke | grep ARM64 >/dev/null \
- && rcodesign sign /tmp/ios-smoke \
- && rcodesign print-signature-info /tmp/ios-smoke | grep CodeDirectory >/dev/null \
- && rm /tmp/ios-smoke.c /tmp/ios-smoke
+ && rcodesign sign --config-file /dev/null /tmp/ios-smoke \
+ && rcodesign print-signature-info --config-file /dev/null /tmp/ios-smoke | grep CodeDirectory >/dev/null \
+ && rm /tmp/ios-smoke.c /tmp/ios-smoke; \
+    fi
 
 # Keep the baseline Python and Rust development environments outside /home and
 # /workspace: both are bind-mounted at runtime, so tooling installed there in

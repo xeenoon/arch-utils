@@ -73,6 +73,12 @@ if command -v android >/dev/null 2>&1; then
 EOF
 fi
 
+if command -v rcodesign >/dev/null 2>&1; then
+  cat <<'EOF'
+  iOS toolchain           $IOS_TOOLCHAIN_DIR contains the iPhoneOS SDK; rcodesign signs Mach-O binaries
+EOF
+fi
+
 if [[ -d /workspace/.agent/bin ]]; then
   cat <<'EOF'
 

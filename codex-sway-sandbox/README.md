@@ -162,6 +162,19 @@ sandbox — app-specific prerequisites (e.g. `winetricks vcrun2008` for an
 older MFC app) are on you to install same as anything else; `--wine` only
 guarantees Wine itself is there.
 
+The iOS cross-compilation SDK and signing utility are also isolated in their
+own image variant, so an iOS toolchain issue cannot block the default, Wine,
+or Android images:
+
+```bash
+./scripts/build --ios              # builds codex-sway-sandbox:ios
+./sandbox --ios ios-dev
+```
+
+The iOS image provides `IOS_TOOLCHAIN_DIR=/opt/ios-toolchain`, including the
+checked-in iPhoneOS SDK and `rcodesign`. See `examples/ios-triangle/` for the
+cross-build fixture.
+
 Android development is another opt-in image variant. It contains JDK 17 and
 Google's official command-line SDK, emulator, API 36 platform/build tools, and
 the lightweight `aosp_atd;x86_64` system image under `/opt/android-sdk`:
@@ -173,7 +186,7 @@ the lightweight `aosp_atd;x86_64` system image under `/opt/android-sdk`:
 ./scripts/ssh android-check emulator -accel-check
 ```
 
-`--android` and `--wine` are mutually exclusive. Only Android instances receive
+The `--wine`, `--android`, and `--ios` variants are mutually exclusive. Only Android instances receive
 `/dev/kvm`; the launcher fails before container creation unless it is a readable
 and writable character device. The default resource envelope on a 16-CPU host
 is 8 GiB memory, 8 CPUs, and (for a newly selected Android instance) 2 GiB of

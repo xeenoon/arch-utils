@@ -17,13 +17,13 @@ DISPLAY_RE = re.compile(r"([1-9][0-9]{1,4})x([1-9][0-9]{1,4})\Z")
 SIZE_RE = re.compile(r"(?:auto|[1-9][0-9]*(?:[kKmMgG]))\Z")
 PROFILES = {"desktop-manager", "minimal"}
 BOOL_KEYS = {
-    "AUDIO", "BLUETOOTH", "WIFI", "BATTERY", "WINE", "ANDROID",
+    "AUDIO", "BLUETOOTH", "WIFI", "BATTERY", "WINE", "ANDROID", "IOS",
     "HOST_DISPLAY", "CLIPBOARD",
 }
 FIELDS = (
     "INSTANCE_NAME", "CONTAINER_NAME", "WEB_PORT", "VNC_PORT", "SSH_PORT",
     "DISPLAY_SIZE", "PROFILE", "SHM_SIZE", "AUDIO", "BLUETOOTH", "WIFI",
-    "BATTERY", "WINE", "ANDROID", "HOST_DISPLAY", "CLIPBOARD",
+    "BATTERY", "WINE", "ANDROID", "IOS", "HOST_DISPLAY", "CLIPBOARD",
 )
 
 
@@ -145,6 +145,7 @@ def command_init(args: argparse.Namespace) -> int:
         "BATTERY": 0,
         "WINE": 0,
         "ANDROID": 0,
+        "IOS": 0,
         "HOST_DISPLAY": 0,
         "CLIPBOARD": 0,
     }
