@@ -199,6 +199,7 @@ Inside the Android sandbox, the `android` helper wraps the standard tools:
 android doctor
 android avd-create                 # persistent ~/.android/avd/ssh-test-api36.avd
 android start
+android start --window             # expose the emulator to sway/ui-vision
 android build                      # ./gradlew assembleDebug
 android unit-test
 android lint
@@ -208,8 +209,14 @@ android launch [application.id]
 android screenshot [screen.png]
 android dump-ui [window.xml]
 android tap 540 1200
+android long-press 540 1200 1000
+android swipe 540 1800 540 600 300
 android text 'hello world'
 android keyevent KEYCODE_BACK
+android soft-keyboard on
+android home
+android recents
+android force-stop application.id
 android logcat -d
 android stop
 android reset
@@ -225,7 +232,7 @@ AVD, 1–4 GiB per Gradle cache, plus project-dependent APK/build outputs.
 The image intentionally excludes Android Studio, a host JDK, host QEMU/libvirt,
 Gradle/Kotlin packages, and `android-tools`. Projects provide `./gradlew`; the
 SDK's platform-tools provides `adb`; Google's emulator provides its own QEMU.
-The AOSP ATD image has no Google Play services. Release keys must never be put
+The standard AOSP image has no Google Play services. Release keys must never be put
 in the image or persistent sandbox home—only debug signing is supported here.
 
 Kill the default sandbox:

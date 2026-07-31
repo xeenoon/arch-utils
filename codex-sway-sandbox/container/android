@@ -2,7 +2,7 @@
 set -euo pipefail
 
 readonly DEFAULT_AVD="${ANDROID_AVD_NAME:-ssh-test-api36}"
-readonly SYSTEM_IMAGE="system-images;android-36;aosp_atd;x86_64"
+readonly SYSTEM_IMAGE="system-images;android-36;default;x86_64"
 readonly STATE_DIR="${ANDROID_USER_HOME:-$HOME/.android}/codex-sway-sandbox"
 readonly PID_FILE="$STATE_DIR/emulator.pid"
 readonly LOG_FILE="$STATE_DIR/emulator.log"
@@ -13,8 +13,9 @@ usage() {
 usage: android <command> [arguments]
 
   doctor                         verify SDK, JDK 17, KVM, and locked revisions
-  avd-create [name]              create the persistent API 36 AOSP ATD AVD
-  start [name] [emulator args]   start one headless emulator and wait for boot
+  avd-create [name]              create the persistent API 36 AOSP AVD
+  start [name] [--window] [emulator args]
+                                 start one emulator and wait for boot
   stop                           stop the running emulator
   build [gradle args]            run ./gradlew assembleDebug
   unit-test [gradle args]        run ./gradlew testDebugUnitTest
@@ -25,8 +26,15 @@ usage: android <command> [arguments]
   screenshot [file]              save a PNG (default: android-screen.png)
   dump-ui [file]                 write UIAutomator XML (stdout if omitted)
   tap <x> <y>                    inject a tap
+  long-press <x> <y> [ms]        inject a long press (default: 1000 ms)
+  swipe <x1> <y1> <x2> <y2> [ms]
+                                 inject a swipe (default: 300 ms)
   text <text>                    type text through adb
   keyevent <key>                 inject an Android key event
+  soft-keyboard <on|off>         show the IME when a hardware keyboard exists
+  home                           open the Android launcher
+  recents                        open the Android recent-apps screen
+  force-stop <package>           stop an installed app
   logcat [adb logcat args]       collect or stream device logs
   reset [name]                   cold boot the AVD after wiping its writable data
 
@@ -107,9 +115,19 @@ avd_create() {
 
 start_emulator() {
   local avd="$DEFAULT_AVD"
+  local windowed=false
   if [[ $# -gt 0 && "$1" != -* ]]; then
     avd="$1"
     shift
+  fi
+  if [[ " ${*:-} " == *" --window "* ]]; then
+    windowed=true
+    local -a filtered=()
+    local argument
+    for argument in "$@"; do
+      [[ "$argument" == --window ]] || filtered+=("$argument")
+    done
+    set -- "${filtered[@]}"
   fi
   need adb
   need emulator
@@ -125,8 +143,13 @@ start_emulator() {
     wait_for_boot
     return
   fi
+  local -a display_args=(-no-window)
+  if [[ "$windowed" == true ]]; then
+    display_args=()
+    export DISPLAY="${DISPLAY:-:0}"
+  fi
   nohup emulator "@$avd" -port 5554 \
-    -no-window -no-audio -no-boot-anim \
+    "${display_args[@]}" -no-audio -no-boot-anim \
     -gpu swiftshader_indirect -memory 2048 "$@" \
     >"$LOG_FILE" 2>&1 &
   echo "$!" >"$PID_FILE"
@@ -257,6 +280,14 @@ case "$command" in
     [[ $# -eq 2 ]] || die "usage: android tap <x> <y>"
     adb_device shell input tap "$1" "$2"
     ;;
+  long-press)
+    [[ $# -eq 2 || $# -eq 3 ]] || die "usage: android long-press <x> <y> [ms]"
+    adb_device shell input swipe "$1" "$2" "$1" "$2" "${3:-1000}"
+    ;;
+  swipe)
+    [[ $# -eq 4 || $# -eq 5 ]] || die "usage: android swipe <x1> <y1> <x2> <y2> [ms]"
+    adb_device shell input swipe "$1" "$2" "$3" "$4" "${5:-300}"
+    ;;
   text)
     [[ $# -gt 0 ]] || die "usage: android text <text>"
     text_value="$*"
@@ -265,6 +296,22 @@ case "$command" in
   keyevent)
     [[ $# -eq 1 ]] || die "usage: android keyevent <key>"
     adb_device shell input keyevent "$1"
+    ;;
+  soft-keyboard)
+    [[ $# -eq 1 && ("$1" == on || "$1" == off) ]] || die "usage: android soft-keyboard <on|off>"
+    value=0
+    [[ "$1" == on ]] && value=1
+    adb_device shell settings put secure show_ime_with_hard_keyboard "$value"
+    ;;
+  home)
+    adb_device shell am start -W \
+      -a android.intent.action.MAIN \
+      -c android.intent.category.HOME >/dev/null
+    ;;
+  recents) adb_device shell input keyevent KEYCODE_APP_SWITCH ;;
+  force-stop)
+    [[ $# -eq 1 ]] || die "usage: android force-stop <package>"
+    adb_device shell am force-stop "$1"
     ;;
   logcat) adb_device logcat "$@" ;;
   reset)

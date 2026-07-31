@@ -5,4 +5,4 @@ platform-tools|37.0.0|platform-tools/source.properties
 emulator|36.6.11|emulator/source.properties
 platforms;android-36|2|platforms/android-36/source.properties
 build-tools;36.0.0|36.0.0|build-tools/36.0.0/source.properties
-system-images;android-36;aosp_atd;x86_64|1|system-images/android-36/aosp_atd/x86_64/source.properties
+system-images;android-36;default;x86_64|2|system-images/android-36/default/x86_64/source.properties
