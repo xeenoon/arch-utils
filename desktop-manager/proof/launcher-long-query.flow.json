@@ -1,0 +1,23 @@
+{
+  "name": "launcher long query stays inside search box",
+  "steps": [
+    {
+      "do": "exec",
+      "cmd": "python3 proof/run_launcher_long_query_proof.py --hold-seconds 3"
+    },
+    {
+      "do": "wait",
+      "selector": "text:launcher-overflow-proof-passed",
+      "timeout": 8
+    },
+    {
+      "do": "snapshot",
+      "file": "/tmp/launcher-long-query-proof.png"
+    },
+    {
+      "do": "wait",
+      "gone": "text:launcher-overflow-proof-passed",
+      "timeout": 8
+    }
+  ]
+}

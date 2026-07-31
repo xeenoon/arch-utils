@@ -456,6 +456,24 @@ def set_scroller_content_height(scroller, height: int) -> None:
     scroller.set_size_request(-1, height)
 
 
+class WrappingTextView(Gtk.TextView):
+    """A text view whose contents cannot widen the fixed launcher shell.
+
+    Gtk.TextView reports a content-dependent minimum width even with
+    WORD_CHAR wrapping enabled.  GtkOverlay honors that minimum ahead of the
+    overlay child's end margin, which moves the scroller past the shell's
+    right edge for a long unbroken query.  The launcher supplies the width;
+    returning no intrinsic width here lets GTK allocate that fixed width and
+    wrap the buffer inside it.
+    """
+
+    def do_get_preferred_width(self):
+        return 0, 0
+
+    def do_get_preferred_width_for_height(self, _height):
+        return 0, 0
+
+
 class LauncherPopup(Gtk.Window):
     def __init__(self, args):
         super().__init__(title=WINDOW_TITLE)
@@ -523,7 +541,7 @@ class LauncherPopup(Gtk.Window):
         self.stack.set_hhomogeneous(False)
         self.stack.set_vhomogeneous(False)
 
-        self.input_view = Gtk.TextView()
+        self.input_view = WrappingTextView()
         self.input_view.set_name("launcher-input")
         self.input_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
         self.input_view.set_justification(Gtk.Justification.CENTER)
@@ -552,7 +570,7 @@ class LauncherPopup(Gtk.Window):
         self.input_buffer = self.input_view.get_buffer()
         self.input_buffer.connect("changed", self.on_buffer_changed)
 
-        self.answer_view = Gtk.TextView()
+        self.answer_view = WrappingTextView()
         self.answer_view.set_name("answer-view")
         self.answer_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
         self.answer_view.set_editable(True)
