@@ -178,8 +178,11 @@ lsmod | grep '^kvm'
    Require `PASS` in the transcript. Preserve the `run-smoke.sh` terminal
    output plus `proof/before.png`, `proof/after.png`, both UI XML dumps, and
    logcat. This gates `assembleDebug`, unit tests, lint,
-   `connectedDebugAndroidTest`, install, launch, screenshot, UI dump, tap, text,
-   key input, and log collection.
+   `connectedDebugAndroidTest`, install, launch, screenshot, UI dump, rendered
+   soft-key taps, swipe input, Home/Recents navigation, force-stop/relaunch,
+   key input, and log collection. Separately run `android start --window` and
+   require `ui-vision inspect --app Emulator --expect-text 'Android smoke ready'`
+   to pass against the Xwayland emulator window.
 6. Stop the emulator, record a harmless marker in the AVD, remove/recreate only
    the container (not `instances/android-check`), restart, and verify the marker
    and `~/.android/avd/ssh-test-api36.avd` survive. Run `android reset` and prove

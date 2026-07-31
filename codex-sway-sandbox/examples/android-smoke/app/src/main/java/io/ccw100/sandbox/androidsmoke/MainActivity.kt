@@ -3,10 +3,12 @@ package io.ccw100.sandbox.androidsmoke
 import android.app.Activity
 import android.os.Bundle
 import android.view.Gravity
+import android.view.MotionEvent
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import kotlin.math.abs
 
 class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -25,6 +27,29 @@ class MainActivity : Activity() {
             text = "Tap me"
             setOnClickListener { status.text = "Tap received" }
         }
+        var swipeStartY = 0f
+        val swipeTarget = TextView(this).apply {
+            text = "Swipe here"
+            textSize = 20f
+            gravity = Gravity.CENTER
+            contentDescription = "Swipe target"
+            minHeight = 300
+            setOnTouchListener { _, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        swipeStartY = event.y
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        if (abs(event.y - swipeStartY) >= 100f) {
+                            status.text = "Swipe received"
+                        }
+                        true
+                    }
+                    else -> true
+                }
+            }
+        }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -32,6 +57,7 @@ class MainActivity : Activity() {
             addView(status)
             addView(input)
             addView(button)
+            addView(swipeTarget)
         }
         setContentView(content)
     }
