@@ -79,6 +79,7 @@ scene through a language model merely to resolve a known label; run
 ui click 'button:Submit'
 ui click 'button:Submit' --double
 ui click 640 400
+ui click 'text:Name' --origin 10 20
 ui move 'button:Reset'
 ui type 'Sir Lancelot' --clear --tab
 ui type 'saved' --enter
@@ -91,8 +92,10 @@ ui snapshot /tmp/result.png
 
 Use raw coordinates only as a last resort. Widget-relative drag points remain
 valid when a window moves. `invoke` fires an AT-SPI action and is preferred for
-menus or popups without reliable Wayland coordinates. Typing targets keyboard
-focus, so click the entry and verify focus first.
+menus or popups without reliable Wayland coordinates. When a layer-shell
+surface's layout supplies its frame origin, pass it to `click --origin X Y`;
+`ui` then combines it with the widget-relative AT-SPI geometry. Typing targets
+keyboard focus, so click the entry first.
 
 ## Wait and verify
 

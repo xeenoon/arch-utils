@@ -242,8 +242,9 @@ general knowledge that it can't show you anything:
   type-checked or imported cleanly.
 
 Layer-shell popups don't show up in \`swaymsg -t get_tree\` (they aren't
-regular windows) -- get their click targets from layout constants or a
-\`grim\` screenshot instead.
+regular windows). If the popup layout supplies its frame origin, combine it
+with semantic widget geometry via \`ui click 'selector' --origin X Y\`;
+otherwise get click targets from layout constants or a \`grim\` screenshot.
 
 ## Driving app UIs: use \`ui\`, and hand over a re-runnable flow
 For clicking/typing inside application windows, **do not guess pixel

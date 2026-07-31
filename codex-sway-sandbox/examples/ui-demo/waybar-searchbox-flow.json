@@ -1,0 +1,35 @@
+{
+  "name": "Waybar layer-shell search box focus",
+  "comment": "Proves that ui can focus and type into the accessible launcher entry even though sway omits its layer-shell surface from get_tree.",
+  "steps": [
+    {
+      "do": "exec",
+      "cmd": "/home/sandbox/.local/share/desktop-manager/current/popupctl open launcher"
+    },
+    {
+      "do": "wait",
+      "selector": "text:",
+      "app": "waybar-launcher"
+    },
+    {
+      "do": "click",
+      "target": "text:",
+      "app": "waybar-launcher",
+      "origin": [596, 20]
+    },
+    {
+      "do": "type",
+      "text": "ui-layer-focus-proof",
+      "clear": true
+    },
+    {
+      "do": "wait",
+      "label": "ui-layer-focus-proof",
+      "app": "waybar-launcher"
+    },
+    {
+      "do": "snapshot",
+      "file": "/tmp/waybar-searchbox-flow.png"
+    }
+  ]
+}
