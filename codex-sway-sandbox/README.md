@@ -314,6 +314,7 @@ sleeping.
 ```bash
 ui inspect                          # every widget: selector + on-screen center
 ui click 'button:Submit'            # click a widget's center
+ui click 'text:Name' --origin 10 20 # use a known layer-shell frame origin
 ui type 'Sir Lancelot' --clear      # replace the focused entry's content
 ui slider 'slider:Volume' 75        # set a slider to an exact value
 ui drag 'drawing area:Canvas+52,52' --to 'drawing area:Canvas+345,235'
@@ -417,8 +418,10 @@ wlpointer --help                    # full command lists
 
 Coordinates are absolute pixels on the output (default `1600x900`). Layer-shell
 popups do not appear in `swaymsg -t get_tree` (and popup surfaces have no
-reliable on-screen coordinates for `ui` either) — use `ui invoke`, keyboard
-navigation, layout constants, or a screenshot for those.
+reliable on-screen coordinates for `ui` either). When a popup's layout supplies
+its frame origin, `ui click 'selector' --origin X Y` combines that origin with
+AT-SPI's widget-relative geometry. Otherwise use `ui invoke`, keyboard
+navigation, layout constants, or a screenshot.
 
 ## Notes
 

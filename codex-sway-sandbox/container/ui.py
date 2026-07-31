@@ -481,15 +481,20 @@ def record_step(step):
 # ---------------------------------------------------------------------------
 # actions (shared by CLI and the flow runner)
 
-def act_click(target, app=None, button="left", double=False, timeout=5.0):
+def act_click(target, app=None, button="left", double=False, timeout=5.0,
+              origin=None):
     if isinstance(target, (list, tuple)):
         x, y = target
         pointer_click(x, y, button, double)
         return "clicked (%d,%d)" % (x, y)
-    wd = resolve_one(target, app, timeout)
+    wd = resolve_one(target, app, timeout, need_coords=origin is None)
     if "sensitive" not in wd.states:
         die("%r is disabled" % target)
-    x, y = wd.center
+    if origin is None:
+        x, y = wd.center
+    else:
+        x = int(origin[0]) + wd.rx + wd.w // 2
+        y = int(origin[1]) + wd.ry + wd.h // 2
     pointer_click(x, y, button, double)
     return "clicked %s at (%d,%d)" % (fmt_selector(wd), x, y)
 
@@ -1188,7 +1193,8 @@ def run_step(step):
     if do == "click":
         return act_click(step.get("target") or (step["x"], step["y"]), app,
                          step.get("button", "left"),
-                         step.get("double", False), timeout)
+                         step.get("double", False), timeout,
+                         step.get("origin"))
     if do == "vision-click":
         return act_vision_click(step["target"], app, step.get("annotation"),
                                 step.get("no_caption", False))
@@ -1280,6 +1286,7 @@ ACT on widgets (each retries until the widget appears, default 5s):
   ui click 'button:Submit'            click a widget's center
   ui click 640 400                    click raw coordinates (last resort)
   ui click 'text:Name'                focus an entry, then:
+  ui click 'text:Name' --origin 10 20 click using a known layer-shell origin
   ui type 'Sir Lancelot' --tab        type into the focused widget;
                                       --clear replaces existing content,
                                       --tab / --enter to move on
@@ -1346,7 +1353,8 @@ Hand-edit freely; add {"do":"wait",...} steps to make replays robust.
 
 NOTES
   - Popup surfaces (open menus, combo dropdowns) have no reliable screen
-    coordinates on wayland: prefer `ui invoke`, or keyboard (Down/Return).
+    coordinates on wayland: use `ui click --origin X Y` when the surface origin
+    is known, `ui invoke` for actions, or keyboard navigation (Down/Return).
   - Typing goes to the keyboard focus: click the entry first, and
     `ui wait --focused 'text:Name'` if unsure.
 """
@@ -1390,6 +1398,8 @@ def main():
     p.add_argument("--button", default="left",
                    choices=["left", "right", "middle"])
     p.add_argument("--double", action="store_true")
+    p.add_argument("--origin", nargs=2, type=int, metavar=("X", "Y"),
+                   help="known screen origin for a layer-shell frame")
     common(p)
 
     p = sub.add_parser("move")
@@ -1474,7 +1484,7 @@ def main():
     elif args.cmd == "click":
         target = parse_target(args.target)
         print(act_click(target, args.app, args.button, args.double,
-                        args.timeout))
+                        args.timeout, args.origin))
         record_step(strip_none({"do": "click",
                                 "target": target if isinstance(target, str)
                                 else None,
@@ -1485,7 +1495,8 @@ def main():
                                 "app": args.app,
                                 "button": args.button if args.button != "left"
                                 else None,
-                                "double": args.double or None}))
+                                "double": args.double or None,
+                                "origin": args.origin}))
     elif args.cmd == "move":
         target = parse_target(args.target)
         print(act_move(target, args.app, args.timeout))
