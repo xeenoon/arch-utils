@@ -55,6 +55,14 @@ It also refreshes the stable symlink at
 that path instead of the raw checkout location. If this repo moves, rerun
 `./build.sh` once to refresh the symlink.
 
+## Python YouTube Music
+
+`Super+Y` launches the Python `ytmcli` GUI through its bootstrap launcher. By
+default it looks for `~/repos/yt_music/bootstrap-yt-app`; set `YTMCLI_DIR` in
+the Sway environment when the checkout lives elsewhere. The volume popup's
+now-playing card intentionally reads only ytmcli's MPRIS player, not a
+YouTube Music PWA or another active player.
+
 ## Notes
 
 - The KeePass popup (leftmost tray icon) reads `~/.config/keepass-popup.json`

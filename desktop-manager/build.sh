@@ -233,6 +233,7 @@ install_desktop() {
   render_template "$REPO_DIR/config/sway/config" "$HOME/.config/sway/config" 644
   install_plain "$REPO_DIR/config/sway/scripts/waybar-reveal.sh" "$HOME/.config/sway/scripts/waybar-reveal.sh" 755
   install_plain "$REPO_DIR/config/sway/scripts/sandbox-bindings.sh" "$HOME/.config/sway/scripts/sandbox-bindings.sh" 755
+  install_plain "$REPO_DIR/config/sway/scripts/launch-ytmcli.sh" "$HOME/.config/sway/scripts/launch-ytmcli.sh" 755
 
   render_template "$REPO_DIR/config/waybar/config" "$HOME/.config/waybar/config" 644
   install_plain "$REPO_DIR/config/waybar/style.css" "$HOME/.config/waybar/style.css" 644

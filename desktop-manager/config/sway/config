@@ -87,6 +87,9 @@ input type:touchpad {
     # Open Chromium
     bindsym $mod+c exec $browser >/dev/null 2>&1
 
+    # Open (or focus) the local Python YouTube Music client.
+    bindsym $mod+y exec __REPO_DIR__/launch-ytmcli
+
     # Drag a region, then pick a duration and hit Record to save an mp4
     # to ~/recordings/
     bindsym $mod+Shift+s exec python3 __REPO_DIR__/screen_recorder.py

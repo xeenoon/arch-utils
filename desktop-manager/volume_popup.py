@@ -245,25 +245,21 @@ def draw_mute_icon(widget, cr, muted: bool):
 
 
 # -- now playing (MPRIS) ---------------------------------------------------
-# playerctl speaks MPRIS, the freedesktop media-player standard. Every player
-# that exposes it -- the YouTube Music PWA, Spotify, VLC, mpv, ... -- shows up
-# here with no extra code. To add a non-MPRIS source later, write another
-# loader that returns a NowPlaying and merge it in below; nothing else changes.
+# playerctl speaks MPRIS, the freedesktop media-player standard. This desktop's
+# card intentionally follows only the local Python client (whose MPRIS name is
+# ``ytmcli``), never the separate YouTube Music PWA or another media player.
 _NP_SEP = "\x1f"  # unit separator: won't appear inside titles/artists
+YTMCLI_PLAYER = "ytmcli"
 _NP_FORMAT = _NP_SEP.join(
     ["{{playerName}}", "{{status}}", "{{title}}", "{{artist}}", "{{album}}"]
 )
 
 
 def load_now_playing():
-    """Return the most relevant NowPlaying, or None if nothing is loaded.
-
-    A player that is actively Playing wins; otherwise the first paused/stopped
-    player with real metadata is used so a paused track still shows.
-    """
+    """Return Python ytmcli metadata, or None when that app is not running."""
     try:
         result = subprocess.run(
-            ["playerctl", "-a", "metadata", "--format", _NP_FORMAT],
+            ["playerctl", "--player", YTMCLI_PLAYER, "metadata", "--format", _NP_FORMAT],
             capture_output=True,
             text=True,
             check=False,
@@ -274,7 +270,6 @@ def load_now_playing():
     if result.returncode != 0:
         return None
 
-    fallback = None
     for line in result.stdout.splitlines():
         parts = line.split(_NP_SEP)
         if len(parts) < 5:
@@ -289,11 +284,8 @@ def load_now_playing():
             artist=artist,
             album=album,
         )
-        if status == "Playing":
-            return entry
-        if fallback is None:
-            fallback = entry
-    return fallback
+        return entry
+    return None
 
 
 def player_control(player: str, command: str):
