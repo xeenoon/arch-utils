@@ -1,0 +1,13 @@
+{
+  "name": "Sandbox Cockpit local SSH terminal",
+  "comment": "Prerequisites are documented in README.md: boot the emulator, install the APK and disposable identity, and configure adb reverse tcp:8022 tcp:2222. Android widgets are resolved from their live accessibility nodes by android-ui-action.sh because the emulator's guest accessibility tree is not bridged to host AT-SPI.",
+  "steps": [
+    {"do": "exec", "cmd": "adb shell am force-stop io.ccw100.sandbox.cockpit && adb shell monkey -p io.ccw100.sandbox.cockpit 1"},
+    {"do": "vision-wait", "label": "LOCAL", "app": "Emulator", "timeout": 30},
+    {"do": "exec", "cmd": "examples/termux-ssh/android-ui-action.sh click-desc 'Connect SSH'"},
+    {"do": "vision-wait", "label": "codex-sway-sandbox", "app": "Emulator", "timeout": 30},
+    {"do": "exec", "cmd": "examples/termux-ssh/android-ui-action.sh click-desc 'SSH terminal' && adb shell input text 'echo%sCOCKPIT_SSH_OK' && adb shell input keyevent ENTER && examples/termux-ssh/android-ui-action.sh hide-ime"},
+    {"do": "vision-wait", "label": "SSH_OK", "app": "Emulator", "timeout": 30},
+    {"do": "snapshot", "file": "/tmp/termux-ssh-cockpit.png"}
+  ]
+}
