@@ -1,6 +1,9 @@
-"""Regression tests for volume_popup sink parsing."""
+"""Regression tests for volume-popup parsing and MPRIS ownership."""
 import os
 import sys
+from types import SimpleNamespace
+
+import volume_popup
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -33,3 +36,29 @@ def test_active_muted_sink_line():
     assert name == "WH-XB910N"
     assert vol == "0.33"
     assert state.strip() == "MUTED"
+
+
+def test_now_playing_queries_only_the_local_ytmcli_player(monkeypatch):
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append((args, kwargs))
+        return SimpleNamespace(
+            returncode=0,
+            stdout="ytmcli\x1fPlaying\x1fLocal song\x1fLocal artist\x1fLocal album\n",
+        )
+
+    monkeypatch.setattr(volume_popup.subprocess, "run", run)
+
+    now_playing = volume_popup.load_now_playing()
+
+    assert calls[0][0] == [
+        "playerctl", "--player", "ytmcli", "metadata", "--format", volume_popup._NP_FORMAT,
+    ]
+    assert now_playing == volume_popup.NowPlaying(
+        player="ytmcli",
+        status="Playing",
+        title="Local song",
+        artist="Local artist",
+        album="Local album",
+    )
