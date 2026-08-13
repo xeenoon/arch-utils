@@ -1,0 +1,20 @@
+{
+  "name": "processes popup: task-manager list + end action",
+  "steps": [
+    {"do": "exec", "cmd": "python3 processes_popup.py --dummy"},
+    {"do": "wait", "selector": "frame:Processes", "timeout": 15},
+    {"do": "wait", "selector": "label:Name"},
+    {"do": "wait", "selector": "label:CPU"},
+    {"do": "wait", "selector": "label:Memory"},
+    {"do": "wait", "selector": "label:firefox"},
+    {"do": "wait", "selector": "label:38.4%"},
+    {"do": "wait", "selector": "label:1.2 GB"},
+    {"do": "wait", "selector": "label:PID 1421 · user"},
+    {"do": "wait", "selector": "label:Xorg"},
+    {"do": "wait", "selector": "label:code"},
+    {"do": "wait", "selector": "button:End"},
+    {"do": "invoke", "target": "button:End@1"},
+    {"do": "wait", "gone": "label:firefox"},
+    {"do": "wait", "selector": "label:Xorg"}
+  ]
+}

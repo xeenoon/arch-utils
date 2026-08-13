@@ -1,0 +1,18 @@
+flow 'processes popup: task-manager list + end action': 15 steps
+[1/15] exec     {"cmd": "python3 processes_popup.py --dummy"}  ok: launched (0.0s)
+[2/15] wait     {"selector": "frame:Processes", "timeout": 15}  ok: wait selector='frame:Processes' satisfied (0.0s)
+[3/15] wait     {"selector": "label:Name"}  ok: wait selector='label:Name' satisfied (0.0s)
+[4/15] wait     {"selector": "label:CPU"}  ok: wait selector='label:CPU' satisfied (0.0s)
+[5/15] wait     {"selector": "label:Memory"}  ok: wait selector='label:Memory' satisfied (0.0s)
+[6/15] wait     {"selector": "label:firefox"}  ok: wait selector='label:firefox' satisfied (0.0s)
+[7/15] wait     {"selector": "label:38.4%"}  ok: wait selector='label:38.4%' satisfied (0.0s)
+[8/15] wait     {"selector": "label:1.2 GB"}  ok: wait selector='label:1.2 GB' satisfied (0.0s)
+[9/15] wait     {"selector": "label:PID 1421 \u00b7 user"}  ok: wait selector='label:PID 1421 · user' satisfied (0.0s)
+[10/15] wait     {"selector": "label:Xorg"}  ok: wait selector='label:Xorg' satisfied (0.0s)
+[11/15] wait     {"selector": "label:code"}  ok: wait selector='label:code' satisfied (0.0s)
+[12/15] wait     {"selector": "button:End"}  ok: wait selector='button:End' satisfied (0.1s)
+[13/15] invoke   {"target": "button:End@1"}  ok: invoked 'click' on button:End (0.0s)
+[14/15] wait     {"gone": "label:firefox"}  ok: wait gone='label:firefox' satisfied (0.0s)
+[15/15] wait     {"selector": "label:Xorg"}  ok: wait selector='label:Xorg' satisfied (0.0s)
+flow 'processes popup: task-manager list + end action': PASS
+flow-exit=0
