@@ -37,14 +37,15 @@ ACTIVE_FILE = f"{os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')}/
 ROW_HEIGHT = 30
 ROW_SPACING = 2
 HEADER_HEIGHT = 24
-BODY_WIDTH = 470
-SIDE_INSET = 24
-SHOULDER_H = 22
-WINDOW_WIDTH = BODY_WIDTH + SIDE_INSET * 2
-CONTENT_MARGIN_TOP = SHOULDER_H + 6
-CONTENT_MARGIN_BOTTOM = 7
+CORNER_RADIUS = 15
+# The popup tucks up under the bar by this much so its straight top edge
+# meets the bar as one clean line (no stepped shoulder).
+BAR_OVERLAP = 10
+WINDOW_WIDTH = 500
+CONTENT_MARGIN_TOP = BAR_OVERLAP + 8
+CONTENT_MARGIN_BOTTOM = 10
 CONTENT_SPACING = 4
-CONTENT_SIDE_MARGIN = SIDE_INSET + 7
+CONTENT_SIDE_MARGIN = 16
 CONTENT_WIDTH = WINDOW_WIDTH - CONTENT_SIDE_MARGIN * 2
 REFRESH_MS = 1500
 # Column widths inside a row (name column takes the remaining space).
@@ -229,13 +230,18 @@ class ProcessesPopup(Gtk.Window):
         cr.set_source_rgba(0, 0, 0, 0)
         cr.paint()
         cr.set_operator(cairo.OPERATOR_OVER)
-        radius, body_left, body_right = 15.0, float(SIDE_INSET), w - SIDE_INSET
+        # One straight full-width top edge (it tucks up under the bar), only
+        # the two bottom corners rounded — the popup drops out of the bar as a
+        # single clean line instead of the old stepped shoulder.
+        r = float(CORNER_RADIUS)
         cr.new_path()
-        cr.move_to(radius, 0); cr.line_to(w - radius, 0); cr.arc(w - radius, radius, radius, -math.pi / 2, 0)
-        cr.line_to(w, SHOULDER_H); cr.line_to(body_right, SHOULDER_H); cr.line_to(body_right, h - 8)
-        cr.arc(body_right - 8, h - 8, 8, 0, math.pi / 2); cr.line_to(body_left + 8, h)
-        cr.arc(body_left + 8, h - 8, 8, math.pi / 2, math.pi); cr.line_to(body_left, SHOULDER_H)
-        cr.line_to(0, SHOULDER_H); cr.line_to(0, radius); cr.arc(radius, radius, radius, math.pi, 3 * math.pi / 2); cr.close_path()
+        cr.move_to(0, 0)
+        cr.line_to(w, 0)
+        cr.line_to(w, h - r)
+        cr.arc(w - r, h - r, r, 0, math.pi / 2)
+        cr.line_to(r, h)
+        cr.arc(r, h - r, r, math.pi / 2, math.pi)
+        cr.close_path()
         cr.set_source_rgba(0x49 / 255, 0x4D / 255, 0x64 / 255, 1); cr.fill_preserve()
         cr.set_source_rgba(0, 0, 0, .35); cr.set_line_width(1); cr.stroke()
         return False
@@ -267,10 +273,10 @@ class ProcessesPopup(Gtk.Window):
     def position_window(self):
         rect = focused_output_rect()
         if self.args.center_bar and rect:
-            x, y = rect[0] + rect[2] // 2 - WINDOW_WIDTH // 2, rect[1] + BAR_HEIGHT - 10
+            x, y = rect[0] + rect[2] // 2 - WINDOW_WIDTH // 2, rect[1] + BAR_HEIGHT - BAR_OVERLAP
         else:
             x = self.args.x if self.args.x is not None else 0
-            y = self.args.y if self.args.y is not None else BAR_HEIGHT - 10
+            y = self.args.y if self.args.y is not None else BAR_HEIGHT - BAR_OVERLAP
         GtkLayerShell.set_margin(self, GtkLayerShell.Edge.LEFT, max(0, x))
         GtkLayerShell.set_margin(self, GtkLayerShell.Edge.TOP, max(0, y))
 
