@@ -240,13 +240,40 @@ def load_nmcli_networks(
     return networks
 
 
-def ensure_autoconnect(name: str):
-    """Force a saved profile to auto-reconnect whenever its AP is in range.
+def connection_is_secured(name: str) -> bool:
+    """Whether a saved connection profile requires a password/identity.
 
-    ``autoconnect-retries 0`` means retry forever instead of giving up after a
-    few attempts (the cause of a known network sitting there showing only a
-    reconnect prompt), and ``autoconnect yes`` re-arms a profile whose
-    auto-connect NetworkManager had switched off after a failed attempt."""
+    An open network has no ``802-11-wireless-security`` section at all, so
+    querying its key-mgmt property comes back empty."""
+    result = subprocess.run(
+        ["nmcli", "-g", "802-11-wireless-security.key-mgmt", "connection", "show", "id", name],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return result.returncode == 0 and bool(result.stdout.strip())
+
+
+def ensure_autoconnect(name: str):
+    """Arm or disarm auto-reconnect for a saved profile based on its security.
+
+    For secured networks, ``autoconnect-retries 0`` means retry forever
+    instead of giving up after a few attempts (the cause of a known network
+    sitting there showing only a reconnect prompt), and ``autoconnect yes``
+    re-arms a profile whose auto-connect NetworkManager had switched off
+    after a failed attempt.
+
+    Open (passwordless) networks are the opposite: anyone can stand up an AP
+    with the same SSID and no auth, so we never let one rejoin hands-off —
+    autoconnect is forced off and joining always requires an explicit click."""
+    if not connection_is_secured(name):
+        subprocess.run(
+            ["nmcli", "connection", "modify", "id", name, "connection.autoconnect", "no"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        return
     subprocess.run(
         [
             "nmcli", "connection", "modify", "id", name,
@@ -260,15 +287,17 @@ def ensure_autoconnect(name: str):
 
 
 def reenable_saved_autoconnect():
-    """Re-arm auto-connect on every saved Wi-Fi profile at startup.
+    """Sync auto-connect on every saved Wi-Fi profile at startup.
 
     Machines "forget" to reconnect when NetworkManager has disabled
     auto-connect on a saved network (e.g. after an earlier auth failure or a
-    manual disconnect). Walk the saved connections and turn auto-connect back
-    on for any wireless profile where it is off so recognised networks join
-    automatically again."""
+    manual disconnect). Walk the saved connections and let ensure_autoconnect
+    turn auto-connect back on for secured profiles (so recognised networks
+    join automatically again) and force it off for open ones (so a
+    passwordless network never rejoins silently), regardless of its current
+    state."""
     result = subprocess.run(
-        ["nmcli", "-t", "-f", "NAME,TYPE,AUTOCONNECT", "connection", "show"],
+        ["nmcli", "-t", "-f", "NAME,TYPE", "connection", "show"],
         capture_output=True,
         text=True,
         check=False,
@@ -279,12 +308,10 @@ def reenable_saved_autoconnect():
         if not raw.strip():
             continue
         parts = split_nmcli_line(raw)
-        if len(parts) < 3:
+        if len(parts) < 2:
             continue
-        name, ctype, autoconnect = parts[0], parts[1], parts[2]
+        name, ctype = parts[0], parts[1]
         if "wireless" not in ctype:
-            continue
-        if autoconnect.strip().lower() == "yes":
             continue
         ensure_autoconnect(name)
 
@@ -334,6 +361,19 @@ def run_connect(ssid: str, password: str | None, username: str | None = None,
                 device: str | None = None):
     if username:
         return run_connect_enterprise(ssid, username, password, device)
+    if password:
+        # `nmcli device wifi connect` reuses an existing saved profile of the
+        # same name instead of updating its secrets, so a stale/mistyped
+        # password (or one the router owner has since changed) keeps getting
+        # silently reused and the connect keeps failing no matter what is
+        # typed. Delete any existing profile first so a freshly typed
+        # password always wins and gets saved, matching run_connect_enterprise.
+        subprocess.run(
+            ["nmcli", "connection", "delete", "id", ssid],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
     cmd = ["nmcli", "device", "wifi", "connect", ssid]
     if password:
         cmd.extend(["password", password])
