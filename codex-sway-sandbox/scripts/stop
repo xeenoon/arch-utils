@@ -37,18 +37,21 @@ stop_instance() {
   fi
 
   instance_path="$(instance_dir "$instance")"
-  if cleanup_output="$(rm -rf "$instance_path" 2>&1)"; then
-    return
+  if ! cleanup_output="$(rm -rf "$instance_path" 2>&1)"; then
+    # Files written by container root are owned by a subordinate host UID (for
+    # example 100000). Remove them from the same rootless user namespace rather
+    # than requiring host sudo or leaving a half-deleted instance behind.
+    if ! output="$(podman_cmd unshare rm -rf "$instance_path" 2>&1)"; then
+      printf "failed to remove sandbox files for '%s': %s; rootless cleanup also failed: %s\n" \
+        "$instance" "$cleanup_output" "${output:-podman unshare rm failed}" >&2
+      return 1
+    fi
   fi
 
-  # Files written by container root are owned by a subordinate host UID (for
-  # example 100000). Remove them from the same rootless user namespace rather
-  # than requiring host sudo or leaving a half-deleted instance behind.
-  if ! output="$(podman_cmd unshare rm -rf "$instance_path" 2>&1)"; then
-    printf "failed to remove sandbox files for '%s': %s; rootless cleanup also failed: %s\n" \
-      "$instance" "$cleanup_output" "${output:-podman unshare rm failed}" >&2
-    return 1
-  fi
+  # Builds leave dangling images and build cache in the project-local graph
+  # root. Reclaim only entries unused by every container; in particular, do
+  # not use `system prune`, which could mutate another sandbox instance.
+  prune_unused_podman_cache || true
 }
 
 if [[ "$NAME" != "all" ]]; then

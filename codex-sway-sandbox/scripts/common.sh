@@ -61,6 +61,21 @@ podman_cmd() {
     "$@"
 }
 
+# Reclaim only disposable image/build cache after an instance has been
+# removed. `image prune` never removes containers or images referenced by a
+# container, so other running (or stopped) sandboxes remain untouched. Keep
+# this deliberately narrower than `system prune`: the latter can remove
+# stopped containers, networks, and volumes belonging to another instance.
+prune_unused_podman_cache() {
+  local output
+
+  if ! output="$(podman_cmd image prune --force --build-cache 2>&1)"; then
+    printf 'warning: failed to prune unused Podman image cache: %s\n' \
+      "${output:-podman image prune failed}" >&2
+    return 1
+  fi
+}
+
 # Stored container state ("running", "exited", "paused", "created", "dead", ...)
 # or empty when no such container exists.
 container_status() {
