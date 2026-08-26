@@ -19,7 +19,16 @@ tooltip {
 
 #workspaces {
   border-radius: 15px 0px 0px 15px;
-  padding-left: 8px;
+  padding-left: 0;
+}
+
+#workspaces button:first-child {
+  background-image: url("ytmcli.ico");
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: 16px 16px;
+  min-width: 16px;
+  transition: none;
 }
 
 #workspaces button {
@@ -39,7 +48,13 @@ tooltip {
 
 #workspaces button:hover {
   color: #96cdfb;
-  background: transparent;
+  background-color: #3F4254;
+  background-image: none;
+  box-shadow: none;
+}
+
+#workspaces button:first-child:hover {
+  background-image: url("ytmcli.ico");
 }
 
 #clock, #custom-mail,

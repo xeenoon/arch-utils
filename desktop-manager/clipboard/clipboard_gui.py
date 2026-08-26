@@ -125,12 +125,18 @@ class EntryButton(Gtk.Button):
             label.set_text("Image")
             return label
 
-        pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(
-            str(image_path),
-            POPUP_WIDTH - 24,
-            IMAGE_PREVIEW_MAX_HEIGHT,
-            True,
-        )
+        try:
+            pixbuf = GdkPixbuf.Pixbuf.new_from_file_at_scale(
+                str(image_path),
+                POPUP_WIDTH - 24,
+                IMAGE_PREVIEW_MAX_HEIGHT,
+                True,
+            )
+        except GLib.GError:
+            label = Gtk.Label(xalign=0)
+            label.get_style_context().add_class("entry-text")
+            label.set_text("Image (corrupt)")
+            return label
         image = Gtk.Image.new_from_pixbuf(pixbuf)
         image.set_halign(Gtk.Align.START)
         return image

@@ -87,13 +87,6 @@ input type:touchpad {
     # Open Chromium
     bindsym $mod+c exec $browser >/dev/null 2>&1
 
-    # Focus the warm local Python YouTube Music client, launching only if needed.
-    bindsym $mod+y exec ~/.config/sway/scripts/focus-ytmcli.sh
-    # Physical US Y key (XKB keycode 29), for layouts that do not emit `y`.
-    bindcode Mod4+29 exec ~/.config/sway/scripts/focus-ytmcli.sh
-    # Fallback for nested desktops whose host compositor consumes Mod4 chords.
-    bindsym Control+Mod1+y exec ~/.config/sway/scripts/focus-ytmcli.sh
-
     # Drag a region, then pick a duration and hit Record to save an mp4
     # to ~/recordings/
     bindsym $mod+Shift+s exec python3 __REPO_DIR__/screen_recorder.py
@@ -219,8 +212,7 @@ exec_always sh -c 'pkill -x poweralertd; exec poweralertd -s -i usb'
 exec_always python3 __REPO_DIR__/clipboard/clipboard_popup.py daemon >/dev/null 2>&1
 exec_always sh __REPO_DIR__/workspace_compactor_ctl
 exec_always ~/.config/sway/scripts/waybar-reveal.sh listen
-# Start ytmcli after Sway loads, then leave it running for instant focus via Mod+Y.
-exec_always ~/.config/sway/scripts/start-ytmcli.sh
+exec_always python3 __REPO_DIR__/ytmcli_workspace.py
 # Inside the sandbox (its user is literally "sandbox") the whole binding map
 # shifts onto Ctrl+Alt: native hold-to-show waybar, new windows
 # (Ctrl+Alt+Return / Ctrl+Alt+C)

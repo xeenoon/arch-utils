@@ -20,7 +20,14 @@
 
   "sway/workspaces": {
     "disable-scroll": true,
-    "all-outputs": true
+    "all-outputs": true,
+    "format": "{icon}",
+    "format-icons": {
+      "0:__ytmcli": ""
+    },
+    "persistent-workspaces": {
+      "0:__ytmcli": []
+    }
   },
 
   "custom/add-workspace": {

@@ -12,7 +12,7 @@ exec >>"$log_file" 2>&1
 ytmcli_dir="${YTMCLI_DIR:-$HOME/repos/yt_music}"
 launcher="$ytmcli_dir/bootstrap-yt-app"
 
-printf '%s Super+Y launcher invoked; target=%s\n' "$(date --iso-8601=seconds)" "$launcher"
+printf '%s Waybar launcher invoked; target=%s\n' "$(date --iso-8601=seconds)" "$launcher"
 
 if [[ ! -x "$launcher" ]]; then
   printf 'ytmcli launcher not found: %s\n' "$launcher" >&2

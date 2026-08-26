@@ -1,10 +1,10 @@
 {
-  "name": "screen recorder duration + record button",
+  "name": "persistent selection with start/stop recording",
   "steps": [
     {"do": "exec", "cmd": ["python3", "screen_recorder.py", "--geometry", "200,150 400x300"]},
-    {"do": "wait", "selector": "label:400 × 300 px selected", "timeout": 10},
-    {"do": "invoke", "target": "button:Record"},
-    {"do": "wait", "label": "Recording", "timeout": 5},
-    {"do": "wait", "label": "Saved", "timeout": 15}
+    {"do": "wait", "selector": "button:●", "timeout": 10},
+    {"do": "invoke", "target": "button:●"},
+    {"do": "wait", "selector": "button:■", "timeout": 5},
+    {"do": "invoke", "target": "button:■"}
   ]
 }

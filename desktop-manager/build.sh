@@ -240,6 +240,7 @@ install_desktop() {
 
   render_template "$REPO_DIR/config/waybar/config" "$HOME/.config/waybar/config" 644
   install_plain "$REPO_DIR/config/waybar/style.css" "$HOME/.config/waybar/style.css" 644
+  install_plain "$REPO_DIR/config/waybar/ytmcli.ico" "$HOME/.config/waybar/ytmcli.ico" 644
   install_plain "$REPO_DIR/config/waybar/popup-active.css" "$HOME/.config/waybar/popup-active.css" 644
   install_plain "$REPO_DIR/config/waybar/window-name-overrides.json" "$HOME/.config/waybar/window-name-overrides.json" 644
 

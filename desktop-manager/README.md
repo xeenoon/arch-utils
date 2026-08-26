@@ -57,11 +57,12 @@ that path instead of the raw checkout location. If this repo moves, rerun
 
 ## Python YouTube Music
 
-`Super+Y` launches the Python `ytmcli` GUI through its bootstrap launcher. By
-default it looks for `~/repos/yt_music/bootstrap-yt-app`; set `YTMCLI_DIR` in
-the Sway environment when the checkout lives elsewhere. The volume popup's
-now-playing card intentionally reads only ytmcli's MPRIS player, not a
-YouTube Music PWA or another active player.
+The YouTube Music favicon at the left of Waybar launches the Python `ytmcli`
+GUI in its own workspace. Closing the window removes that workspace normally.
+By default the launcher looks for `~/repos/yt_music/bootstrap-yt-app`; set
+`YTMCLI_DIR` in the Sway environment when the checkout lives elsewhere. The
+volume popup's now-playing card intentionally reads only ytmcli's MPRIS player,
+not a YouTube Music PWA or another active player.
 
 ## Notes
 
