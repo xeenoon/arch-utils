@@ -132,9 +132,9 @@
       "interval": "once",
       "signal": 9,
       "format": "{}",
-      "on-click": "__REPO_DIR__/popupctl toggle processes",
+      "on-click": "__REPO_DIR__/popupctl toggle processes-gpu",
       "tooltip": true,
-      "tooltip-format": "Processes"
+      "tooltip-format": "Processes (GPU)"
     },
     "custom/usb": {
       "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-usb.json",

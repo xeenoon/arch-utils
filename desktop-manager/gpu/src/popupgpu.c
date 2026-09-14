@@ -1,0 +1,681 @@
+/* libpopupgpu - GPU-rendered popup surface for desktop-manager.
+ *
+ * Direct Wayland + wlr-layer-shell + EGL/GLES2. Replaces GTK3 rendering for
+ * the popups whose scrolling was CPU-bound. Popup *logic* stays in Python
+ * (see popup_gpu.py); only rendering and input live here, so these popups
+ * coexist with the GTK3 ones instead of forcing a daemon split.
+ *
+ * Rendering is damage-driven: an open, untouched popup submits no frames.
+ */
+#include <wayland-client.h>
+#include <wayland-egl.h>
+#include <wayland-cursor.h>
+#include <EGL/egl.h>
+#include <GLES2/gl2.h>
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#include <fontconfig/fontconfig.h>
+#include <xkbcommon/xkbcommon.h>
+#include <linux/input-event-codes.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+#include <time.h>
+#include "xdg-shell-client-protocol.h"
+#include "layer.h"
+#include "frac.h"
+#include "vp.h"
+
+#define W 500
+#define H 408
+#define ROW_H 30
+#define ROW_SPACING 2
+#define ROW_PITCH (ROW_H + ROW_SPACING)
+#define HEADER_H 24
+#define LIST_TOP (10 + HEADER_H + 4)
+#define LIST_H (H - LIST_TOP - 10)
+#define ATLAS 512
+#define FIRST 32
+#define LAST  127
+#define DOT   (LAST - FIRST + 1)
+#define NGLYPH (DOT + 1)
+#define SBAR_X (W - 10)
+#define SBAR_W 4
+#define SBAR_GRAB_L (W - 18)
+#define SBAR_GRAB_R (W - 2)
+#define SBAR_MIN_THUMB 20
+/* Touchpads report small smooth deltas; wheels report notches. Only the
+   touchpad gets the gain, or wheel clicks would overshoot. */
+#define TRACKPAD_SCROLL_GAIN 1.5f
+#define CURSOR_BASE_SIZE 24
+#define MAXROWS 512
+
+typedef struct { char name[48]; char user[32]; int pid; float cpu; float mem; } Row;
+static Row rows[MAXROWS];
+static int n_rows = 0, clicks = 0, keys_seen = 0;
+static void (*click_cb)(int pid, void *user) = NULL;
+static void *click_user = NULL;
+
+static struct wl_display *dpy; static struct wl_compositor *comp;
+static struct wl_surface *surf; static struct zwlr_layer_shell_v1 *lshell;
+static struct wp_viewporter *vper; static struct wp_fractional_scale_manager_v1 *fsm;
+static struct wp_viewport *vport; static struct wl_egl_window *ew;
+static int configured = 0, running = 1;
+static float S = 1.0f;
+static int atlas_px = 11;
+
+typedef struct { float ax, bw, bh, bl, bt, u0, v0, u1, v1; } Glyph;
+static Glyph g_glyphs[NGLYPH];
+static GLuint g_atlas = 0, g_prog, g_vbo;
+static GLint u_res, a_pos, a_uv, a_col;
+
+/* ---- seat: pointer + keyboard ------------------------------------------ */
+static struct wl_seat *seat; static struct wl_pointer *ptr; static struct wl_keyboard *kbd;
+static struct wl_shm *shm;
+static uint32_t lshell_ver = 1;
+static struct wl_cursor_theme *ctheme; static struct wl_cursor *cursor;
+static struct wl_surface *cursor_surf; static int cursor_scale = 1;
+static uint32_t enter_serial = 0;
+static uint32_t axis_src = WL_POINTER_AXIS_SOURCE_WHEEL;
+static struct xkb_context *xkb_ctx; static struct xkb_keymap *xkb_map; static struct xkb_state *xkb_st;
+
+static double px_l = -1, py_l = -1;      /* pointer, logical coords */
+static int hover_row = -1, hover_btn = 0, press_row = -1;
+static int hover_bar = 0, dragging = 0;
+static float drag_grab_dy = 0;           /* grab point inside the thumb */
+static float scroll = 0, velocity = 0;
+static int dirty = 1, frame_pending = 0;
+static double axis_accum = 0;
+
+static float scroll_max(void);
+static int axis_tracing(void);
+
+/* A Wayland client owns its cursor: without wl_pointer_set_cursor the pointer
+   keeps whatever image the previously entered surface set (an I-beam, if you
+   came from a terminal). */
+static void load_cursor(void){
+    if(!shm || !comp) return;
+    int want = (int)(S + 0.999f);            /* buffer scale must be integral */
+    if(want < 1) want = 1;
+    if(ctheme && want == cursor_scale) return;
+    cursor_scale = want;
+    const char *env_size = getenv("XCURSOR_SIZE");
+    int size = (env_size ? atoi(env_size) : CURSOR_BASE_SIZE) * cursor_scale;
+    if(size <= 0) size = CURSOR_BASE_SIZE * cursor_scale;
+    if(ctheme) wl_cursor_theme_destroy(ctheme);
+    ctheme = wl_cursor_theme_load(getenv("XCURSOR_THEME"), size, shm);
+    cursor = NULL;
+    if(ctheme){
+        cursor = wl_cursor_theme_get_cursor(ctheme, "default");
+        if(!cursor) cursor = wl_cursor_theme_get_cursor(ctheme, "left_ptr");
+    }
+    if(!cursor_surf) cursor_surf = wl_compositor_create_surface(comp);
+}
+static void apply_cursor(uint32_t serial){
+    if(!ptr) return;
+    load_cursor();
+    if(!cursor || !cursor_surf || cursor->image_count == 0) return;
+    struct wl_cursor_image *img = cursor->images[0];
+    struct wl_buffer *buf = wl_cursor_image_get_buffer(img);
+    if(!buf) return;
+    wl_surface_set_buffer_scale(cursor_surf, cursor_scale);
+    wl_surface_attach(cursor_surf, buf, 0, 0);
+    wl_surface_damage_buffer(cursor_surf, 0, 0, img->width, img->height);
+    wl_surface_commit(cursor_surf);
+    wl_pointer_set_cursor(ptr, serial, cursor_surf,
+                          img->hotspot_x / cursor_scale,
+                          img->hotspot_y / cursor_scale);
+}
+static void mark_dirty(void){ dirty = 1; }
+
+/* Thumb height is independent of position; height 0 means "nothing to
+   scroll, no scrollbar". */
+static int scrollbar_thumb(float *ty, float *th){
+    float m = scroll_max();
+    if(m <= 0 || n_rows <= 0) return 0;
+    float h = LIST_H * (float)LIST_H / (n_rows * ROW_PITCH);
+    if(h < SBAR_MIN_THUMB) h = SBAR_MIN_THUMB;
+    if(h > LIST_H) h = LIST_H;
+    *th = h;
+    *ty = LIST_TOP + (LIST_H - h) * (scroll / m);
+    return 1;
+}
+/* Map a grabbed pointer position back onto the scroll range. */
+static void scroll_from_pointer(void){
+    float ty, th;
+    if(!scrollbar_thumb(&ty, &th)) return;
+    float track = LIST_H - th;
+    float m = scroll_max();
+    scroll = (track > 0) ? ((float)(py_l - drag_grab_dy - LIST_TOP) / track) * m : 0;
+    if(scroll < 0) scroll = 0;
+    if(scroll > m) scroll = m;
+    mark_dirty();
+}
+static int over_scrollbar(void){
+    float ty, th;
+    if(!scrollbar_thumb(&ty, &th)) return 0;
+    return px_l >= SBAR_GRAB_L && px_l <= SBAR_GRAB_R
+        && py_l >= LIST_TOP && py_l < LIST_TOP + LIST_H;
+}
+static void hit_test(void){
+    int old_row = hover_row, old_btn = hover_btn, old_bar = hover_bar;
+    hover_row = -1; hover_btn = 0;
+    hover_bar = dragging || over_scrollbar();
+    /* The scrollbar sits over the rows; while it has the pointer the rows
+       must not also light up. */
+    if(!hover_bar && px_l >= 0 && py_l >= LIST_TOP && py_l < LIST_TOP + LIST_H){
+        int idx = (int)((py_l - LIST_TOP + scroll) / ROW_PITCH);
+        if(idx >= 0 && idx < n_rows){
+            hover_row = idx;
+            hover_btn = (px_l >= W - 70 && px_l <= W - 14);
+        }
+    }
+    if(hover_row != old_row || hover_btn != old_btn || hover_bar != old_bar)
+        mark_dirty();
+}
+static void p_enter(void*d,struct wl_pointer*p,uint32_t s,struct wl_surface*sf,
+                    wl_fixed_t x,wl_fixed_t y){
+    enter_serial = s;
+    px_l = wl_fixed_to_double(x); py_l = wl_fixed_to_double(y);
+    apply_cursor(s);
+    hit_test();
+}
+static void p_leave(void*d,struct wl_pointer*p,uint32_t s,struct wl_surface*sf){
+    px_l = py_l = -1; hit_test();
+}
+static void p_motion(void*d,struct wl_pointer*p,uint32_t t,wl_fixed_t x,wl_fixed_t y){
+    px_l = wl_fixed_to_double(x); py_l = wl_fixed_to_double(y);
+    /* The implicit pointer grab keeps motion coming while the button is held,
+       so a drag survives the pointer leaving the thumb (or the surface). */
+    if(axis_tracing()) fprintf(stderr,"popupgpu: MOTION (%.1f,%.1f) dragging=%d scroll=%.1f\n",
+                               px_l,py_l,dragging,scroll);
+    if(dragging) scroll_from_pointer();
+    hit_test();
+}
+static void p_button(void*d,struct wl_pointer*p,uint32_t ser,uint32_t t,
+                     uint32_t button,uint32_t state){
+    if(axis_tracing()) fprintf(stderr,"popupgpu: BTN %u state=%u at (%.1f,%.1f) "
+        "over_bar=%d dragging=%d\n",button,state,px_l,py_l,over_scrollbar(),dragging);
+    if(button != BTN_LEFT) return;
+    if(state == WL_POINTER_BUTTON_STATE_PRESSED){
+        velocity = 0;                       /* touching the list stops a fling */
+        if(over_scrollbar()){
+            float ty, th;
+            scrollbar_thumb(&ty, &th);
+            if(py_l >= ty && py_l < ty + th){
+                drag_grab_dy = (float)(py_l - ty);   /* grab where clicked */
+            } else {
+                drag_grab_dy = th / 2.0f;            /* trough: centre and go */
+                scroll_from_pointer();
+            }
+            dragging = 1; press_row = -1;
+            hit_test(); mark_dirty();
+            return;
+        }
+        press_row = (hover_row >= 0 && hover_btn) ? hover_row : -1;
+    } else {
+        if(dragging){
+            dragging = 0; press_row = -1;
+            hit_test(); mark_dirty();
+            return;
+        }
+        if(press_row >= 0 && press_row == hover_row && hover_btn){
+            clicks++;
+            if(click_cb) click_cb(rows[press_row].pid, click_user);
+            else { for(int i=press_row;i<n_rows-1;i++) rows[i]=rows[i+1]; n_rows--; }
+        }
+        press_row = -1;
+    }
+    mark_dirty();
+}
+/* POPUPGPU_DEBUG_INPUT=1 traces pointer events (axis, buttons, motion); there is no way to inject a
+   wl_pointer axis event from a script on this setup, so this is how a real
+   scroll gets observed. */
+static int dbg_axis = -1;
+static int axis_tracing(void){
+    if(dbg_axis < 0) dbg_axis = getenv("POPUPGPU_DEBUG_INPUT") ? 1 : 0;
+    return dbg_axis;
+}
+static void p_axis(void*d,struct wl_pointer*p,uint32_t t,uint32_t axis,wl_fixed_t val){
+    if(axis_tracing()) fprintf(stderr,"popupgpu: AXIS axis=%u value=%.2f\n",
+                               axis, wl_fixed_to_double(val));
+    if(axis != WL_POINTER_AXIS_VERTICAL_SCROLL) return;
+    double dv = wl_fixed_to_double(val);
+    if(axis_src == WL_POINTER_AXIS_SOURCE_FINGER ||
+       axis_src == WL_POINTER_AXIS_SOURCE_CONTINUOUS)
+        dv *= TRACKPAD_SCROLL_GAIN;
+    axis_accum += dv;
+    velocity += dv * 6.0;                   /* feed the fling */
+    if(velocity >  6000) velocity =  6000;
+    if(velocity < -6000) velocity = -6000;
+}
+static void p_frame(void*d,struct wl_pointer*p){
+    if(axis_accum != 0){
+        scroll += axis_accum;
+        float m = scroll_max();
+        if(scroll < 0) { scroll = 0; velocity = 0; }
+        if(scroll > m) { scroll = m; velocity = 0; }
+        axis_accum = 0; hit_test(); mark_dirty();
+    }
+}
+/* libwayland calls every listener slot the negotiated version can emit, and
+   aborts on a NULL one. wl_seat is bound at v5, which emits axis_source,
+   axis_stop and axis_discrete on every scroll — leaving those NULL crashed
+   the client (and popupd with it) the moment a real scroll arrived. Fill the
+   whole struct, including slots newer versions would use. */
+static void p_axis_source(void*d,struct wl_pointer*p,uint32_t source){
+    if(axis_tracing()) fprintf(stderr,"popupgpu: AXIS_SOURCE %u\n",source);
+    axis_src = source;
+}
+static void p_axis_stop(void*d,struct wl_pointer*p,uint32_t t,uint32_t axis){
+    /* A wheel stops dead; lifting a finger hands off to the kinetic fling. */
+    if(axis_src == WL_POINTER_AXIS_SOURCE_WHEEL) velocity = 0;
+}
+static void p_axis_discrete(void*d,struct wl_pointer*p,uint32_t axis,int32_t dis){}
+static void p_axis_v120(void*d,struct wl_pointer*p,uint32_t axis,int32_t v120){}
+static void p_axis_dir(void*d,struct wl_pointer*p,uint32_t axis,uint32_t dir){}
+static void p_warp(void*d,struct wl_pointer*p,wl_fixed_t x,wl_fixed_t y){}
+
+static const struct wl_pointer_listener ptr_l = {
+    .enter = p_enter, .leave = p_leave, .motion = p_motion, .button = p_button,
+    .axis = p_axis, .frame = p_frame,
+    .axis_source = p_axis_source, .axis_stop = p_axis_stop,
+    .axis_discrete = p_axis_discrete, .axis_value120 = p_axis_v120,
+    .axis_relative_direction = p_axis_dir, .warp = p_warp,
+};
+static void k_keymap(void*d,struct wl_keyboard*k,uint32_t fmt,int32_t fd,uint32_t size){
+    if(fmt != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1){ close(fd); return; }
+    char *map = mmap(NULL,size,PROT_READ,MAP_PRIVATE,fd,0);
+    if(map == MAP_FAILED){ close(fd); return; }
+    if(!xkb_ctx) xkb_ctx = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
+    if(xkb_st) xkb_state_unref(xkb_st);
+    if(xkb_map) xkb_keymap_unref(xkb_map);
+    xkb_map = xkb_keymap_new_from_string(xkb_ctx,map,XKB_KEYMAP_FORMAT_TEXT_V1,
+                                         XKB_KEYMAP_COMPILE_NO_FLAGS);
+    xkb_st = xkb_map ? xkb_state_new(xkb_map) : NULL;
+    munmap(map,size); close(fd);
+}
+static void k_enter(void*d,struct wl_keyboard*k,uint32_t s,struct wl_surface*sf,struct wl_array*keys){}
+static void k_leave(void*d,struct wl_keyboard*k,uint32_t s,struct wl_surface*sf){}
+static void k_key(void*d,struct wl_keyboard*k,uint32_t ser,uint32_t t,
+                  uint32_t key,uint32_t state){
+    if(state != WL_KEYBOARD_KEY_STATE_PRESSED || !xkb_st) return;
+    xkb_keysym_t sym = xkb_state_key_get_one_sym(xkb_st, key + 8);
+    if(sym == XKB_KEY_Escape) running = 0;
+    else if(sym == XKB_KEY_Page_Down){ scroll += LIST_H; velocity = 0; }
+    else if(sym == XKB_KEY_Page_Up){   scroll -= LIST_H; velocity = 0; }
+    else if(sym == XKB_KEY_Home){ scroll = 0; velocity = 0; }
+    else if(sym == XKB_KEY_End){  scroll = scroll_max(); velocity = 0; }
+    else return;
+    float m = scroll_max();
+    if(scroll < 0) scroll = 0;
+    if(scroll > m) scroll = m;
+    keys_seen++; hit_test(); mark_dirty();
+}
+static void k_mods(void*d,struct wl_keyboard*k,uint32_t ser,uint32_t dep,
+                   uint32_t lat,uint32_t lock,uint32_t grp){
+    if(xkb_st) xkb_state_update_mask(xkb_st,dep,lat,lock,0,0,grp);
+}
+static void k_repeat(void*d,struct wl_keyboard*k,int32_t rate,int32_t delay){}
+static const struct wl_keyboard_listener kbd_l = {
+    .keymap = k_keymap, .enter = k_enter, .leave = k_leave, .key = k_key,
+    .modifiers = k_mods, .repeat_info = k_repeat,
+};
+static void seat_caps(void*d,struct wl_seat*s,uint32_t caps){
+    if((caps & WL_SEAT_CAPABILITY_POINTER) && !ptr){
+        ptr = wl_seat_get_pointer(s); wl_pointer_add_listener(ptr,&ptr_l,NULL);
+    }
+    if((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !kbd){
+        kbd = wl_seat_get_keyboard(s); wl_keyboard_add_listener(kbd,&kbd_l,NULL);
+    }
+}
+static void seat_name(void*d,struct wl_seat*s,const char*n){}
+static const struct wl_seat_listener seat_l = { seat_caps, seat_name };
+
+static float scroll_max(void){
+    float m = n_rows * ROW_PITCH - ROW_SPACING - LIST_H;
+    return m > 0 ? m : 0;
+}
+/* ---- glyph atlas ------------------------------------------------------- */
+static char *font_path(const char *name){
+    FcInit(); FcPattern *pat=FcNameParse((const FcChar8*)name);
+    FcConfigSubstitute(NULL,pat,FcMatchPattern); FcDefaultSubstitute(pat);
+    FcResult res; FcPattern *m=FcFontMatch(NULL,pat,&res);
+    FcChar8 *file=NULL; static char out[512];
+    if(m && FcPatternGetString(m,FC_FILE,0,&file)==FcResultMatch)
+        snprintf(out,sizeof out,"%s",(char*)file);
+    FcPatternDestroy(pat); if(m) FcPatternDestroy(m);
+    return out;
+}
+static void build_atlas(const char *path,int px){
+    FT_Library ft; FT_Init_FreeType(&ft); FT_Face face;
+    if(FT_New_Face(ft,path,0,&face)){ fprintf(stderr,"font load failed\n"); exit(1); }
+    FT_Set_Pixel_Sizes(face,0,px);
+    unsigned char *buf=calloc(ATLAS*ATLAS,1);
+    int x=1,y=1,rowh=0;
+    for(int i=0;i<NGLYPH;i++){
+        unsigned long cp=(i==DOT)?0x00B7:(unsigned long)(FIRST+i);
+        if(FT_Load_Char(face,cp,FT_LOAD_RENDER)) continue;
+        FT_GlyphSlot s=face->glyph;
+        int bw=s->bitmap.width,bh=s->bitmap.rows;
+        if(x+bw+1>=ATLAS){ x=1; y+=rowh+1; rowh=0; }
+        for(int r=0;r<bh;r++)
+            memcpy(buf+(y+r)*ATLAS+x, s->bitmap.buffer+r*s->bitmap.pitch, bw);
+        g_glyphs[i]=(Glyph){ s->advance.x/64.0f,bw,bh,s->bitmap_left,s->bitmap_top,
+            x/(float)ATLAS,y/(float)ATLAS,(x+bw)/(float)ATLAS,(y+bh)/(float)ATLAS };
+        x+=bw+1; if(bh>rowh) rowh=bh;
+    }
+    if(g_atlas) glDeleteTextures(1,&g_atlas);
+    glGenTextures(1,&g_atlas); glBindTexture(GL_TEXTURE_2D,g_atlas);
+    glPixelStorei(GL_UNPACK_ALIGNMENT,1);
+    glTexImage2D(GL_TEXTURE_2D,0,GL_ALPHA,ATLAS,ATLAS,0,GL_ALPHA,GL_UNSIGNED_BYTE,buf);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+    free(buf); FT_Done_Face(face); FT_Done_FreeType(ft);
+}
+static const char *VS=
+"attribute vec2 pos; attribute vec2 uv; attribute vec4 col;\n"
+"uniform vec2 res; varying vec2 v_uv; varying vec4 v_col;\n"
+"void main(){ v_uv=uv; v_col=col;\n"
+" gl_Position=vec4(pos.x/res.x*2.0-1.0, 1.0-pos.y/res.y*2.0, 0.0, 1.0); }\n";
+static const char *FS=
+"precision mediump float; varying vec2 v_uv; varying vec4 v_col;\n"
+"uniform sampler2D tex;\n"
+"void main(){ float a = v_uv.x<0.0 ? 1.0 : texture2D(tex,v_uv).a;\n"
+" gl_FragColor=vec4(v_col.rgb, v_col.a*a); }\n";
+static GLuint sh(GLenum t,const char*s){
+    GLuint o=glCreateShader(t); glShaderSource(o,1,&s,NULL); glCompileShader(o);
+    GLint ok; glGetShaderiv(o,GL_COMPILE_STATUS,&ok);
+    if(!ok){ char g[1024]; glGetShaderInfoLog(o,1024,NULL,g); fprintf(stderr,"shader: %s\n",g); exit(1);} 
+    return o;
+}
+#define MAXV 60000
+static float vbuf[MAXV*8]; static int nv=0;
+static void push(float x,float y,float u,float v,float*c){
+    if(nv>=MAXV) return;
+    float*p=vbuf+nv*8;
+    p[0]=x;p[1]=y;p[2]=u;p[3]=v;p[4]=c[0];p[5]=c[1];p[6]=c[2];p[7]=c[3]; nv++;
+}
+static void rect(float x,float y,float w,float h,float*c){
+    x*=S;y*=S;w*=S;h*=S;
+    push(x,y,-1,-1,c); push(x+w,y,-1,-1,c); push(x,y+h,-1,-1,c);
+    push(x+w,y,-1,-1,c); push(x+w,y+h,-1,-1,c); push(x,y+h,-1,-1,c);
+}
+static float text(float x,float y,const char*s,float*c){
+    x*=S; y*=S;
+    for(const unsigned char*p=(const unsigned char*)s;*p;){
+        int idx; unsigned char ch=*p;
+        if(ch==0xC2&&p[1]==0xB7){ idx=DOT; p+=2; }
+        else if(ch>=FIRST&&ch<LAST){ idx=ch-FIRST; p++; }
+        else { p++; continue; }
+        Glyph*g=&g_glyphs[idx];
+        float x0=x+g->bl,y0=y-g->bt,w=g->bw,h=g->bh;
+        if(w>0&&h>0){
+            push(x0,y0,g->u0,g->v0,c);     push(x0+w,y0,g->u1,g->v0,c);
+            push(x0,y0+h,g->u0,g->v1,c);   push(x0+w,y0,g->u1,g->v0,c);
+            push(x0+w,y0+h,g->u1,g->v1,c); push(x0,y0+h,g->u0,g->v1,c);
+        }
+        x+=g->ax;
+    }
+    return x/S;
+}
+/* ---- frame ------------------------------------------------------------- */
+static long frames=0;
+static int bw=W, bh=H; static float last_scale=0;
+static void apply_scale(void){
+    last_scale=S; bw=(int)(W*S+0.5f); bh=(int)(H*S+0.5f);
+    wl_egl_window_resize(ew,bw,bh,0,0);
+    if(vport) wp_viewport_set_destination(vport,W,H);
+    build_atlas(font_path("Adwaita Sans"),(int)(atlas_px*S+0.5f));
+    glBindTexture(GL_TEXTURE_2D,g_atlas);
+    if(enter_serial) apply_cursor(enter_serial);
+}
+static void flush_batch(void){
+    if(nv <= 0) return;
+    glBufferData(GL_ARRAY_BUFFER,nv*8*sizeof(float),vbuf,GL_STREAM_DRAW);
+    glVertexAttribPointer(a_pos,2,GL_FLOAT,GL_FALSE,32,(void*)0);
+    glVertexAttribPointer(a_uv,2,GL_FLOAT,GL_FALSE,32,(void*)8);
+    glVertexAttribPointer(a_col,4,GL_FLOAT,GL_FALSE,32,(void*)16);
+    glDrawArrays(GL_TRIANGLES,0,nv);
+    nv = 0;
+}
+static void render(void){
+    if(S!=last_scale) apply_scale();
+    float bg[4]={0.192f,0.196f,0.271f,1}, rowc[4]={0.117f,0.121f,0.180f,1};
+    float hov[4]={0.153f,0.161f,0.231f,1}, fg[4]={0.804f,0.839f,0.957f,1};
+    float dim[4]={0.500f,0.529f,0.612f,1}, btn[4]={0.271f,0.278f,0.353f,1};
+    float hot[4]={0.953f,0.545f,0.659f,1}, bar[4]={0.498f,0.518f,0.612f,1};
+
+    glViewport(0,0,bw,bh); glUniform2f(u_res,(float)bw,(float)bh);
+    glClearColor(bg[0],bg[1],bg[2],1); glClear(GL_COLOR_BUFFER_BIT);
+    glBindBuffer(GL_ARRAY_BUFFER,g_vbo);
+    glDisable(GL_SCISSOR_TEST);
+
+    nv=0;
+    rect(0,0,W,H,bg);
+    text(16,10+HEADER_H-8,"Name",dim); text(300,10+HEADER_H-8,"CPU",dim);
+    text(370,10+HEADER_H-8,"Memory",dim);
+    flush_batch();
+
+    /* Rows are clipped to the list viewport: a row scrolled half out of view
+       must not paint over the header. glScissor's origin is bottom-left. */
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, (int)((H - (LIST_TOP + LIST_H)) * S + 0.5f),
+              bw, (int)(LIST_H * S + 0.5f));
+    int first=(int)(scroll/ROW_PITCH); if(first<0) first=0;
+    int last=first+LIST_H/ROW_PITCH+2; if(last>n_rows) last=n_rows;
+    char b1[80],b2[80];
+    for(int i=first;i<last;i++){
+        float y=LIST_TOP+i*ROW_PITCH-scroll;
+        if(y+ROW_H<LIST_TOP||y>LIST_TOP+LIST_H) continue;
+        rect(8,y,W-16,ROW_H,(i==hover_row)?hov:rowc);
+        int pressed=(i==press_row&&hover_btn);
+        rect(W-70,y+4,56,22,pressed?hot:btn);
+        text(16,y+13,rows[i].name,fg);
+        snprintf(b2,sizeof b2,"PID %d \xc2\xb7 %s",rows[i].pid,rows[i].user);
+        text(16,y+25,b2,dim);
+        snprintf(b1,sizeof b1,"%.1f%%",rows[i].cpu);  text(300,y+19,b1,fg);
+        snprintf(b1,sizeof b1,"%.1f MB",rows[i].mem); text(370,y+19,b1,dim);
+        text(W-56,y+19,"End",fg);
+    }
+    flush_batch();
+    glDisable(GL_SCISSOR_TEST);
+
+    float ty, th;
+    if(scrollbar_thumb(&ty, &th)){
+        float lit[4]={0.702f,0.729f,0.816f,1};
+        rect(SBAR_X, ty, SBAR_W, th, (hover_bar || dragging) ? lit : bar);
+        flush_batch();
+    }
+    frames++;
+}
+/* ---- library API ------------------------------------------------------- */
+static struct wl_callback_listener frame_l;
+static EGLDisplay ed = EGL_NO_DISPLAY; static EGLSurface es; static EGLContext ctx;
+
+static void frame_done(void*d,struct wl_callback*cb,uint32_t t);
+static void pg_tick(void);
+
+static void frame_done(void*d,struct wl_callback*cb,uint32_t t){
+    wl_callback_destroy(cb); frame_pending=0;
+    if(fabsf(velocity) > 2.0f){
+        scroll += velocity/120.0f; velocity *= 0.93f;
+        float m=scroll_max();
+        if(scroll<0){ scroll=0; velocity=0; }
+        if(scroll>m){ scroll=m; velocity=0; }
+        hit_test(); dirty=1;
+    } else velocity=0;
+    pg_tick();
+}
+static void pref_scale(void*d,struct wp_fractional_scale_v1*f,uint32_t s120){ S=s120/120.0f; dirty=1; }
+static const struct wp_fractional_scale_v1_listener fs_l={pref_scale};
+static void ls_cfg(void*d,struct zwlr_layer_surface_v1*ls,uint32_t ser,uint32_t w,uint32_t h){
+    zwlr_layer_surface_v1_ack_configure(ls,ser); configured=1; dirty=1;
+}
+static void ls_closed(void*d,struct zwlr_layer_surface_v1*ls){ running=0; }
+static const struct zwlr_layer_surface_v1_listener ls_l={ls_cfg,ls_closed};
+static void reg(void*d,struct wl_registry*r,uint32_t id,const char*i,uint32_t v){
+    if(!strcmp(i,"wl_compositor")) comp=wl_registry_bind(r,id,&wl_compositor_interface,4);
+    else if(!strcmp(i,"zwlr_layer_shell_v1")){
+        /* v4 is the first with ON_DEMAND keyboard interactivity; below that
+           the only alternatives are EXCLUSIVE (steals every keystroke) and
+           NONE. */
+        lshell_ver = v < 4 ? v : 4;
+        lshell=wl_registry_bind(r,id,&zwlr_layer_shell_v1_interface,lshell_ver);
+    }
+    else if(!strcmp(i,"wp_viewporter")) vper=wl_registry_bind(r,id,&wp_viewporter_interface,1);
+    else if(!strcmp(i,"wp_fractional_scale_manager_v1")) fsm=wl_registry_bind(r,id,&wp_fractional_scale_manager_v1_interface,1);
+    else if(!strcmp(i,"wl_shm")) shm=wl_registry_bind(r,id,&wl_shm_interface,1);
+    else if(!strcmp(i,"wl_seat")){ seat=wl_registry_bind(r,id,&wl_seat_interface,5);
+        wl_seat_add_listener(seat,&seat_l,NULL); }
+}
+static void regr(void*d,struct wl_registry*r,uint32_t n){}
+static const struct wl_registry_listener reg_l={reg,regr};
+
+static void pg_tick(void){
+    if(!configured || !dirty || frame_pending) return;
+    struct wl_callback*cb=wl_surface_frame(surf);
+    wl_callback_add_listener(cb,&frame_l,NULL);
+    render(); dirty=0; frame_pending=1;
+    eglSwapBuffers(ed,es);
+}
+/* public ---------------------------------------------------------------- */
+int pg_open(const char *ns, int margin_top){
+    dpy=wl_display_connect(NULL); if(!dpy) return -1;
+    struct wl_registry*r=wl_display_get_registry(dpy);
+    wl_registry_add_listener(r,&reg_l,NULL); wl_display_roundtrip(dpy);
+    if(!lshell) return -2;
+    frame_l.done = frame_done;
+    surf=wl_compositor_create_surface(comp);
+    struct zwlr_layer_surface_v1 *ls=zwlr_layer_shell_v1_get_layer_surface(
+        lshell,surf,NULL,ZWLR_LAYER_SHELL_V1_LAYER_TOP,ns);
+    zwlr_layer_surface_v1_add_listener(ls,&ls_l,NULL);
+    zwlr_layer_surface_v1_set_size(ls,W,H);
+    zwlr_layer_surface_v1_set_anchor(ls,ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP);
+    zwlr_layer_surface_v1_set_margin(ls,margin_top,0,0,0);
+    /* ON_DEMAND: the popup takes keyboard focus only when clicked, so other
+       windows stay typable while it is open. EXCLUSIVE would swallow
+       everything; NONE would lose Escape. */
+    zwlr_layer_surface_v1_set_keyboard_interactivity(ls,
+        lshell_ver >= 4 ? ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND
+                        : ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
+    if(fsm){ struct wp_fractional_scale_v1*fs=
+        wp_fractional_scale_manager_v1_get_fractional_scale(fsm,surf);
+        wp_fractional_scale_v1_add_listener(fs,&fs_l,NULL); }
+    fprintf(stderr,"popupgpu: layer-shell v%u, keyboard=%s, cursor=%s\n",
+            lshell_ver, lshell_ver>=4 ? "on-demand" : "none(no v4)",
+            shm ? "themed" : "NO wl_shm");
+    if(vper) vport=wp_viewporter_get_viewport(vper,surf);
+    wl_surface_commit(surf);
+    while(!configured) wl_display_dispatch(dpy);
+
+    ed=eglGetDisplay((EGLNativeDisplayType)dpy);
+    eglInitialize(ed,NULL,NULL); eglBindAPI(EGL_OPENGL_ES_API);
+    EGLint at[]={EGL_SURFACE_TYPE,EGL_WINDOW_BIT,EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,
+                 EGL_BLUE_SIZE,8,EGL_ALPHA_SIZE,8,EGL_RENDERABLE_TYPE,EGL_OPENGL_ES2_BIT,EGL_NONE};
+    EGLConfig cfg; EGLint n; eglChooseConfig(ed,at,&cfg,1,&n);
+    EGLint ca[]={EGL_CONTEXT_CLIENT_VERSION,2,EGL_NONE};
+    ctx=eglCreateContext(ed,cfg,EGL_NO_CONTEXT,ca);
+    ew=wl_egl_window_create(surf,W,H);
+    es=eglCreateWindowSurface(ed,cfg,(EGLNativeWindowType)ew,NULL);
+    eglMakeCurrent(ed,es,es,ctx); eglSwapInterval(ed,1);
+    g_prog=glCreateProgram();
+    glAttachShader(g_prog,sh(GL_VERTEX_SHADER,VS));
+    glAttachShader(g_prog,sh(GL_FRAGMENT_SHADER,FS));
+    glLinkProgram(g_prog); glUseProgram(g_prog);
+    u_res=glGetUniformLocation(g_prog,"res");
+    a_pos=glGetAttribLocation(g_prog,"pos");
+    a_uv=glGetAttribLocation(g_prog,"uv");
+    a_col=glGetAttribLocation(g_prog,"col");
+    glGenBuffers(1,&g_vbo); glBindBuffer(GL_ARRAY_BUFFER,g_vbo);
+    glEnableVertexAttribArray(a_pos); glEnableVertexAttribArray(a_uv); glEnableVertexAttribArray(a_col);
+    glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+    glUniform1i(glGetUniformLocation(g_prog,"tex"),0);
+    glActiveTexture(GL_TEXTURE0);
+    apply_scale();
+    dirty=1; pg_tick();
+    wl_display_flush(dpy);
+    return 0;
+}
+int  pg_fd(void){ return wl_display_get_fd(dpy); }
+int  pg_running(void){ return running; }
+void pg_set_click_cb(void (*cb)(int,void*), void *u){ click_cb=cb; click_user=u; }
+void pg_clear_rows(void){ n_rows=0; }
+void pg_add_row(const char*name,const char*user,int pid,float cpu,float mem){
+    if(n_rows>=MAXROWS) return;
+    snprintf(rows[n_rows].name,sizeof rows[0].name,"%s",name);
+    snprintf(rows[n_rows].user,sizeof rows[0].user,"%s",user);
+    rows[n_rows].pid=pid; rows[n_rows].cpu=cpu; rows[n_rows].mem=mem; n_rows++;
+}
+void pg_commit_rows(void){
+    float m=scroll_max(); if(scroll>m) scroll=m;
+    dirty=1; pg_tick(); wl_display_flush(dpy);
+}
+/* Called from the host main loop when the wayland fd is readable. */
+int pg_dispatch(void){
+    if(wl_display_dispatch(dpy)==-1) return -1;
+    pg_tick(); wl_display_flush(dpy); return running;
+}
+/* Tear down completely: popupd opens and closes popups repeatedly, so every
+   global must return to its initial value or the next pg_open() inherits a
+   half-built surface. */
+void pg_close(void){
+    if(ed != EGL_NO_DISPLAY){
+        eglMakeCurrent(ed,EGL_NO_SURFACE,EGL_NO_SURFACE,EGL_NO_CONTEXT);
+        if(es) eglDestroySurface(ed,es);
+        if(ctx) eglDestroyContext(ed,ctx);
+        eglTerminate(ed);
+    }
+    ed=EGL_NO_DISPLAY; es=NULL; ctx=NULL;
+    if(ew){ wl_egl_window_destroy(ew); ew=NULL; }
+    if(dpy){ wl_display_disconnect(dpy); dpy=NULL; }
+    comp=NULL; lshell=NULL; vper=NULL; fsm=NULL; vport=NULL; surf=NULL;
+    seat=NULL; ptr=NULL; kbd=NULL; shm=NULL;
+    if(ctheme){ wl_cursor_theme_destroy(ctheme); ctheme=NULL; }
+    cursor=NULL; cursor_surf=NULL; cursor_scale=1; enter_serial=0; lshell_ver=1;
+    if(xkb_st){ xkb_state_unref(xkb_st); xkb_st=NULL; }
+    if(xkb_map){ xkb_keymap_unref(xkb_map); xkb_map=NULL; }
+    configured=0; running=1; frame_pending=0; dirty=1;
+    scroll=0; velocity=0; axis_accum=0;
+    hover_row=-1; hover_btn=0; press_row=-1; px_l=py_l=-1;
+    n_rows=0; clicks=0; keys_seen=0; frames=0;
+    g_atlas=0; last_scale=0; S=1.0f; bw=W; bh=H; nv=0;
+    click_cb=NULL; click_user=NULL;
+}
+long pg_frames(void){ return frames; }
+int  pg_clicks(void){ return clicks; }
+/* Test hooks: feed synthetic pointer events through the real handlers.
+   Neither a scroll axis event nor an ordered drag can be injected from a
+   script on wlroots, so this is how the interaction logic gets covered. */
+/* pg_dispatch() renders after handling a batch of events; the shims do the
+   same so they exercise the same path a real pointer event takes. */
+void pg_test_motion(double x, double y){
+    p_motion(NULL, NULL, 0, wl_fixed_from_double(x), wl_fixed_from_double(y));
+    pg_tick();
+    if(dpy) wl_display_flush(dpy);
+}
+void pg_test_button(int pressed){
+    p_button(NULL, NULL, 0, 0, BTN_LEFT,
+             pressed ? WL_POINTER_BUTTON_STATE_PRESSED
+                     : WL_POINTER_BUTTON_STATE_RELEASED);
+    pg_tick();
+    if(dpy) wl_display_flush(dpy);
+}
+float pg_test_scroll(void){ return scroll; }
+int   pg_test_dragging(void){ return dragging; }
+
+/* Benchmark hook: drive the scroll the way the GTK harness drives its
+   adjustment, so before/after are measured through the same path. */
+void pg_scroll_by(float dv){
+    scroll += dv;
+    float m = scroll_max();
+    if(scroll < 0) scroll = 0;
+    if(scroll > m) scroll = m;
+    hit_test(); dirty = 1; pg_tick(); wl_display_flush(dpy);
+}
+float pg_scroll_max(void){ return scroll_max(); }

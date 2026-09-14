@@ -57,10 +57,13 @@ METRICS_PATH = os.environ.get("POPUPD_METRICS", "")
 
 POPUP_NAMES = ("launcher", "keepass", "volume", "brightness", "wifi",
                "bluetooth", "usb", "battery", "power", "sandbox",
-               "processes", "overview", "tools")
+               "processes", "processes-gpu", "overview", "tools")
 PREBUILT = ("launcher", "volume", "brightness", "power", "overview")
+# A GPU-rendered popup stands in for the GTK one and shares its tray icon,
+# so the "active" highlight has to follow the module it replaces.
+WAYBAR_ALIAS = {"processes-gpu": "processes"}
 TRANSIENT = ("wifi", "bluetooth", "usb", "battery", "keepass", "sandbox",
-             "processes", "tools")
+             "processes", "processes-gpu", "tools")
 # Built once and kept. Rebuilding the overview would mean a new GL
 # context per open, and the memory behind one is not fully reclaimed — it
 # grew by tens of megabytes every time. Showing and hiding one window
@@ -137,6 +140,11 @@ def build_window(name: str):
     elif name == "processes":
         import processes_popup
         win = processes_popup.ProcessesPopup(args)
+    elif name == "processes-gpu":
+        # Rendered by libpopupgpu, not GTK; the window object is only a
+        # carrier for the destroy signal and the CSS bookkeeping.
+        import processes_gpu_popup
+        win = processes_gpu_popup.ProcessesGpuPopup(args)
     elif name == "tools":
         import tools_popup
         win = tools_popup.ToolsPopup(args, select_tool)
@@ -293,7 +301,7 @@ def schedule_waybar_signal() -> None:
 
 def write_module(name: str, text: str, classes: list) -> None:
     active_target = name.removesuffix("-connected")
-    if current_active == active_target:
+    if WAYBAR_ALIAS.get(current_active, current_active) == active_target:
         classes = classes + ["active"]
     if module_state[name] == (text, classes):
         return

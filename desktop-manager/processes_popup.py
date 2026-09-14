@@ -37,6 +37,11 @@ POPUP_NAME = "processes"
 ACTIVE_FILE = f"{os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')}/waybar-popup-active"
 ROW_HEIGHT = 30
 ROW_SPACING = 2
+# Vertical distance between the tops of two consecutive rows.
+ROW_PITCH = ROW_HEIGHT + ROW_SPACING
+# Rows kept bound just outside the viewport so a fast scroll doesn't flash
+# empty space before the next bind lands.
+OVERSCAN_ROWS = 2
 HEADER_HEIGHT = 24
 CORNER_RADIUS = 15
 # The popup tucks up under the bar by this much so its straight top edge
@@ -124,6 +129,25 @@ def bar_is_visible() -> bool:
     return payload.get("hidden_state") == "show" or payload.get("mode") == "dock"
 
 
+class _Row:
+    """Widgets for one list row, reused as the list scrolls and refreshes."""
+
+    __slots__ = ("box", "name", "pid", "cpu", "mem", "end",
+                 "proc", "cpu_class", "tooltip", "margin")
+
+    def __init__(self):
+        self.proc = None
+        self.cpu_class = None
+        self.tooltip = None
+        self.margin = -1
+
+
+def _set_text(label, text: str):
+    """Set a label only when it changed — skips a needless Pango relayout."""
+    if label.get_text() != text:
+        label.set_text(text)
+
+
 class ProcessesPopup(Gtk.Window):
     def __init__(self, args):
         super().__init__(title="Processes")
@@ -151,13 +175,29 @@ class ProcessesPopup(Gtk.Window):
 
         header = self.make_header()
 
-        self.list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
-                                spacing=ROW_SPACING)
+        # Rows are recycled, not rebuilt. The pool holds just enough rows to
+        # cover the viewport plus overscan; two spacers stand in for the rows
+        # scrolled off above and below, so the scrollbar still spans the whole
+        # process list. Row spacing lives in each row's bottom margin rather
+        # than the box's, keeping the spacer arithmetic a multiple of the pitch.
+        self.list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self._rows: list[_Row] = []
+        self._row_start = -1
+        self._list_height = 0
+        self._geometry_rows = -1
+        self._output_height = None
+        self._empty_label = None
+        self._top_spacer = self._make_spacer()
+        self._bottom_spacer = self._make_spacer()
+        self.list_box.pack_start(self._top_spacer, False, False, 0)
+        self.list_box.pack_start(self._bottom_spacer, False, False, 0)
         self.scroller = Gtk.ScrolledWindow()
         self.scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.scroller.set_overlay_scrolling(False)
         self.scroller.add(self.list_box)
         self.scroller.get_style_context().add_class("popup-scroller")
+        self.scroller.get_vadjustment().connect(
+            "value-changed", lambda *_: self._bind_visible())
 
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
                           spacing=CONTENT_SPACING)
@@ -270,14 +310,22 @@ class ProcessesPopup(Gtk.Window):
     # -- bar sync + refresh ---------------------------------------------
 
     def watch_bar(self):
+        # Reading the active-popup file is cheap and stays on the 0.2s beat.
+        # bar_is_visible() forks swaymsg, so it runs once a second instead —
+        # a bar that disappears is never more than that stale.
+        tick = 0
         while not self._closing:
             try:
                 active = Path(ACTIVE_FILE).read_text(encoding="utf-8").strip()
             except OSError:
                 active = POPUP_NAME
-            if (active and active != POPUP_NAME) or not bar_is_visible():
+            if active and active != POPUP_NAME:
                 GLib.idle_add(self.close)
                 return
+            if tick % 5 == 0 and not bar_is_visible():
+                GLib.idle_add(self.close)
+                return
+            tick += 1
             time.sleep(.2)
 
     def periodic_refresh(self):
@@ -310,14 +358,27 @@ class ProcessesPopup(Gtk.Window):
     # -- geometry + rows -------------------------------------------------
 
     def output_height(self) -> int:
-        rect = focused_output_rect()
-        if rect:
-            return rect[3]
-        screen = self.get_screen()
-        return screen.get_height() if screen is not None else 1080
+        # Forks swaymsg, so resolve it once: this popup is transient and the
+        # output it sits on cannot change while it's up.
+        if self._output_height is None:
+            rect = focused_output_rect()
+            if rect:
+                self._output_height = rect[3]
+            else:
+                screen = self.get_screen()
+                self._output_height = (
+                    screen.get_height() if screen is not None else 1080)
+        return self._output_height
 
     def update_geometry(self, row_count: int):
+        # Resizing a layer-shell surface forces a reconfigure and a full
+        # cairo redraw of the shell, so only do it when the row count has
+        # actually moved — usually it hasn't.
+        if row_count == self._geometry_rows:
+            return
+        self._geometry_rows = row_count
         list_height, window_height = popup_geometry(row_count, self.output_height())
+        self._list_height = list_height
         self.scroller.set_min_content_height(-1)
         self.scroller.set_max_content_height(-1)
         self.scroller.set_min_content_height(list_height)
@@ -329,71 +390,175 @@ class ProcessesPopup(Gtk.Window):
         self.resize(WINDOW_WIDTH, window_height)
 
     def populate(self, processes):
+        """Rebind the pool to `processes`. No widget is built or destroyed."""
+        self._processes = processes
+        total = len(processes)
         scroll = self.scroller.get_vadjustment().get_value()
-        for child in list(self.list_box.get_children()):
-            self.list_box.remove(child)
-        if not processes:
-            empty = Gtk.Label(label="No processes to show")
-            empty.set_xalign(0)
-            empty.get_style_context().add_class("empty")
-            empty.set_size_request(-1, ROW_HEIGHT)
-            self.list_box.pack_start(empty, False, False, 0)
-            self.update_geometry(1)
-        else:
-            for proc in processes:
-                self.list_box.pack_start(self.make_row(proc), False, False, 0)
-            self.update_geometry(len(processes))
-        self.list_box.show_all()
-        GLib.idle_add(lambda: self.scroller.get_vadjustment().set_value(scroll) or GLib.SOURCE_REMOVE)
+        self.update_geometry(max(1, total))
+        self._sync_empty(total)
+        self._ensure_pool(total)
+        self._row_start = -1  # the data moved: force every slot to rebind
+        self._bind_visible()
+        GLib.idle_add(self._restore_scroll, scroll)
 
-    def make_row(self, proc: ProcessInfo):
-        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        row.get_style_context().add_class("proc-row")
-        row.set_size_request(-1, ROW_HEIGHT)
+    def _restore_scroll(self, value):
+        self.scroller.get_vadjustment().set_value(value)
+        self._bind_visible()
+        return GLib.SOURCE_REMOVE
+
+    def _make_spacer(self):
+        """Filler whose height stands in for the rows that aren't built."""
+        spacer = Gtk.Box()
+        spacer.show()
+        return spacer
+
+    def _sync_empty(self, total: int):
+        if total:
+            if self._empty_label is not None:
+                self._empty_label.hide()
+            return
+        if self._empty_label is None:
+            label = Gtk.Label(label="No processes to show")
+            label.set_xalign(0)
+            label.get_style_context().add_class("empty")
+            label.set_size_request(-1, ROW_HEIGHT)
+            self.list_box.pack_start(label, False, False, 0)
+            self.list_box.reorder_child(self._bottom_spacer, -1)
+            label.show()
+            label.set_no_show_all(True)
+            self._empty_label = label
+        self._empty_label.show()
+
+    def _ensure_pool(self, total: int):
+        """Grow the pool to cover the viewport; it never needs to shrink."""
+        if not total:
+            return
+        needed = min(total,
+                     math.ceil(self._list_height / ROW_PITCH) + OVERSCAN_ROWS)
+        while len(self._rows) < needed:
+            self._rows.append(self._create_row())
+
+    def _bind_visible(self):
+        """Point the pool at the slice of the list the viewport sits over."""
+        total = len(self._processes)
+        if not total or not self._rows:
+            for row in self._rows:
+                row.box.hide()
+            return
+        offset = self.scroller.get_vadjustment().get_value()
+        max_start = max(0, total - len(self._rows))
+        start = min(max_start, max(0, int(offset // ROW_PITCH)))
+        if start == self._row_start:
+            return
+        self._row_start = start
+
+        shown = min(len(self._rows), total - start)
+        for slot, row in enumerate(self._rows):
+            if slot < shown:
+                self._bind_row(row, self._processes[start + slot],
+                               start + slot, total)
+                row.box.show()
+            else:
+                row.box.hide()
+
+        # The final row carries no bottom margin, so a run ending on it is one
+        # ROW_SPACING shorter than a plain multiple of the pitch.
+        rows_height = shown * ROW_PITCH
+        if start + shown == total:
+            rows_height -= ROW_SPACING
+        virtual_height = total * ROW_PITCH - ROW_SPACING
+        top = start * ROW_PITCH
+        self._top_spacer.set_size_request(-1, top)
+        self._bottom_spacer.set_size_request(
+            -1, max(0, virtual_height - top - rows_height))
+
+    def _create_row(self) -> _Row:
+        """Build one empty row; its content arrives via :meth:`_bind_row`."""
+        row = _Row()
+        row.box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        row.box.get_style_context().add_class("proc-row")
+        row.box.set_size_request(-1, ROW_HEIGHT)
 
         info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         info.set_hexpand(True)
         info.set_valign(Gtk.Align.CENTER)
-        name = Gtk.Label(label=proc.name)
-        name.set_xalign(0)
-        name.set_ellipsize(Pango.EllipsizeMode.END)
-        name.get_style_context().add_class("proc-name")
-        pid = Gtk.Label(label=f"PID {proc.pid}"
-                        + (f" · {proc.user}" if proc.user else ""))
-        pid.set_xalign(0)
-        pid.set_ellipsize(Pango.EllipsizeMode.END)
-        pid.get_style_context().add_class("proc-pid")
-        info.pack_start(name, False, False, 0)
-        info.pack_start(pid, False, False, 0)
-        row.pack_start(info, True, True, 0)
+        row.name = Gtk.Label()
+        row.name.set_xalign(0)
+        row.name.set_ellipsize(Pango.EllipsizeMode.END)
+        row.name.get_style_context().add_class("proc-name")
+        row.pid = Gtk.Label()
+        row.pid.set_xalign(0)
+        row.pid.set_ellipsize(Pango.EllipsizeMode.END)
+        row.pid.get_style_context().add_class("proc-pid")
+        info.pack_start(row.name, False, False, 0)
+        info.pack_start(row.pid, False, False, 0)
+        row.box.pack_start(info, True, True, 0)
 
-        cpu = Gtk.Label(label=f"{proc.cpu_percent:.1f}%")
-        cpu.set_xalign(1)
-        cpu.set_size_request(CPU_COL_WIDTH, -1)
-        cpu.set_valign(Gtk.Align.CENTER)
-        cpu_ctx = cpu.get_style_context()
-        cpu_ctx.add_class("proc-cpu")
-        if proc.cpu_percent >= 50:
-            cpu_ctx.add_class("hot")
-        elif proc.cpu_percent >= 10:
-            cpu_ctx.add_class("busy")
-        row.pack_start(cpu, False, False, 0)
+        row.cpu = Gtk.Label()
+        row.cpu.set_xalign(1)
+        row.cpu.set_size_request(CPU_COL_WIDTH, -1)
+        row.cpu.set_valign(Gtk.Align.CENTER)
+        row.cpu.get_style_context().add_class("proc-cpu")
+        row.box.pack_start(row.cpu, False, False, 0)
 
-        mem = Gtk.Label(label=format_bytes(proc.mem_bytes))
-        mem.set_xalign(1)
-        mem.set_size_request(MEM_COL_WIDTH, -1)
-        mem.set_valign(Gtk.Align.CENTER)
-        mem.get_style_context().add_class("proc-mem")
-        row.pack_start(mem, False, False, 0)
+        row.mem = Gtk.Label()
+        row.mem.set_xalign(1)
+        row.mem.set_size_request(MEM_COL_WIDTH, -1)
+        row.mem.set_valign(Gtk.Align.CENTER)
+        row.mem.get_style_context().add_class("proc-mem")
+        row.box.pack_start(row.mem, False, False, 0)
 
-        end = Gtk.Button(label="End")
-        end.get_style_context().add_class("end")
-        end.set_size_request(END_COL_WIDTH, -1)
-        end.set_valign(Gtk.Align.CENTER)
-        end.set_tooltip_text(f"Terminate {proc.name} (PID {proc.pid})")
-        end.connect("clicked", lambda *_: self.end_process(proc))
-        row.pack_end(end, False, False, 0)
+        row.end = Gtk.Button(label="End")
+        row.end.get_style_context().add_class("end")
+        row.end.set_size_request(END_COL_WIDTH, -1)
+        row.end.set_valign(Gtk.Align.CENTER)
+        # Connected once: the handler reads whichever process the row holds at
+        # click time, so rebinding never has to re-wire signals.
+        row.end.connect("clicked", lambda *_: self._end_clicked(row))
+        row.box.pack_end(row.end, False, False, 0)
+
+        self.list_box.pack_start(row.box, False, False, 0)
+        self.list_box.reorder_child(self._bottom_spacer, -1)
+        row.box.show_all()
+        # Keep an ancestor's show_all() from undoing a hide on a spare row.
+        row.box.set_no_show_all(True)
         return row
+
+    def _bind_row(self, row: _Row, proc: ProcessInfo, index: int, total: int):
+        row.proc = proc
+        _set_text(row.name, proc.name)
+        _set_text(row.pid, f"PID {proc.pid}"
+                  + (f" · {proc.user}" if proc.user else ""))
+        _set_text(row.cpu, f"{proc.cpu_percent:.1f}%")
+        _set_text(row.mem, format_bytes(proc.mem_bytes))
+
+        if proc.cpu_percent >= 50:
+            heat = "hot"
+        elif proc.cpu_percent >= 10:
+            heat = "busy"
+        else:
+            heat = None
+        if heat != row.cpu_class:
+            context = row.cpu.get_style_context()
+            if row.cpu_class:
+                context.remove_class(row.cpu_class)
+            if heat:
+                context.add_class(heat)
+            row.cpu_class = heat
+
+        tooltip = f"Terminate {proc.name} (PID {proc.pid})"
+        if row.tooltip != tooltip:
+            row.end.set_tooltip_text(tooltip)
+            row.tooltip = tooltip
+
+        margin = 0 if index == total - 1 else ROW_SPACING
+        if row.margin != margin:
+            row.box.set_margin_bottom(margin)
+            row.margin = margin
+
+    def _end_clicked(self, row: _Row):
+        if row.proc is not None:
+            self.end_process(row.proc)
 
     def end_process(self, proc: ProcessInfo):
         if self.args.dummy:
