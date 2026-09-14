@@ -4,6 +4,11 @@
 Bound to $mod+Shift+s: `slurp` grabs a region, then an outlined layer-shell
 surface keeps that selection visible. Its toolbar can save a still image or
 start/stop an open-ended `wf-recorder` capture of exactly that region.
+
+The frame stays out of your way while it is up: only the toolbar band and a
+thin resize border accept input, so clicks and keystrokes inside the selection
+land on whatever you are actually recording. Drag the toolbar band to move the
+selection, drag its border to resize.
 """
 import argparse
 import fcntl
@@ -17,6 +22,7 @@ import threading
 import time
 from pathlib import Path
 
+import cairo
 import gi
 
 gi.require_version("Gtk", "3.0")
@@ -104,6 +110,7 @@ class RecordPopup(Gtk.Window):
         self.set_app_paintable(True)
         self.connect("destroy", self.on_destroy)
         self.connect("key-press-event", self.on_key_press)
+        self.connect_after("size-allocate", self._on_size_allocate)
 
         screen = self.get_screen()
         visual = screen.get_rgba_visual()
@@ -113,7 +120,7 @@ class RecordPopup(Gtk.Window):
         GtkLayerShell.init_for_window(self)
         GtkLayerShell.set_namespace(self, "screen-recorder")
         GtkLayerShell.set_layer(self, GtkLayerShell.Layer.OVERLAY)
-        GtkLayerShell.set_keyboard_mode(self, GtkLayerShell.KeyboardMode.EXCLUSIVE)
+        GtkLayerShell.set_keyboard_mode(self, GtkLayerShell.KeyboardMode.ON_DEMAND)
         GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.TOP, True)
         GtkLayerShell.set_anchor(self, GtkLayerShell.Edge.LEFT, True)
         self._position_over_selection()
@@ -151,6 +158,33 @@ class RecordPopup(Gtk.Window):
         self.set_size_request(max(w, 1), max(h + TOOLBAR_BAND_HEIGHT, 1))
         self.selection_widget.set_size_request(max(w, 1), max(h, 1))
         self.geometry = f"{x},{y} {w}x{h}"
+
+    def _on_size_allocate(self, _widget, allocation):
+        self._update_input_region(allocation.width, allocation.height)
+
+    def _update_input_region(self, width, height):
+        """Accept input only on the toolbar band and the selection border.
+
+        The surface covers the whole recorded region, so without this the
+        overlay swallows every click meant for the window underneath.
+        """
+        gdk_window = self.get_window()
+        if gdk_window is None:
+            return
+        selection_height = max(height - TOOLBAR_BAND_HEIGHT, 0)
+        band_y = 0 if self.toolbar_above else selection_height
+        selection_y = TOOLBAR_BAND_HEIGHT if self.toolbar_above else 0
+        edge = min(EDGE_HIT_PX, max(width // 2, 1), max(selection_height // 2, 1))
+
+        region = cairo.Region(cairo.RectangleInt(0, band_y, width, TOOLBAR_BAND_HEIGHT))
+        for rect in (
+            (0, selection_y, width, edge),
+            (0, selection_y + selection_height - edge, width, edge),
+            (0, selection_y, edge, selection_height),
+            (width - edge, selection_y, edge, selection_height),
+        ):
+            region.union(cairo.RectangleInt(*rect))
+        gdk_window.input_shape_combine_region(region, 0, 0)
 
     def _selection_bounds(self):
         output = self.output_rect
@@ -223,7 +257,9 @@ class RecordPopup(Gtk.Window):
         if self.drag_state is None:
             self._set_drag_cursor(self._hit_mode(event.x, event.y))
             return False
+        return self._update_drag(event)
 
+    def _update_drag(self, event):
         mode = self.drag_state["mode"]
         start_x, start_y, start_w, start_h = self.drag_state["geometry"]
         dx = int(round(event.x_root - self.drag_state["pointer_x"]))
@@ -258,6 +294,33 @@ class RecordPopup(Gtk.Window):
         self.drag_state = None
         self._set_drag_cursor(self._hit_mode(event.x, event.y))
         return True
+
+    def on_band_press(self, _widget, event):
+        if event.button != 1:
+            return False
+        self.drag_state = {
+            "mode": "move",
+            "pointer_x": event.x_root,
+            "pointer_y": event.y_root,
+            "geometry": parse_geometry(self.geometry),
+        }
+        return True
+
+    def on_band_motion(self, _widget, event):
+        if self.drag_state is None:
+            return False
+        return self._update_drag(event)
+
+    def on_band_release(self, _widget, event):
+        if event.button != 1 or self.drag_state is None:
+            return False
+        self.drag_state = None
+        return True
+
+    def on_band_realize(self, widget):
+        window = widget.get_window()
+        if window is not None:
+            window.set_cursor(Gdk.Cursor.new_from_name(self.get_display(), "move"))
 
     def on_selection_leave(self, *_args):
         if self.drag_state is None:
@@ -303,11 +366,22 @@ class RecordPopup(Gtk.Window):
         toolbar.pack_start(self.record_button, False, False, 0)
         toolbar.pack_start(self.screenshot_button, False, False, 0)
 
-        toolbar_band = Gtk.Box()
+        toolbar_band = Gtk.EventBox()
+        toolbar_band.set_visible_window(True)
         toolbar_band.get_style_context().add_class("toolbar-band")
         toolbar_band.set_size_request(-1, TOOLBAR_BAND_HEIGHT)
         toolbar_band.set_halign(Gtk.Align.FILL)
-        toolbar_band.pack_start(toolbar, True, False, 0)
+        toolbar_band.add_events(
+            Gdk.EventMask.BUTTON_PRESS_MASK
+            | Gdk.EventMask.BUTTON_RELEASE_MASK
+            | Gdk.EventMask.POINTER_MOTION_MASK
+        )
+        toolbar_band.connect("button-press-event", self.on_band_press)
+        toolbar_band.connect("button-release-event", self.on_band_release)
+        toolbar_band.connect("motion-notify-event", self.on_band_motion)
+        toolbar_band.connect("realize", self.on_band_realize)
+        toolbar_band.add(toolbar)
+        toolbar_band.set_tooltip_text("Drag to move the selection")
 
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         if self.toolbar_above:

@@ -1,0 +1,24 @@
+[Unit]
+Description=Interactive terminals and everything they spawn
+Documentation=man:systemd.resource-control(5)
+
+[Slice]
+# Main pool: every logical CPU except the reserved physical core. A
+# render started from a terminal inherits this cgroup, so it physically
+# cannot schedule onto the reserve no matter how many threads it spawns.
+# The CPU list below is filled in by build.sh from the live topology.
+AllowedCPUs=__POOL_CPUS__
+
+# The UI loses to nothing: terminals yield CPU whenever sway or waybar
+# want it on a shared core.
+CPUWeight=50
+
+# MemoryHigh throttles and reclaims before anything is killed; MemoryMax
+# is the hard ceiling. Exceeding it OOM-kills inside this cgroup -- the
+# runaway job dies, and the kernel never reaches the global OOM path that
+# previously took out systemd --user and the session bus.
+MemoryHigh=__TERM_MEM_HIGH__
+MemoryMax=__TERM_MEM_MAX__
+
+# Spill terminals to swap ahead of the desktop.
+MemorySwapMax=infinity

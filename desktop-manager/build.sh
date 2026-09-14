@@ -108,6 +108,63 @@ install_plain() {
   install -Dm"$mode" "$source" "$target"
 }
 
+# Reserve the last physical core for the desktop UI, and cap what the
+# memory-hungry slices may take so the compositor always has room.
+install_cpu_reserve_units() {
+  local pool reserve total_mib budget term_high term_max app_high app_max
+  local units="$HOME/.config/systemd/user"
+
+  pool="$(python3 "$REPO_DIR/cpu_reserve.py" show | awk '/^pool/ {print $3}')"
+  reserve="$(python3 "$REPO_DIR/cpu_reserve.py" show | awk '/^reserve/ {print $3}')"
+  if [[ -z "$pool" || "$reserve" == "(none)" ]]; then
+    echo "==> Skipping CPU reservation (no spare physical core on this machine)"
+    return 0
+  fi
+  echo "==> Reserving CPUs $reserve for the desktop (pool: $pool)"
+
+  total_mib=$(( $(awk '/^MemTotal:/ {print $2}' /proc/meminfo) / 1024 ))
+  # Hold back a gigabyte for the UI plus a gigabyte of kernel/page-cache
+  # slack; the rest is what the capped slices may share.
+  budget=$(( total_mib - 1024 - 1024 ))
+  if (( budget < 2048 )); then
+    echo "==> Skipping memory caps (only ${total_mib}MiB total)"
+    return 0
+  fi
+  term_max=$(( budget * 75 / 100 ))
+  term_high=$(( term_max * 90 / 100 ))
+  app_max=$(( budget * 25 / 100 ))
+  app_high=$(( app_max * 90 / 100 ))
+
+  render_cpu_reserve_unit() {
+    local source="$1" target="$2"
+    backup_target "$target"
+    mkdir -p "$(dirname "$target")"
+    sed -e "s/__POOL_CPUS__/${pool}/g" \
+        -e "s/__TERM_MEM_HIGH__/${term_high}M/g" \
+        -e "s/__TERM_MEM_MAX__/${term_max}M/g" \
+        -e "s/__APP_MEM_HIGH__/${app_high}M/g" \
+        -e "s/__APP_MEM_MAX__/${app_max}M/g" \
+        "$source" > "$target"
+    chmod 644 "$target"
+  }
+
+  render_cpu_reserve_unit "$REPO_DIR/config/systemd/user/term.slice" \
+    "$units/term.slice"
+  render_cpu_reserve_unit "$REPO_DIR/config/systemd/user/app.slice.d/10-cpu-reserve.conf" \
+    "$units/app.slice.d/10-cpu-reserve.conf"
+
+  echo "    terminals: max ${term_max}MiB   background services: max ${app_max}MiB"
+
+  if systemctl --user is-system-running >/dev/null 2>&1 || \
+     systemctl --user is-system-running 2>/dev/null | grep -q degraded; then
+    systemctl --user daemon-reload || true
+    if ! grep -qw cpuset /sys/fs/cgroup/user.slice/user-"$(id -u)".slice/cgroup.subtree_control 2>/dev/null; then
+      echo "    note: cpuset is not delegated yet -- AllowedCPUs stays inert until"
+      echo "          the system drop-in is installed (see README: reserved core)."
+    fi
+  fi
+}
+
 refresh_install_root() {
   mkdir -p "$DATA_ROOT"
   ln -sfn "$REPO_DIR" "$INSTALL_ROOT"
@@ -258,6 +315,8 @@ install_desktop() {
   if [[ ! -e "$HOME/.local/share/keepass/dummy.kdbx" ]]; then
     install -Dm600 "$REPO_DIR/assets/keepass/dummy.kdbx" "$HOME/.local/share/keepass/dummy.kdbx"
   fi
+
+  install_cpu_reserve_units
 
   if ((SESSION_RESTORE)); then
     "$REPO_DIR/chromium_session/bin/install" --browser chromium >/dev/null

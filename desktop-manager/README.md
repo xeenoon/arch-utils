@@ -94,3 +94,57 @@ flow-control settings, and received throughput. `Monitor` opens or reattaches a
 named tmux session in Foot. The monitor opens the device with `O_RDONLY`, ignores
 terminal input, and copies received bytes unchanged to one persistent stream;
 it cannot transmit to the target.
+
+## Reserved core and memory headroom
+
+The last physical core (both SMT siblings — `7,15` on this machine) is held
+clear for the desktop. sway, waybar and `popupd` run unconfined, so they can
+always schedule there. Everything launched from a terminal is confined to the
+main pool by `term.slice`, and a render inherits the cgroup of the shell that
+started it, so no amount of `-j16` can reach the reserve.
+
+Opening a *new* terminal is the exception. `cpu_reserve.py` samples `/proc/stat`
+at launch; if every pool CPU is above 85% busy it hands that terminal the
+reserve as well, then arms a transient systemd timer to take it back after 90
+seconds. The reserve is a lifeboat for getting a shell on a wedged machine, not
+a second pool to sit in. When the pool is not saturated, terminals go straight
+into it and the reserve is never touched.
+
+`build.sh` derives the CPU split and the memory budget from the live machine —
+there is nothing host-specific in the units. Background user services
+(`app.slice`: podman, forgejo, the sandbox cockpit) get the same pool
+restriction and a tighter memory ceiling.
+
+The memory caps matter more than the CPU split. Exceeding a cgroup `MemoryMax`
+triggers an OOM kill *scoped to that cgroup*, so a runaway build dies on its
+own; the kernel never reaches the global OOM path that on 2026-09-14 killed
+`systemd --user`, the session D-Bus, chromium and two nvim instances.
+
+Two steps need root and are not run by `build.sh`: delegating the `cpuset`
+controller to the user manager (without it `AllowedCPUs=` is parsed and then
+silently ignored), and provisioning disk swap. One script does both, and
+locates the repo from its own path so it can be run from anywhere:
+
+```sh
+scripts/setup-reserved-core.sh
+```
+
+It re-runs itself under `sudo`, so call it as your normal user — invoking it
+as root directly would configure root's user manager instead of yours.
+
+Delegation only takes hold when the user manager restarts, so by default it
+applies at your next login. To have it take effect immediately:
+
+```sh
+scripts/setup-reserved-core.sh --restart-manager
+```
+
+That restarts `user@<uid>.service`, which kills background user services
+(podman containers, forgejo, the sandbox cockpit) but **not** sway — the
+compositor runs in a login session scope, outside the user manager. Pass
+`--no-swap` to skip the swapfile. The script reports whether delegation is
+actually live when it finishes; check the split at any time with:
+
+```sh
+python3 cpu_reserve.py show
+```

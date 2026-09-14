@@ -37,6 +37,8 @@ import tempfile
 import time
 from typing import Any, Iterable, Mapping, Sequence
 
+import cpu_reserve
+
 
 APP_IDS = ("foot", "terminal")
 APP_NAME = "wifi-popup"
@@ -1002,7 +1004,12 @@ def launch_terminal(
         *tmux_command,
     ]
     if execute:
-        os.execvp(foot_command[0], foot_command)
+        # Place the window in the main CPU pool, or hand it the reserved
+        # core when the pool is saturated so a wedged machine still opens
+        # a shell. Only on the real launch: a dry run describes the
+        # terminal being built, not the cgroup it would land in.
+        placed = cpu_reserve.terminal_launch_command(foot_command)
+        os.execvp(placed[0], placed)
     return foot_command
 
 

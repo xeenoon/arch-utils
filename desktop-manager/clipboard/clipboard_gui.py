@@ -613,7 +613,7 @@ class PopupWindow(Gtk.Window):
             log(f"refocused target con_id={con_id} app={app}")
         # swaymsg blocks until sway has applied the focus change, so the
         # keystroke can be injected immediately afterwards.
-        paste_cmd = self.backend.paste_command(kind, is_terminal_app(app))
+        paste_cmd = self.backend.paste_command(kind, app)
         if paste_cmd:
             subprocess.Popen(paste_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return False
