@@ -11,9 +11,12 @@ the CSS provider. The visible surface is the GPU one.
 
 from __future__ import annotations
 
+import json
 import os
 import signal
+import subprocess
 import sys
+from pathlib import Path
 
 import gi
 gi.require_version("Gtk", "3.0")
@@ -22,10 +25,28 @@ from gi.repository import GLib, Gtk
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "gpu"))
 
 from process_list import ProcessSampler
-from popup_theme import BAR_HEIGHT
+from popup_theme import BAR_HEIGHT, BAR_OVERLAP
 
 REFRESH_MS = 1500
 MAX_ROWS = 400
+BAR_ID = "mainbar"
+POPUP_NAME = "processes-gpu"
+ACTIVE_FILE = (f"{os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')}"
+               "/waybar-popup-active")
+
+
+def bar_is_visible() -> bool:
+    result = subprocess.run(["swaymsg", "-t", "get_bar_config", BAR_ID, "-r"],
+                            capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        return True
+    try:
+        payload = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return True
+    return payload.get("hidden_state") == "show" or payload.get("mode") == "dock"
+
+
 # Set to 1 to log where the refresh time actually goes (sampler vs ctypes).
 PROFILE = os.environ.get("POPUPGPU_PROFILE") == "1"
 
@@ -37,7 +58,10 @@ class ProcessesGpuPopup(Gtk.Window):
         self._popup = None
         self._timer = 0
         self._watch = 0
+        self._bar_watch = 0
+        self._bar_tick = 0
         self._visible = False
+        self._closed = False
         self._sampler = ProcessSampler()
         # popupd installs/uninstalls this around visibility; the GPU surface
         # does not use GTK styling, so an empty provider keeps that bookkeeping
@@ -49,29 +73,87 @@ class ProcessesGpuPopup(Gtk.Window):
         if self._visible:
             return
         from popup_gpu import GpuPopup
-        self._popup = GpuPopup("processes-gpu", BAR_HEIGHT, on_end=self.end_process)
-        self._watch = self._popup.attach(GLib, on_closed=self.close)
+        try:
+            self._popup = GpuPopup(POPUP_NAME, BAR_HEIGHT - BAR_OVERLAP,
+                                   on_end=self.end_process)
+        except Exception:
+            # show_popup() already lit the tray icon; don't strand it.
+            self.release_highlight()
+            raise
+        self._watch = self._popup.attach(GLib, on_closed=self.on_surface_closed)
         self._visible = True
         self.refresh()
         self._timer = GLib.timeout_add(REFRESH_MS, self.refresh)
+        self._bar_watch = GLib.timeout_add(200, self.watch_bar)
+
+    def watch_bar(self):
+        """Self-dismiss like the GTK popups do.
+
+        Every other popup runs this; without it the GPU popup outlives the bar
+        and the tray highlight stays lit after the popup is gone. The active
+        file is a cheap read on the 0.2s beat, the bar query forks swaymsg so
+        it runs once a second.
+        """
+        if not self._visible:
+            return False
+        try:
+            active = Path(ACTIVE_FILE).read_text(encoding="utf-8").strip()
+        except OSError:
+            active = POPUP_NAME
+        if active and active != POPUP_NAME:
+            self.close()
+            return False
+        if self._bar_tick % 5 == 0 and not bar_is_visible():
+            self.close()
+            return False
+        self._bar_tick += 1
+        return True
+
+    def on_surface_closed(self):
+        """The fd source returned False, so GLib has already dropped it."""
+        self._watch = 0
+        self.close()
+
+    def release_highlight(self):
+        """Mirror popupd's on_transient_destroyed so the icon can never stay
+        lit without us: clear the active file if it still names this popup."""
+        try:
+            with open(ACTIVE_FILE, encoding="utf-8") as fh:
+                if fh.read().strip() != POPUP_NAME:
+                    return
+        except OSError:
+            return
+        try:
+            os.remove(ACTIVE_FILE)
+        except OSError:
+            pass
 
     def get_visible(self):
         return self._visible
 
     def close(self, *_args):
-        if not self._visible:
+        # Guard on a dedicated flag, not on _visible: if teardown ever fails
+        # part-way, destroy() must still run or popupd never learns the popup
+        # is gone and the tray icon stays highlighted for good.
+        if self._closed:
             return
+        self._closed = True
         self._visible = False
-        if self._timer:
-            GLib.source_remove(self._timer)
-            self._timer = 0
-        if self._watch:
-            GLib.source_remove(self._watch)
-            self._watch = 0
-        if self._popup is not None:
-            self._popup.close()
+        for attr in ("_timer", "_watch", "_bar_watch"):
+            source_id = getattr(self, attr)
+            setattr(self, attr, 0)
+            if source_id:
+                try:
+                    GLib.source_remove(source_id)
+                except (ValueError, TypeError):
+                    pass        # already dropped itself by returning False
+        try:
+            if self._popup is not None:
+                self._popup.close()
+        finally:
             self._popup = None
-        self.destroy()          # popupd's on_transient_destroyed clears the slot
+            self.release_highlight()
+            self.destroy()      # popupd's on_transient_destroyed clears the slot
 
     # -- content ---------------------------------------------------------
     def refresh(self):

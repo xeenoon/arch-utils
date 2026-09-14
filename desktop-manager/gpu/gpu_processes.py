@@ -23,7 +23,7 @@ from popup_gpu import GpuPopup
 
 REFRESH_MS = 1500
 MAX_ROWS = 400
-BAR_HEIGHT = 30
+
 
 
 def main():
@@ -37,7 +37,7 @@ def main():
             pass
         GLib.timeout_add(200, lambda: refresh() and False)
 
-    popup = GpuPopup("processes-gpu", BAR_HEIGHT, on_end=end_process)
+    popup = GpuPopup("processes-gpu", 27, on_end=end_process)
     popup.attach(GLib, on_closed=loop.quit)
 
     def refresh():

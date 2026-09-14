@@ -29,15 +29,18 @@ def popup():
     lib.pg_test_scroll.restype = ctypes.c_float
     lib.pg_test_dragging.restype = ctypes.c_int
     lib.pg_scroll_max.restype = ctypes.c_float
-    p = GpuPopup("test-scrollbar", 30)
+    lib.pg_geom.argtypes = [ctypes.POINTER(ctypes.c_float)] * 4
+    p = GpuPopup("test-scrollbar", 27)
     p.set_rows((f"proc-{i}", "user", 1000 + i, 0.0, 1e6) for i in range(300))
     yield p, lib
     p.close()
 
 
-# Layout constants mirrored from popupgpu.c
-LIST_TOP, LIST_H, W = 38, 360, 500
-THUMB_X = W - 10
+def geom(lib):
+    """Read the live layout out of the library; it tracks the GTK box model."""
+    v = [ctypes.c_float() for _ in range(4)]
+    lib.pg_geom(*[ctypes.byref(x) for x in v])
+    return tuple(x.value for x in v)   # list_top, list_h, sbar_cx, row_x
 
 
 def test_list_is_scrollable(popup):
@@ -47,6 +50,7 @@ def test_list_is_scrollable(popup):
 
 def test_drag_thumb_scrolls(popup):
     _, lib = popup
+    LIST_TOP, LIST_H, THUMB_X, _ = geom(lib)
     lib.pg_test_motion(THUMB_X, LIST_TOP + 5)      # onto the thumb
     lib.pg_test_button(1)
     assert lib.pg_test_dragging() == 1, "press on thumb must start a drag"
@@ -59,6 +63,7 @@ def test_drag_thumb_scrolls(popup):
 
 def test_drag_clamps_at_ends(popup):
     _, lib = popup
+    LIST_TOP, LIST_H, THUMB_X, _ = geom(lib)
     lib.pg_test_motion(THUMB_X, LIST_TOP + 5)
     lib.pg_test_button(1)
     lib.pg_test_motion(THUMB_X, LIST_TOP + LIST_H * 4)   # far past the bottom
@@ -70,6 +75,7 @@ def test_drag_clamps_at_ends(popup):
 
 def test_trough_click_jumps(popup):
     _, lib = popup
+    LIST_TOP, LIST_H, THUMB_X, _ = geom(lib)
     lib.pg_test_motion(THUMB_X, LIST_TOP + LIST_H - 20)  # trough, near bottom
     lib.pg_test_button(1)
     jumped = lib.pg_test_scroll()
@@ -79,7 +85,8 @@ def test_trough_click_jumps(popup):
 
 def test_row_click_is_not_a_drag(popup):
     _, lib = popup
-    lib.pg_test_motion(20, LIST_TOP + 10)          # over a row, not the bar
+    LIST_TOP, _, _, ROW_X = geom(lib)
+    lib.pg_test_motion(ROW_X, LIST_TOP + 10)       # over a row, not the bar
     lib.pg_test_button(1)
     assert lib.pg_test_dragging() == 0, "row press must not start a drag"
     lib.pg_test_button(0)

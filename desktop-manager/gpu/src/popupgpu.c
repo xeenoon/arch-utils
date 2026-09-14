@@ -14,6 +14,7 @@
 #include <GLES2/gl2.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include FT_MULTIPLE_MASTERS_H
 #include <fontconfig/fontconfig.h>
 #include <xkbcommon/xkbcommon.h>
 #include <linux/input-event-codes.h>
@@ -35,18 +36,58 @@
 #define ROW_SPACING 2
 #define ROW_PITCH (ROW_H + ROW_SPACING)
 #define HEADER_H 24
-#define LIST_TOP (10 + HEADER_H + 4)
-#define LIST_H (H - LIST_TOP - 10)
-#define ATLAS 512
+/* popup_theme.py: the shell contour starts on the bar rule's centreline. */
+#define JOIN_MASK 8
+#define SHELL_TOP (JOIN_MASK + 0.5f)
+#define SHELL_RADIUS 10.0f
+#define SHELL_BOTTOM 10.0f
+/* processes_popup.py content box: margins 18/10 with 16 at the sides. */
+#define CONTENT_TOP (10 + JOIN_MASK)
+#define CONTENT_BOTTOM 10
+#define SIDE_MARGIN 16
+#define CONTENT_W (W - SIDE_MARGIN * 2)
+#define CONTENT_SPACING 4
+/* .proc-header's 1px border-bottom grows the header past its size request,
+   so the list starts one pixel lower than the nominal box model suggests. */
+#define HEADER_BORDER 1
+#define LIST_TOP (CONTENT_TOP + HEADER_H + HEADER_BORDER + CONTENT_SPACING)
+#define LIST_H (H - LIST_TOP - CONTENT_BOTTOM)
+/* Measured against the GTK popup: the scrollbar column takes 18px. */
+#define SBAR_TOTAL_W 18
+#define ROW_W (CONTENT_W - SBAR_TOTAL_W)
+#define ROW_PAD_L 8
+#define ROW_PAD_R 6
+#define BOX_SPACING 8
+/* Column widths from processes_popup.py; the name/info column takes the
+   slack, exactly as the expanding GtkBox child does. */
+#define COL_CPU_W 66
+#define COL_MEM_W 84
+#define COL_END_W 56
+#define COLS_FIXED (COL_CPU_W + COL_MEM_W + COL_END_W + BOX_SPACING * 3)
+#define ROW_INNER_W (ROW_W - ROW_PAD_L - ROW_PAD_R)
+#define ROW_INFO_W (ROW_INNER_W - COLS_FIXED)
+#define ROW_CPU_R (ROW_PAD_L + ROW_INFO_W + BOX_SPACING + COL_CPU_W)
+#define ROW_MEM_R (ROW_CPU_R + BOX_SPACING + COL_MEM_W)
+#define ROW_BTN_X (ROW_MEM_R + BOX_SPACING)
+/* The header spans the full content width - it is not inside the scroller -
+   so its columns sit slightly right of the rows'. */
+#define HDR_INNER_W (CONTENT_W - ROW_PAD_L - ROW_PAD_R)
+#define HDR_NAME_W (HDR_INNER_W - COLS_FIXED)
+#define HDR_CPU_R (ROW_PAD_L + HDR_NAME_W + BOX_SPACING + COL_CPU_W)
+#define HDR_MEM_R (HDR_CPU_R + BOX_SPACING + COL_MEM_W)
+#define ROW_RADIUS 7.0f
+#define BTN_RADIUS 5.0f
+#define BTN_H 22.0f
+#define ATLAS 1024
 #define FIRST 32
 #define LAST  127
 #define DOT   (LAST - FIRST + 1)
 #define NGLYPH (DOT + 1)
-#define SBAR_X (W - 10)
-#define SBAR_W 4
-#define SBAR_GRAB_L (W - 18)
-#define SBAR_GRAB_R (W - 2)
-#define SBAR_MIN_THUMB 20
+/* The scrollbar column sits between the rows and the content edge. */
+#define SBAR_GRAB_L (SIDE_MARGIN + ROW_W)
+#define SBAR_GRAB_R (W - SIDE_MARGIN)
+#define SBAR_TROUGH_INSET 3
+#define SBAR_MIN_THUMB 36
 /* Touchpads report small smooth deltas; wheels report notches. Only the
    touchpad gets the gain, or wheel clicks would overshoot. */
 #define TRACKPAD_SCROLL_GAIN 1.5f
@@ -65,10 +106,23 @@ static struct wp_viewporter *vper; static struct wp_fractional_scale_manager_v1 
 static struct wp_viewport *vport; static struct wl_egl_window *ew;
 static int configured = 0, running = 1;
 static float S = 1.0f;
-static int atlas_px = 11;
 
 typedef struct { float ax, bw, bh, bl, bt, u0, v0, u1, v1; } Glyph;
-static Glyph g_glyphs[NGLYPH];
+/* One texture holds every face the popup uses; GTK styles each column with a
+   different family/size/weight, so matching it needs all of them. */
+enum { F_NAME, F_PID, F_CPU, F_MEM, F_SMALL, F_COUNT };
+/* Layout metrics are taken at scale 1, hinted the way FreeType hints them,
+   because GTK3 has no fractional-scale support: it lays out and rasterises at
+   1x and lets the compositor upscale. Matching its geometry therefore means
+   matching its 1x metrics. Glyphs are still rasterised at device resolution,
+   so this popup's text is sharper than the GTK original rather than a blurry
+   upscale - the one place a pixel-exact match is neither possible nor wanted. */
+typedef struct {
+    Glyph g[NGLYPH];        /* device-resolution raster */
+    float adv[NGLYPH];      /* logical advance, as GTK would lay it out */
+    float ascent, descent;  /* logical, 1x-hinted */
+} Font;
+static Font fonts[F_COUNT];
 static GLuint g_atlas = 0, g_prog, g_vbo;
 static GLint u_res, a_pos, a_uv, a_col;
 
@@ -136,20 +190,23 @@ static void mark_dirty(void){ dirty = 1; }
 static int scrollbar_thumb(float *ty, float *th){
     float m = scroll_max();
     if(m <= 0 || n_rows <= 0) return 0;
-    float h = LIST_H * (float)LIST_H / (n_rows * ROW_PITCH);
+    float track = LIST_H - SBAR_TROUGH_INSET * 2;
+    float h = track * (float)LIST_H / (n_rows * ROW_PITCH);
     if(h < SBAR_MIN_THUMB) h = SBAR_MIN_THUMB;
-    if(h > LIST_H) h = LIST_H;
+    if(h > track) h = track;
     *th = h;
-    *ty = LIST_TOP + (LIST_H - h) * (scroll / m);
+    *ty = LIST_TOP + SBAR_TROUGH_INSET + (track - h) * (scroll / m);
     return 1;
 }
 /* Map a grabbed pointer position back onto the scroll range. */
 static void scroll_from_pointer(void){
     float ty, th;
     if(!scrollbar_thumb(&ty, &th)) return;
-    float track = LIST_H - th;
+    float track = LIST_H - SBAR_TROUGH_INSET * 2 - th;
     float m = scroll_max();
-    scroll = (track > 0) ? ((float)(py_l - drag_grab_dy - LIST_TOP) / track) * m : 0;
+    scroll = (track > 0)
+        ? ((float)(py_l - drag_grab_dy - LIST_TOP - SBAR_TROUGH_INSET) / track) * m
+        : 0;
     if(scroll < 0) scroll = 0;
     if(scroll > m) scroll = m;
     mark_dirty();
@@ -350,23 +407,82 @@ static char *font_path(const char *name){
     FcPatternDestroy(pat); if(m) FcPatternDestroy(m);
     return out;
 }
-static void build_atlas(const char *path,int px){
-    FT_Library ft; FT_Init_FreeType(&ft); FT_Face face;
-    if(FT_New_Face(ft,path,0,&face)){ fprintf(stderr,"font load failed\n"); exit(1); }
-    FT_Set_Pixel_Sizes(face,0,px);
-    unsigned char *buf=calloc(ATLAS*ATLAS,1);
-    int x=1,y=1,rowh=0;
-    for(int i=0;i<NGLYPH;i++){
-        unsigned long cp=(i==DOT)?0x00B7:(unsigned long)(FIRST+i);
-        if(FT_Load_Char(face,cp,FT_LOAD_RENDER)) continue;
-        FT_GlyphSlot s=face->glyph;
-        int bw=s->bitmap.width,bh=s->bitmap.rows;
-        if(x+bw+1>=ATLAS){ x=1; y+=rowh+1; rowh=0; }
-        for(int r=0;r<bh;r++)
-            memcpy(buf+(y+r)*ATLAS+x, s->bitmap.buffer+r*s->bitmap.pitch, bw);
-        g_glyphs[i]=(Glyph){ s->advance.x/64.0f,bw,bh,s->bitmap_left,s->bitmap_top,
-            x/(float)ATLAS,y/(float)ATLAS,(x+bw)/(float)ATLAS,(y+bh)/(float)ATLAS };
-        x+=bw+1; if(bh>rowh) rowh=bh;
+/* Pack every face into one atlas. Specs mirror the GTK CSS:
+     .proc-name  600 10px Adwaita Sans      .proc-pid   9px  Adwaita Mono
+     .proc-cpu   600 10px Adwaita Mono      .proc-mem  10px  Adwaita Mono
+     .col-head / button.end  600 9px Adwaita Sans                        */
+static const struct { const char *pattern; int px; int weight; } FONT_SPEC[F_COUNT] = {
+    [F_NAME]  = { "Adwaita Sans",                 10, 600 },
+    [F_PID]   = { "Adwaita Mono",                  9, 400 },
+    [F_CPU]   = { "Adwaita Mono:weight=semibold", 10, 600 },
+    [F_MEM]   = { "Adwaita Mono",                 10, 400 },
+    [F_SMALL] = { "Adwaita Sans",                  9, 600 },
+};
+/* AdwaitaSans-Regular.ttf is a variable font: fontconfig hands back the same
+   file for every weight, so asking it for semibold silently yields Regular.
+   The weight has to be set on the 'wght' axis instead. Adwaita Mono is not
+   variable - it ships discrete files - so fontconfig resolves that one. */
+static void set_variable_weight(FT_Library ft, FT_Face face, int weight){
+    if(!(face->face_flags & FT_FACE_FLAG_MULTIPLE_MASTERS)) return;
+    FT_MM_Var *mm = NULL;
+    if(FT_Get_MM_Var(face, &mm) || !mm) return;
+    FT_Fixed coords[16];
+    FT_UInt n = mm->num_axis < 16 ? mm->num_axis : 16;
+    for(FT_UInt i=0; i<n; i++){
+        coords[i] = mm->axis[i].def;
+        if(mm->axis[i].tag == FT_MAKE_TAG('w','g','h','t'))
+            coords[i] = (FT_Fixed)weight << 16;
+    }
+    FT_Set_Var_Design_Coordinates(face, n, coords);
+    FT_Done_MM_Var(ft, mm);
+}
+static void build_atlas(void){
+    FT_Library ft; FT_Init_FreeType(&ft);
+    unsigned char *buf = calloc(ATLAS*ATLAS, 1);
+    int x=1, y=1, rowh=0;
+    for(int f=0; f<F_COUNT; f++){
+        FT_Face face;
+        if(FT_New_Face(ft, font_path(FONT_SPEC[f].pattern), 0, &face)){
+            fprintf(stderr,"popupgpu: font load failed: %s\n", FONT_SPEC[f].pattern);
+            continue;
+        }
+        /* Fractional size: at scale 1.5 a 9px font is 13.5 device px, and
+           rounding that to 14 makes every glyph a pixel too tall. */
+        /* Pass 1: metrics + advances at 1x, matching GTK's layout. */
+        FT_Set_Char_Size(face, 0, (FT_F26Dot6)(FONT_SPEC[f].px * 64), 72, 72);
+        set_variable_weight(ft, face, FONT_SPEC[f].weight);
+        fonts[f].ascent  = face->size->metrics.ascender / 64.0f;
+        fonts[f].descent = -face->size->metrics.descender / 64.0f;
+        for(int i=0;i<NGLYPH;i++){
+            unsigned long cp = (i==DOT) ? 0x00B7 : (unsigned long)(FIRST+i);
+            /* Unhinted (fractional) advance: hinted ones round up per glyph,
+               which accumulates into visibly wider runs than Pango lays out. */
+            fonts[f].adv[i] = FT_Load_Char(face, cp, FT_LOAD_NO_HINTING)
+                            ? 0 : face->glyph->linearHoriAdvance / 65536.0f;
+        }
+        /* Pass 2: rasterise at device resolution. */
+        FT_F26Dot6 size = (FT_F26Dot6)(FONT_SPEC[f].px * S * 64.0f + 0.5f);
+        FT_Set_Char_Size(face, 0, size, 72, 72);
+        set_variable_weight(ft, face, FONT_SPEC[f].weight);
+        if(getenv("POPUPGPU_DEBUG_FONT"))
+            fprintf(stderr,"popupgpu: font[%d] %-32s -> %s  em=%.2f asc=%.2f desc=%.2f\n",
+                    f, FONT_SPEC[f].pattern, font_path(FONT_SPEC[f].pattern),
+                    FONT_SPEC[f].px*S, fonts[f].ascent, fonts[f].descent);
+        for(int i=0;i<NGLYPH;i++){
+            unsigned long cp = (i==DOT) ? 0x00B7 : (unsigned long)(FIRST+i);
+            if(FT_Load_Char(face, cp, FT_LOAD_RENDER)) continue;
+            FT_GlyphSlot sl = face->glyph;
+            int bw = sl->bitmap.width, bh = sl->bitmap.rows;
+            if(x+bw+1 >= ATLAS){ x=1; y+=rowh+1; rowh=0; }
+            for(int r=0;r<bh;r++)
+                memcpy(buf+(y+r)*ATLAS+x, sl->bitmap.buffer+r*sl->bitmap.pitch, bw);
+            fonts[f].g[i] = (Glyph){ sl->advance.x/64.0f, bw, bh,
+                sl->bitmap_left, sl->bitmap_top,
+                x/(float)ATLAS, y/(float)ATLAS,
+                (x+bw)/(float)ATLAS, (y+bh)/(float)ATLAS };
+            x += bw+1; if(bh>rowh) rowh=bh;
+        }
+        FT_Done_Face(face);
     }
     if(g_atlas) glDeleteTextures(1,&g_atlas);
     glGenTextures(1,&g_atlas); glBindTexture(GL_TEXTURE_2D,g_atlas);
@@ -376,7 +492,7 @@ static void build_atlas(const char *path,int px){
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
-    free(buf); FT_Done_Face(face); FT_Done_FreeType(ft);
+    free(buf); FT_Done_FreeType(ft);
 }
 static const char *VS=
 "attribute vec2 pos; attribute vec2 uv; attribute vec4 col;\n"
@@ -406,24 +522,141 @@ static void rect(float x,float y,float w,float h,float*c){
     push(x,y,-1,-1,c); push(x+w,y,-1,-1,c); push(x,y+h,-1,-1,c);
     push(x+w,y,-1,-1,c); push(x+w,y+h,-1,-1,c); push(x,y+h,-1,-1,c);
 }
-static float text(float x,float y,const char*s,float*c){
-    x*=S; y*=S;
+/* Text is positioned by baseline, like Pango, so column metrics match. */
+static float text_w(int f,const char*s){
+    float w=0;
     for(const unsigned char*p=(const unsigned char*)s;*p;){
         int idx; unsigned char ch=*p;
         if(ch==0xC2&&p[1]==0xB7){ idx=DOT; p+=2; }
         else if(ch>=FIRST&&ch<LAST){ idx=ch-FIRST; p++; }
         else { p++; continue; }
-        Glyph*g=&g_glyphs[idx];
-        float x0=x+g->bl,y0=y-g->bt,w=g->bw,h=g->bh;
+        w += fonts[f].adv[idx];
+    }
+    return w;
+}
+static void text_at(int f,float x,float baseline,const char*s,float*c){
+    float px = x*S, py = baseline*S;
+    for(const unsigned char*p=(const unsigned char*)s;*p;){
+        int idx; unsigned char ch=*p;
+        if(ch==0xC2&&p[1]==0xB7){ idx=DOT; p+=2; }
+        else if(ch>=FIRST&&ch<LAST){ idx=ch-FIRST; p++; }
+        else { p++; continue; }
+        Glyph*g=&fonts[f].g[idx];
+        float x0=px+g->bl, y0=py-g->bt, w=g->bw, h=g->bh;
         if(w>0&&h>0){
             push(x0,y0,g->u0,g->v0,c);     push(x0+w,y0,g->u1,g->v0,c);
             push(x0,y0+h,g->u0,g->v1,c);   push(x0+w,y0,g->u1,g->v0,c);
             push(x0+w,y0+h,g->u1,g->v1,c); push(x0,y0+h,g->u0,g->v1,c);
         }
-        x+=g->ax;
+        px += fonts[f].adv[idx] * S;   /* advance on the logical grid */
     }
-    return x/S;
 }
+/* Right-aligned, the way xalign=1 lays a label out in its column. */
+static void text_right(int f,float right,float baseline,const char*s,float*c){
+    text_at(f, right - text_w(f,s), baseline, s, c);
+}
+/* Baseline that centres one line of this font in a box (Pango centres on the
+   logical extents, i.e. ascent+descent). */
+static float center_baseline(int f,float box_y,float box_h){
+    float lh = fonts[f].ascent + fonts[f].descent;
+    return box_y + (box_h - lh) / 2.0f + fonts[f].ascent;
+}
+
+/* ---- shapes ------------------------------------------------------------ */
+#define ARC_SEGS 8
+static void flush_batch(void);
+static void rrect(float x,float y,float w,float h,float r,float*c){
+    if(r*2 > h) r = h/2;
+    if(r*2 > w) r = w/2;
+    float cx[4]={x+w-r, x+w-r, x+r, x+r}, cy[4]={y+r, y+h-r, y+h-r, y+r};
+    float a0[4]={-M_PI/2, 0, M_PI/2, M_PI};
+    float pts[4*(ARC_SEGS+1)*2]; int n=0;
+    for(int k=0;k<4;k++)
+        for(int i=0;i<=ARC_SEGS;i++){
+            float a = a0[k] + (M_PI/2) * i / ARC_SEGS;
+            pts[n*2] = cx[k] + r*cosf(a); pts[n*2+1] = cy[k] + r*sinf(a); n++;
+        }
+    float mx = x+w/2, my = y+h/2;
+    for(int i=0;i<n;i++){
+        int j=(i+1)%n;
+        push(mx*S,my*S,-1,-1,c);
+        push(pts[i*2]*S,pts[i*2+1]*S,-1,-1,c);
+        push(pts[j*2]*S,pts[j*2+1]*S,-1,-1,c);
+    }
+}
+/* draw_attached_shell(): the body narrows from the bar via two concave arcs,
+   so the top edge spans the full width while the body sits inset by the
+   radius. x_edge() is that arc solved for x at a given y. */
+static float shell_edge(float y){
+    float d = y - (SHELL_TOP + SHELL_RADIUS);
+    float t = SHELL_RADIUS*SHELL_RADIUS - d*d;
+    return t > 0 ? sqrtf(t) : 0;
+}
+static void shell_contour(float *pts,int *out_n){
+    int n=0;
+    #define P(px,py) do{ pts[n*2]=(px); pts[n*2+1]=(py); n++; }while(0)
+    for(int i=0;i<=ARC_SEGS*2;i++){            /* top-right concave */
+        float a = -M_PI/2 - (M_PI/2)*i/(ARC_SEGS*2);
+        P(W + SHELL_RADIUS*cosf(a), SHELL_TOP + SHELL_RADIUS + SHELL_RADIUS*sinf(a));
+    }
+    for(int i=0;i<=ARC_SEGS;i++){              /* bottom-right */
+        float a = (M_PI/2)*i/ARC_SEGS;
+        P(W - SHELL_RADIUS - SHELL_BOTTOM + SHELL_BOTTOM*cosf(a),
+          H - SHELL_BOTTOM - 0.5f + SHELL_BOTTOM*sinf(a));
+    }
+    for(int i=0;i<=ARC_SEGS;i++){              /* bottom-left */
+        float a = M_PI/2 + (M_PI/2)*i/ARC_SEGS;
+        P(SHELL_RADIUS + SHELL_BOTTOM + SHELL_BOTTOM*cosf(a),
+          H - SHELL_BOTTOM - 0.5f + SHELL_BOTTOM*sinf(a));
+    }
+    for(int i=0;i<=ARC_SEGS*2;i++){            /* top-left concave */
+        float a = -(M_PI/2)*i/(ARC_SEGS*2);
+        P(SHELL_RADIUS*cosf(a), SHELL_TOP + SHELL_RADIUS + SHELL_RADIUS*sinf(a));
+    }
+    #undef P
+    *out_n = n;
+}
+static void stroke_polyline(float *pts,int n,float w,float*c){
+    for(int i=0;i+1<n;i++){
+        float x0=pts[i*2], y0=pts[i*2+1], x1=pts[(i+1)*2], y1=pts[(i+1)*2+1];
+        float dx=x1-x0, dy=y1-y0, len=sqrtf(dx*dx+dy*dy);
+        if(len < 1e-4f) continue;
+        float nx=-dy/len*(w/2), ny=dx/len*(w/2);
+        push((x0+nx)*S,(y0+ny)*S,-1,-1,c); push((x1+nx)*S,(y1+ny)*S,-1,-1,c);
+        push((x0-nx)*S,(y0-ny)*S,-1,-1,c);
+        push((x1+nx)*S,(y1+ny)*S,-1,-1,c); push((x1-nx)*S,(y1-ny)*S,-1,-1,c);
+        push((x0-nx)*S,(y0-ny)*S,-1,-1,c);
+    }
+}
+static void draw_shell(float *shell,float *border){
+    /* Band under the bar: full width at the rule, narrowing to the body. */
+    const int N = 24;
+    for(int i=0;i<N;i++){
+        float y0 = SHELL_TOP + SHELL_RADIUS*i/(float)N;
+        float y1 = SHELL_TOP + SHELL_RADIUS*(i+1)/(float)N;
+        float a0 = SHELL_RADIUS - shell_edge(y0);
+        float a1 = SHELL_RADIUS - shell_edge(y1);
+        push(a0*S,y0*S,-1,-1,shell);       push((W-a0)*S,y0*S,-1,-1,shell);
+        push(a1*S,y1*S,-1,-1,shell);
+        push((W-a0)*S,y0*S,-1,-1,shell);   push((W-a1)*S,y1*S,-1,-1,shell);
+        push(a1*S,y1*S,-1,-1,shell);
+    }
+    /* Body below the band, with rounded bottom corners only. */
+    float by = SHELL_TOP + SHELL_RADIUS;
+    rrect(SHELL_RADIUS, by - SHELL_BOTTOM, W - SHELL_RADIUS*2,
+          (H - 0.5f) - by + SHELL_BOTTOM, SHELL_BOTTOM, shell);
+    /* The bridge straddles the bar rule so no blended sample shows through. */
+    push(0,(SHELL_TOP-1.5f)*S,-1,-1,shell); push(W*S,(SHELL_TOP-1.5f)*S,-1,-1,shell);
+    push(0,(SHELL_TOP+0.5f)*S,-1,-1,shell);
+    push(W*S,(SHELL_TOP-1.5f)*S,-1,-1,shell); push(W*S,(SHELL_TOP+0.5f)*S,-1,-1,shell);
+    push(0,(SHELL_TOP+0.5f)*S,-1,-1,shell);
+    flush_batch();
+    float pts[256]; int n;
+    shell_contour(pts,&n);
+    stroke_polyline(pts,n,1.0f,border);
+    flush_batch();
+}
+
 /* ---- frame ------------------------------------------------------------- */
 static long frames=0;
 static int bw=W, bh=H; static float last_scale=0;
@@ -431,7 +664,7 @@ static void apply_scale(void){
     last_scale=S; bw=(int)(W*S+0.5f); bh=(int)(H*S+0.5f);
     wl_egl_window_resize(ew,bw,bh,0,0);
     if(vport) wp_viewport_set_destination(vport,W,H);
-    build_atlas(font_path("Adwaita Sans"),(int)(atlas_px*S+0.5f));
+    build_atlas();
     glBindTexture(GL_TEXTURE_2D,g_atlas);
     if(enter_serial) apply_cursor(enter_serial);
 }
@@ -446,50 +679,85 @@ static void flush_batch(void){
 }
 static void render(void){
     if(S!=last_scale) apply_scale();
-    float bg[4]={0.192f,0.196f,0.271f,1}, rowc[4]={0.117f,0.121f,0.180f,1};
-    float hov[4]={0.153f,0.161f,0.231f,1}, fg[4]={0.804f,0.839f,0.957f,1};
-    float dim[4]={0.500f,0.529f,0.612f,1}, btn[4]={0.271f,0.278f,0.353f,1};
-    float hot[4]={0.953f,0.545f,0.659f,1}, bar[4]={0.498f,0.518f,0.612f,1};
+    /* Catppuccin Mocha, straight from the GTK stylesheets. */
+    float shell[4]={0x31/255.f,0x32/255.f,0x44/255.f,1};
+    float border[4]={0x58/255.f,0x5b/255.f,0x70/255.f,1};
+    float rowbg[4]={0x1e/255.f,0x1e/255.f,0x2e/255.f,1};
+    float headc[4]={0x89/255.f,0xb4/255.f,0xfa/255.f,1};
+    float namec[4]={0xcd/255.f,0xd6/255.f,0xf4/255.f,1};
+    float pidc[4]={0x7f/255.f,0x84/255.f,0x9c/255.f,1};
+    float busyc[4]={0xf9/255.f,0xe2/255.f,0xaf/255.f,1};
+    float hotc[4]={0xf3/255.f,0x8b/255.f,0xa8/255.f,1};
+    float memc[4]={0xa6/255.f,0xad/255.f,0xc8/255.f,1};
+    float btnbg[4]={0x45/255.f,0x47/255.f,0x5a/255.f,1};
+    float btnhov[4]={0xf3/255.f,0x8b/255.f,0xa8/255.f,1};
+    float btnfg[4]={0xf3/255.f,0x8b/255.f,0xa8/255.f,1};
+    float btnfghov[4]={0x18/255.f,0x18/255.f,0x25/255.f,1};
+    float troughc[4]={0x1e/255.f,0x1e/255.f,0x2e/255.f,1};
+    float sliderc[4]={0x45/255.f,0x47/255.f,0x5a/255.f,1};
 
     glViewport(0,0,bw,bh); glUniform2f(u_res,(float)bw,(float)bh);
-    glClearColor(bg[0],bg[1],bg[2],1); glClear(GL_COLOR_BUFFER_BIT);
+    /* Transparent outside the shell: the rounded corners must show through. */
+    glClearColor(0,0,0,0); glClear(GL_COLOR_BUFFER_BIT);
     glBindBuffer(GL_ARRAY_BUFFER,g_vbo);
     glDisable(GL_SCISSOR_TEST);
-
     nv=0;
-    rect(0,0,W,H,bg);
-    text(16,10+HEADER_H-8,"Name",dim); text(300,10+HEADER_H-8,"CPU",dim);
-    text(370,10+HEADER_H-8,"Memory",dim);
+    draw_shell(shell, border);
+
+    /* Header: name left, CPU/Memory right-aligned in their columns, with the
+       1px rule underneath (.proc-header border-bottom). */
+    /* The border-bottom sits inside the header's 24px box. */
+    float hb = center_baseline(F_SMALL, CONTENT_TOP, HEADER_H - HEADER_BORDER);
+    text_at(F_SMALL, SIDE_MARGIN + ROW_PAD_L, hb, "Name", headc);
+    text_right(F_SMALL, SIDE_MARGIN + HDR_CPU_R, hb, "CPU", headc);
+    text_right(F_SMALL, SIDE_MARGIN + HDR_MEM_R, hb, "Memory", headc);
+    rect(SIDE_MARGIN, CONTENT_TOP + HEADER_H, CONTENT_W, HEADER_BORDER, border);
     flush_batch();
 
-    /* Rows are clipped to the list viewport: a row scrolled half out of view
-       must not paint over the header. glScissor's origin is bottom-left. */
     glEnable(GL_SCISSOR_TEST);
     glScissor(0, (int)((H - (LIST_TOP + LIST_H)) * S + 0.5f),
               bw, (int)(LIST_H * S + 0.5f));
     int first=(int)(scroll/ROW_PITCH); if(first<0) first=0;
     int last=first+LIST_H/ROW_PITCH+2; if(last>n_rows) last=n_rows;
-    char b1[80],b2[80];
+    char buf[96];
+    float lh_name = fonts[F_NAME].ascent + fonts[F_NAME].descent;
+    float lh_pid  = fonts[F_PID].ascent  + fonts[F_PID].descent;
     for(int i=first;i<last;i++){
         float y=LIST_TOP+i*ROW_PITCH-scroll;
         if(y+ROW_H<LIST_TOP||y>LIST_TOP+LIST_H) continue;
-        rect(8,y,W-16,ROW_H,(i==hover_row)?hov:rowc);
-        int pressed=(i==press_row&&hover_btn);
-        rect(W-70,y+4,56,22,pressed?hot:btn);
-        text(16,y+13,rows[i].name,fg);
-        snprintf(b2,sizeof b2,"PID %d \xc2\xb7 %s",rows[i].pid,rows[i].user);
-        text(16,y+25,b2,dim);
-        snprintf(b1,sizeof b1,"%.1f%%",rows[i].cpu);  text(300,y+19,b1,fg);
-        snprintf(b1,sizeof b1,"%.1f MB",rows[i].mem); text(370,y+19,b1,dim);
-        text(W-56,y+19,"End",fg);
+        rrect(SIDE_MARGIN, y, ROW_W, ROW_H, ROW_RADIUS, rowbg);
+
+        int hovering = (i==hover_row && hover_btn);
+        float bx = SIDE_MARGIN + ROW_BTN_X, by = y + (ROW_H - BTN_H)/2;
+        rrect(bx, by, COL_END_W, BTN_H, BTN_RADIUS, hovering ? btnhov : btnbg);
+
+        /* name over pid, the pair centred in the row like the GtkBox is. */
+        float top = y + (ROW_H - (lh_name + lh_pid)) / 2.0f;
+        text_at(F_NAME, SIDE_MARGIN + ROW_PAD_L, top + fonts[F_NAME].ascent,
+                rows[i].name, namec);
+        snprintf(buf,sizeof buf,"PID %d \xc2\xb7 %s",rows[i].pid,rows[i].user);
+        text_at(F_PID, SIDE_MARGIN + ROW_PAD_L,
+                top + lh_name + fonts[F_PID].ascent, buf, pidc);
+
+        float *cc = rows[i].cpu >= 50 ? hotc : (rows[i].cpu >= 10 ? busyc : namec);
+        snprintf(buf,sizeof buf,"%.1f%%",rows[i].cpu);
+        text_right(F_CPU, SIDE_MARGIN + ROW_CPU_R, center_baseline(F_CPU,y,ROW_H), buf, cc);
+        snprintf(buf,sizeof buf,"%.1f MB",rows[i].mem);
+        text_right(F_MEM, SIDE_MARGIN + ROW_MEM_R, center_baseline(F_MEM,y,ROW_H), buf, memc);
+
+        float tw = text_w(F_SMALL,"End");
+        text_at(F_SMALL, bx + (COL_END_W - tw)/2, center_baseline(F_SMALL,by,BTN_H),
+                "End", hovering ? btnfghov : btnfg);
     }
     flush_batch();
     glDisable(GL_SCISSOR_TEST);
 
+    /* GTK scrollbar: inset trough with a bordered thumb. */
     float ty, th;
     if(scrollbar_thumb(&ty, &th)){
-        float lit[4]={0.702f,0.729f,0.816f,1};
-        rect(SBAR_X, ty, SBAR_W, th, (hover_bar || dragging) ? lit : bar);
+        rrect(SIDE_MARGIN + ROW_W + 2, LIST_TOP + 3, 12, LIST_H - 6, 8, troughc);
+        rrect(SIDE_MARGIN + ROW_W + 3, ty, 10, th, 7, border);
+        rrect(SIDE_MARGIN + ROW_W + 4, ty + 1, 8, th - 2, 6, sliderc);
         flush_batch();
     }
     frames++;
@@ -538,6 +806,9 @@ static void regr(void*d,struct wl_registry*r,uint32_t n){}
 static const struct wl_registry_listener reg_l={reg,regr};
 
 static void pg_tick(void){
+    /* No frame is submitted while one is already in flight, nor while the
+       output is asleep - the compositor simply stops sending frame callbacks
+       then, and rendering correctly idles until it wakes. */
     if(!configured || !dirty || frame_pending) return;
     struct wl_callback*cb=wl_surface_frame(surf);
     wl_callback_add_listener(cb,&frame_l,NULL);
@@ -553,7 +824,7 @@ int pg_open(const char *ns, int margin_top){
     frame_l.done = frame_done;
     surf=wl_compositor_create_surface(comp);
     struct zwlr_layer_surface_v1 *ls=zwlr_layer_shell_v1_get_layer_surface(
-        lshell,surf,NULL,ZWLR_LAYER_SHELL_V1_LAYER_TOP,ns);
+        lshell,surf,NULL,ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY,ns);
     zwlr_layer_surface_v1_add_listener(ls,&ls_l,NULL);
     zwlr_layer_surface_v1_set_size(ls,W,H);
     zwlr_layer_surface_v1_set_anchor(ls,ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP);
@@ -618,7 +889,14 @@ void pg_commit_rows(void){
 }
 /* Called from the host main loop when the wayland fd is readable. */
 int pg_dispatch(void){
-    if(wl_display_dispatch(dpy)==-1) return -1;
+    if(wl_display_dispatch(dpy)==-1){
+        int err = wl_display_get_error(dpy);
+        uint32_t id = 0; const struct wl_interface *iface = NULL;
+        uint32_t code = wl_display_get_protocol_error(dpy, &iface, &id);
+        fprintf(stderr,"popupgpu: display error %d (%s); protocol error %u on %s id=%u\n",
+                err, strerror(err), code, iface ? iface->name : "?", id);
+        return -1;
+    }
     pg_tick(); wl_display_flush(dpy); return running;
 }
 /* Tear down completely: popupd opens and closes popups repeatedly, so every
@@ -679,3 +957,11 @@ void pg_scroll_by(float dv){
     hit_test(); dirty = 1; pg_tick(); wl_display_flush(dpy);
 }
 float pg_scroll_max(void){ return scroll_max(); }
+/* Geometry is derived from the GTK box model and moves when the styling
+   changes, so tests read it from here rather than restating constants. */
+void pg_geom(float *list_top, float *list_h, float *sbar_cx, float *row_x){
+    if(list_top) *list_top = LIST_TOP;
+    if(list_h)   *list_h   = LIST_H;
+    if(sbar_cx)  *sbar_cx  = (SBAR_GRAB_L + SBAR_GRAB_R) / 2.0f;
+    if(row_x)    *row_x    = SIDE_MARGIN + ROW_PAD_L;
+}
