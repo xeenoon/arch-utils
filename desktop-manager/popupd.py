@@ -55,9 +55,11 @@ LOG_PREFIX = "popupd:"
 METRICS_PATH = os.environ.get("POPUPD_METRICS", "")
 
 POPUP_NAMES = ("launcher", "keepass", "volume", "brightness", "wifi",
-               "bluetooth", "usb", "battery", "power", "sandbox")
+               "bluetooth", "usb", "battery", "power", "sandbox",
+               "processes")
 PREBUILT = ("launcher", "volume", "brightness", "power")
-TRANSIENT = ("wifi", "bluetooth", "usb", "battery", "keepass", "sandbox")
+TRANSIENT = ("wifi", "bluetooth", "usb", "battery", "keepass", "sandbox",
+             "processes")
 ENABLE_WALLPAPER = True
 
 
@@ -123,6 +125,9 @@ def build_window(name: str):
     elif name == "sandbox":
         import sandbox_popup
         win = sandbox_popup.SandboxPopup(args)
+    elif name == "processes":
+        import processes_popup
+        win = processes_popup.ProcessesPopup(args)
     else:
         raise ValueError(f"unknown popup: {name}")
 
@@ -217,7 +222,7 @@ def clear_active() -> None:
 # ---------------------------------------------------------------------------
 
 MODULE_NAMES = ("launcher", "keepass", "bluetooth", "usb", "wifi", "volume",
-                "brightness", "battery", "power", "sandbox")
+                "brightness", "battery", "power", "sandbox", "processes")
 # literal glyphs (copied from the old waybar config) — codepoint
 # escapes already caused one wrong-icon bug
 MODULE_ICON = {
@@ -229,6 +234,7 @@ MODULE_ICON = {
     "brightness": "󰃠",
     "power": "󰐥",
     "sandbox": "󰆧",
+    "processes": "󰓅",
 }
 BATTERY_ICONS = ["󰁺", "󰁻", "󰁼", "󰁽", "󰁾", "󰁿", "󰂀", "󰂁", "󰂂", "󰁹"]
 BATTERY_CHARGING_ICON = "󰂄"

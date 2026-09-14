@@ -14,7 +14,7 @@
 
   "group/tray": {
     "orientation": "inherit",
-    "modules": ["custom/keepass", "custom/launcher", "custom/sandbox", "custom/bluetooth", "custom/usb", "custom/wifi", "custom/volume", "custom/brightness", "custom/battery", "custom/power"]
+    "modules": ["custom/keepass", "custom/launcher", "custom/sandbox", "custom/processes", "custom/bluetooth", "custom/usb", "custom/wifi", "custom/volume", "custom/brightness", "custom/battery", "custom/power"]
   },
   "modules-right": [],
 
@@ -61,6 +61,16 @@
     "signal": 9,
     "format": "{}",
     "on-click": "__REPO_DIR__/popupctl toggle battery",
+    "tooltip": false
+  },
+
+  "custom/processes": {
+    "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-processes.json",
+    "return-type": "json",
+    "interval": "once",
+    "signal": 9,
+    "format": "{}",
+    "on-click": "__REPO_DIR__/popupctl toggle processes",
     "tooltip": false
   },
 
