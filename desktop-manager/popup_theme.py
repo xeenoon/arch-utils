@@ -139,9 +139,10 @@ def draw_attached_shell(cr, width, height, inset=24):
     cr.close_path()
     cr.set_source_rgb(*SHELL_RGB)
     cr.fill()
-    # Cover the rule's upper half at the opening without creating a wide
-    # shell-coloured band over Waybar's controls.
-    cr.rectangle(0, top - 1, width, 1)
+    # Straddle the rule's centerline by half a logical pixel on each side.
+    # At fractional output scales, a one-pixel rectangle leaves a blended
+    # sample from Waybar's anti-aliased rule visible above the body.
+    cr.rectangle(0, top - 1.5, width, 2)
     cr.set_source_rgb(*SHELL_RGB)
     cr.fill()
     cr.append_path(contour)
