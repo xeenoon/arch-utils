@@ -75,15 +75,58 @@ not a YouTube Music PWA or another active player.
 
 ## Workspace overview ($mod+Tab)
 
-`$mod+Tab` zooms the desktop out into a carousel of desktops. Each item on the
-wheel is one workspace drawn as its real tiling grid — every window a tile in
-its actual split geometry — and the workspace you are on starts filling the
-screen 1:1 before scaling down into the centre, so it reads as pulling back
-from your desktop rather than cutting to a switcher.
+`$mod+Tab` zooms the desktop out onto a sphere. Workspaces run left and right
+around the equator; **desktops** — a second axis this repo adds over sway's flat
+workspace list — run up and down the meridian. Both wrap. Each card is one
+workspace drawn as its real tiling grid, every window a tile in its actual split
+geometry, and the workspace you are on starts filling the screen 1:1 before
+scaling down into the facing position, so it reads as pulling back from your
+desktop rather than cutting to a switcher.
 
-- `↹` / `←` `→` spin between desktops, `↑` `↓` pick a window on the centred one.
-- `1`-`9` spin straight to a workspace; the same digit again (or `⏎`) focuses it.
+It is a real sphere, not a cylinder: cards sit on a unit sphere projected
+through a perspective camera, so a card off the equator is pulled inward toward
+the vertical axis as well as up (~18% per row), and each card is foreshortened
+along both of its own axes — narrowed as it turns away, flattened as it tips
+over the top.
+
+- `↹` / `←` `→` workspaces, `↑` `↓` desktops, `⇧`+`←` `→` windows on the facing card.
+- Trackpad scrolls both axes; a mouse wheel does desktops, `⇧`+wheel workspaces.
+- `1`-`9` spin straight to a workspace wherever it lives; same digit again (or `⏎`) focuses it.
+- `+` at the top centre (or `n`) adds a desktop below this one.
 - Click a neighbour to bring it round, a window to focus it, the backdrop to dismiss.
+
+### Desktops
+
+Sway has one flat list of workspaces and every name in it must be unique, so
+two desktops cannot both own a workspace called "1". What they can own is a
+**band** of sway's numbering:
+
+    desktop 1  ->  sway 1..10    shown as 1..10
+    desktop 2  ->  sway 11..20   shown as 1..10
+    desktop 3  ->  sway 21..30   shown as 1..10
+
+Everything follows from that arithmetic, in `desktops.py`. Which desktop you
+are on is not tracked state that can drift — it is `desktop_of(focused
+workspace)`. `$mod+3` means "local 3 of wherever I am", resolved by
+`desktop_workspace.py`, which is what `$mod+1..0` and `$mod+Shift+1..0` are
+bound to. Existing workspaces 1..10 are desktop 1 untouched, so switching this
+on migrates nothing.
+
+Two consequences worth knowing:
+
+- **The bar is fed by popupd, not by `sway/workspaces`.** waybar's own module
+  cannot be filtered to one band, nor relabel sway's 11 as 1, so `custom/ws1`
+  ..`custom/ws10` are published from `popupd.refresh_workspaces()` and hidden
+  when the current desktop does not have that slot.
+- **`workspace_compactor.py` compacts inside a band, never across one.**
+  Compacting globally would rename desktop 2's first workspace (11) down to 6
+  when an unrelated workspace closed on desktop 1, silently moving it between
+  desktops.
+
+The only thing persisted is `~/.config/desktop-manager/desktops.json`, a list of
+desktops that should keep a row while holding nothing — sway destroys a
+workspace the moment its last window closes, so a freshly made desktop would
+otherwise evaporate before you could put anything in it.
 
 Sway only renders the workspace it is currently showing, so there are no pixels
 to screenshot for the workspaces you are not looking at. `workspace_shots.py`

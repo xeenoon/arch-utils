@@ -32,9 +32,12 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import threading
 import time
 from urllib.parse import quote
+
+LOG_PREFIX = "workspace_shots:"
 
 RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
 ACTIVE_FILE = f"{RUNTIME_DIR}/waybar-popup-active"
@@ -387,9 +390,18 @@ class ShotWatcher:
     split keeps a slow capture from backing up the event socket.
     """
 
-    def __init__(self, cache: ShotCache = None, debounce: float = DEBOUNCE_S):
+    def __init__(self, cache: ShotCache = None, debounce: float = DEBOUNCE_S,
+                 on_event=None, on_captured=None):
         self.cache = cache or ShotCache()
         self.debounce = debounce
+        # Called with each workspace just captured, on this thread. The
+        # overview uses it to decode the new screenshot before anyone
+        # asks for it, so opening does not have to wait on it.
+        self.on_captured = on_captured
+        # Fired for every workspace/window event, undebounced. The bar has
+        # to keep up with a workspace switch; only the screenshot wants
+        # coalescing.
+        self.on_event = on_event
         self._dirty = threading.Event()
         self._stop = threading.Event()
         self._threads = []
@@ -409,6 +421,15 @@ class ShotWatcher:
             _active_watcher = None
         self._stop.set()
         self._dirty.set()
+
+    def _announce(self, workspace: Workspace) -> None:
+        if self.on_captured is None:
+            return
+        try:
+            self.on_captured(workspace)
+        except Exception as exc:
+            print(f"{LOG_PREFIX} capture listener failed: {exc}",
+                  file=sys.stderr, flush=True)
 
     def pending(self) -> bool:
         """True when events have arrived that no capture has covered yet
@@ -434,6 +455,14 @@ class ShotWatcher:
                     proc.terminate()
                     return
                 self._dirty.set()
+                if self.on_event is not None:
+                    # A listener that throws must not take the capture
+                    # loop down with it.
+                    try:
+                        self.on_event()
+                    except Exception as exc:
+                        print(f"{LOG_PREFIX} listener failed: {exc}",
+                              file=sys.stderr, flush=True)
             proc.wait()
             if self._stop.wait(2):
                 return
@@ -450,9 +479,12 @@ class ShotWatcher:
                 if self._stop.wait(self.debounce):
                     return
             workspaces = get_workspaces()
-            if workspaces:
-                self.cache.capture_visible(workspaces)
-                self.cache.prune(workspaces)
+            if not workspaces:
+                continue
+            for workspace in workspaces:
+                if workspace.visible and self.cache.capture(workspace):
+                    self._announce(workspace)
+            self.cache.prune(workspaces)
 
 
 def main() -> int:

@@ -40,3 +40,35 @@ class WorkspaceCompactorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BandAwareCompactionTests(unittest.TestCase):
+    """Each desktop owns a band of sway's numbering, so gaps must close
+    inside a band and never across one."""
+
+    @staticmethod
+    def ws(*nums):
+        return [{"num": n, "name": str(n)} for n in nums]
+
+    def test_a_gap_in_a_later_band_closes_within_that_band(self) -> None:
+        self.assertEqual(compact_commands(self.ws(1, 2, 11, 13)),
+                         ["rename workspace 13 to 12"])
+
+    def test_a_workspace_never_migrates_between_desktops(self) -> None:
+        """The bug this guards: compacting globally renames desktop 2's
+        first workspace (11) down to 3, silently moving it to desktop 1
+        because an unrelated workspace closed."""
+        self.assertEqual(compact_commands(self.ws(1, 2, 11, 12)), [])
+
+    def test_closing_a_gap_on_one_desktop_leaves_the_others_alone(self) -> None:
+        self.assertEqual(compact_commands(self.ws(1, 3, 11, 12)),
+                         ["rename workspace 3 to 2"])
+
+    def test_a_band_compacts_down_to_its_own_first_number(self) -> None:
+        self.assertEqual(compact_commands(self.ws(1, 13, 15)),
+                         ["rename workspace 13 to 11",
+                          "rename workspace 15 to 12"])
+
+    def test_a_third_desktop_compacts_independently(self) -> None:
+        self.assertEqual(compact_commands(self.ws(1, 11, 23)),
+                         ["rename workspace 23 to 21"])

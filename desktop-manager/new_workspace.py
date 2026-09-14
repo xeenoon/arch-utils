@@ -22,11 +22,17 @@ def existing_nums() -> set:
     return {w.get("num", -1) for w in workspaces if isinstance(w, dict)}
 
 
-def main() -> int:
-    nums = existing_nums()
+def next_free_num(used) -> int:
+    """Lowest positive number not in `used`: fills the lowest gap
+    (1,2,4 -> 3) or extends past the end (1..10 -> 11)."""
     n = 1
-    while n in nums:
+    while n in used:
         n += 1
+    return n
+
+
+def main() -> int:
+    n = next_free_num(existing_nums())
     subprocess.run(["swaymsg", f"workspace number {n}"],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                    check=False)

@@ -1,10 +1,16 @@
 #!/usr/bin/env python3
-"""Keep the ordinary numbered Sway workspaces contiguous.
+"""Keep the ordinary numbered Sway workspaces contiguous, within each desktop.
 
 Waybar displays the workspace names supplied by Sway.  When an empty numeric
 workspace is destroyed, this listener renames later numeric workspaces down so
 there is no gap in the bar (``1, 3, 4`` becomes ``1, 2, 3``).  Named
 workspaces are deliberately left untouched.
+
+Gaps are closed *inside each desktop's band* and never across them.  A
+desktop owns a fixed band of sway's numbering (desktops.py), so compacting
+globally would rename desktop 2's first workspace (11) down to 6 and quietly
+move it to desktop 1 — the workspace would appear to jump desktops because an
+unrelated one closed.  Each band compacts down to its own first number.
 """
 
 from __future__ import annotations
@@ -14,6 +20,8 @@ import signal
 import subprocess
 import sys
 from collections.abc import Iterable, Mapping
+
+from desktops import desktop_of, sway_num
 
 
 def compact_commands(workspaces: Iterable[Mapping[str, object]]) -> list[str]:
@@ -31,11 +39,19 @@ def compact_commands(workspaces: Iterable[Mapping[str, object]]) -> list[str]:
         and workspace["num"] > 0
         and workspace.get("name") == str(workspace["num"])
     )
-    return [
-        f"rename workspace {number} to {position}"
-        for position, number in enumerate(numbers, start=1)
-        if number != position
-    ]
+    bands: dict[int, list[int]] = {}
+    for number in numbers:
+        bands.setdefault(desktop_of(number), []).append(number)
+
+    commands = []
+    for desktop, members in sorted(bands.items()):
+        # Ascending within the band, so each destination is vacated before
+        # the next workspace is renamed into it.
+        for offset, number in enumerate(members, start=1):
+            position = sway_num(desktop, offset)
+            if number != position:
+                commands.append(f"rename workspace {number} to {position}")
+    return commands
 
 
 def get_workspaces() -> list[dict[str, object]]:

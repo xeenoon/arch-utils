@@ -17,6 +17,9 @@ from gi.repository import Gdk, GtkLayerShell
 SHELL_RGB = (0x31 / 255, 0x32 / 255, 0x44 / 255)
 BORDER_RGB = (0x58 / 255, 0x5b / 255, 0x70 / 255)
 BAR_HEIGHT = 36
+# Waybar's one-pixel lower rule is centered at BAR_HEIGHT - 0.5.  The
+# shell contour is drawn at (BAR_HEIGHT - BAR_OVERLAP) + 0.5, so an overlap
+# of one is the unique value that puts both strokes on the same coordinate.
 BAR_OVERLAP = 1
 
 COMMON_CSS = b"""

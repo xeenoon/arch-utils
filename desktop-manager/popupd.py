@@ -58,9 +58,14 @@ METRICS_PATH = os.environ.get("POPUPD_METRICS", "")
 POPUP_NAMES = ("launcher", "keepass", "volume", "brightness", "wifi",
                "bluetooth", "usb", "battery", "power", "sandbox",
                "processes", "overview", "tools")
-PREBUILT = ("launcher", "volume", "brightness", "power")
+PREBUILT = ("launcher", "volume", "brightness", "power", "overview")
 TRANSIENT = ("wifi", "bluetooth", "usb", "battery", "keepass", "sandbox",
-             "processes", "overview", "tools")
+             "processes", "tools")
+# Built once and kept. Rebuilding the overview would mean a new GL
+# context per open, and the memory behind one is not fully reclaimed — it
+# grew by tens of megabytes every time. Showing and hiding one window
+# costs nothing, and opens instantly besides.
+RESIDENT = ("overview",)
 # Transients that are not *bar* popups: they cover the screen on their
 # own layer and must not drag the bar in and out on open/close.
 BAR_INDEPENDENT = ("overview",)
@@ -231,9 +236,15 @@ def clear_active() -> None:
 # Esc), and an inotify watch keeps the bar in sync with every path.
 # ---------------------------------------------------------------------------
 
+# Ten workspace slots plus the ytmcli indicator replace waybar's own
+# sway/workspaces module. waybar cannot filter that module to one band of
+# sway's numbering, nor relabel 11 as 1, so the bar is fed from here like
+# every other sensor: one module per local slot, hidden when unused.
+WORKSPACE_SLOTS = tuple(f"ws{n}" for n in range(1, 11))
 MODULE_NAMES = ("launcher", "keepass", "bluetooth", "usb", "wifi", "volume",
                 "brightness", "battery", "power", "sandbox", "processes",
-                "bluetooth-connected", "usb-connected", "tools")
+                "bluetooth-connected", "usb-connected",
+                "tools") + WORKSPACE_SLOTS
 # literal glyphs (copied from the old waybar config) — codepoint
 # escapes already caused one wrong-icon bug
 MODULE_ICON = {
@@ -406,11 +417,39 @@ def refresh_peripherals() -> bool:
     return GLib.SOURCE_CONTINUE
 
 
+def refresh_workspaces() -> bool:
+    """Publish the current desktop's workspaces to the bar, as local
+    numbers. The selection rules live in desktops.bar_slots()."""
+    import json
+
+    import desktops
+    import workspace_shots
+    raw = workspace_shots.sway("-t", "get_workspaces", "-r")
+    try:
+        entries = json.loads(raw) if raw else []
+    except ValueError:
+        entries = []
+    if not isinstance(entries, list):
+        entries = []
+
+    # bar_slots also reports whether the ytmcli workspace exists; the bar
+    # deliberately does not show it (it is a background player, not a
+    # place you switch to), so that half of the answer is dropped here.
+    slots, _ytmcli = desktops.bar_slots(entries, len(WORKSPACE_SLOTS))
+    for name, slot in zip(WORKSPACE_SLOTS, slots):
+        if slot is None:
+            write_module(name, "", [])       # empty text hides the module
+        else:
+            write_module(name, str(slot[0]), slot[1])
+    return GLib.SOURCE_REMOVE
+
+
 def refresh_all_modules() -> None:
     for name, icon in MODULE_ICON.items():
         write_module(name, icon, [])
     refresh_sensors()
     refresh_tool_slot()
+    refresh_workspaces()
     publish_peripherals(False, False)
     refresh_peripherals()
 
@@ -481,11 +520,52 @@ def start_module_feed() -> None:
 shot_watcher = None
 
 
+def on_workspace_event() -> None:
+    """Workspace events arrive on the preview watcher's thread; the bar
+    must only be written from the main loop."""
+    GLib.idle_add(refresh_workspaces)
+
+
+def warm_gl() -> None:
+    """Compile the overview's shaders once, at startup.
+
+    They cost ~47ms the first time and ~2ms every time after — the driver
+    caches them — but that first time would otherwise land on the first
+    $mod+Tab of the session, in the middle of its zoom-out. Paying it here
+    costs nothing anyone is waiting on.
+    """
+    try:
+        import sphere_gl
+        window = Gtk.Window()
+        area = Gtk.GLArea()
+        window.add(area)
+        window.realize()
+        area.realize()
+        area.make_current()
+        if area.get_error() is None:
+            sphere_gl.SphereRenderer()
+            log("overview shaders warm")
+        window.destroy()
+    except Exception as exc:
+        log(f"overview shader warm-up skipped: {exc}")
+
+
+def on_workspace_captured(workspace) -> None:
+    """A new screenshot exists; decode it now, on the watcher's thread,
+    so the overview does not have to when it opens."""
+    try:
+        import overview_popup
+        overview_popup.precache_shot(workspace)
+    except Exception as exc:
+        log(f"shot pre-decode skipped: {exc}")
+
+
 def start_shot_watcher() -> None:
     global shot_watcher
     try:
         import workspace_shots
-        shot_watcher = workspace_shots.ShotWatcher()
+        shot_watcher = workspace_shots.ShotWatcher(
+            on_event=on_workspace_event, on_captured=on_workspace_captured)
         shot_watcher.start()
         log("workspace previews watching")
     except Exception as exc:  # no sway, no grim — the overview degrades
@@ -519,6 +599,8 @@ def hide_popup(name: str, hide_bar: bool) -> None:
             win.hide_popup(hide_bar=True)
         else:
             win.hide_signal()
+    elif name in RESIDENT:
+        win.hide()
     else:
         win.close()  # destroy; on_transient_destroyed clears the slot
         if hide_bar and name not in BAR_INDEPENDENT:
@@ -551,6 +633,9 @@ def show_popup(name: str, flash: bool) -> None:
             win.flash_signal()
         elif not popup_is_visible(name):
             win.toggle_signal()  # shows persistent (no flash deadline)
+    elif name in RESIDENT:
+        win.reopen()          # fresh workspaces, wheel back at the start
+        win.show_all()
     else:
         win.show_all()
 
@@ -656,7 +741,44 @@ def on_fifo_readable(fd: int, _condition) -> bool:
 # startup / teardown
 # ---------------------------------------------------------------------------
 
+def live_popupd_pids() -> list:
+    """Every running popupd except this one, found by what it is rather
+    than by what the pid file claims.
+
+    The pid file alone is not enough: this repo is also reachable through
+    a stable symlink, so the same program can be started as
+    `.../current/popupd.py` and as `.../repos/desktop-manager/popupd.py`
+    and each looks like a different command. Two daemons then share one
+    command FIFO and race for every message — half the keypresses go to
+    the wrong one, which looks exactly like a popup that only sometimes
+    works.
+    """
+    found = []
+    mine = os.getpid()
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return found
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        if pid == mine:
+            continue
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as fh:
+                cmdline = fh.read().split(b"\0")
+        except OSError:
+            continue
+        if any(part.endswith(b"popupd.py") for part in cmdline):
+            found.append(pid)
+    return found
+
+
 def other_instance_running() -> bool:
+    for pid in live_popupd_pids():
+        log(f"another popupd is already running (pid {pid})")
+        return True
     try:
         with open(PID_FILE, encoding="utf-8") as fh:
             pid = int(fh.read().strip())
@@ -699,6 +821,7 @@ def main() -> int:
 
     start_module_feed()
     start_shot_watcher()
+    GLib.idle_add(lambda: (warm_gl(), GLib.SOURCE_REMOVE)[-1])
 
     with open(PID_FILE, "w", encoding="utf-8") as fh:
         fh.write(f"{os.getpid()}\n")

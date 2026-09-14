@@ -9,7 +9,16 @@
     "height": 36,
     "spacing": 0,
     "modules-left": [
-      "sway/workspaces",
+      "custom/ws1",
+      "custom/ws2",
+      "custom/ws3",
+      "custom/ws4",
+      "custom/ws5",
+      "custom/ws6",
+      "custom/ws7",
+      "custom/ws8",
+      "custom/ws9",
+      "custom/ws10",
       "custom/add-workspace"
     ],
     "modules-center": [
@@ -25,17 +34,6 @@
       "custom/battery",
       "custom/power"
     ],
-    "sway/workspaces": {
-      "disable-scroll": true,
-      "all-outputs": true,
-      "format": "{icon}",
-      "format-icons": {
-        "0:__ytmcli": "󰎆"
-      },
-      "persistent-workspaces": {
-        "0:__ytmcli": []
-      }
-    },
     "custom/add-workspace": {
       "format": "+",
       "on-click": "python3 __REPO_DIR__/new_workspace.py",
@@ -138,7 +136,97 @@
       "tooltip-format": "Usb connected · click to manage"
     },
     "width": 860,
-    "fixed-center": true
+    "fixed-center": true,
+    "custom/ws1": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-ws1.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "python3 __REPO_DIR__/desktop_workspace.py switch 1",
+      "tooltip": false
+    },
+    "custom/ws2": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-ws2.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "python3 __REPO_DIR__/desktop_workspace.py switch 2",
+      "tooltip": false
+    },
+    "custom/ws3": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-ws3.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "python3 __REPO_DIR__/desktop_workspace.py switch 3",
+      "tooltip": false
+    },
+    "custom/ws4": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-ws4.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "python3 __REPO_DIR__/desktop_workspace.py switch 4",
+      "tooltip": false
+    },
+    "custom/ws5": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-ws5.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "python3 __REPO_DIR__/desktop_workspace.py switch 5",
+      "tooltip": false
+    },
+    "custom/ws6": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-ws6.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "python3 __REPO_DIR__/desktop_workspace.py switch 6",
+      "tooltip": false
+    },
+    "custom/ws7": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-ws7.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "python3 __REPO_DIR__/desktop_workspace.py switch 7",
+      "tooltip": false
+    },
+    "custom/ws8": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-ws8.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "python3 __REPO_DIR__/desktop_workspace.py switch 8",
+      "tooltip": false
+    },
+    "custom/ws9": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-ws9.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "python3 __REPO_DIR__/desktop_workspace.py switch 9",
+      "tooltip": false
+    },
+    "custom/ws10": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-ws10.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "python3 __REPO_DIR__/desktop_workspace.py switch 10",
+      "tooltip": false
+    }
   },
   {
     "id": "bottombar",

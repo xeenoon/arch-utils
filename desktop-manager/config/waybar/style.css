@@ -27,12 +27,26 @@ window#waybar { background: transparent; color: @text; }
 window#waybar.top > box {
   background: @surface0;
   border: 1px solid @surface2;
+  /* The popup shell supplies the lower contour while it is attached. */
+  border-bottom: none;
   border-radius: 13px;
   margin-top: 4px;
   padding: 0 7px;
 }
-#workspaces { padding: 0; }
-#workspaces button {
+/* Workspace slots. waybar's own sway/workspaces module cannot be filtered
+   to one desktop's band of sway numbering, nor relabel 11 as 1, so popupd
+   feeds one custom module per local slot and hides the ones not in use.
+   Styled to match the buttons they replace. */
+#custom-ws1,
+#custom-ws2,
+#custom-ws3,
+#custom-ws4,
+#custom-ws5,
+#custom-ws6,
+#custom-ws7,
+#custom-ws8,
+#custom-ws9,
+#custom-ws10 {
   background: transparent;
   color: @subtext;
   border-radius: 6px;
@@ -43,9 +57,46 @@ window#waybar.top > box {
   font-weight: 600;
   transition: background-color 120ms ease, color 120ms ease;
 }
-#workspaces button:hover { background: @surface1; color: @text; }
-#workspaces button.focused { background: @mauve; color: @mantle; }
-#workspaces button.urgent { background: @red; color: @mantle; }
+#custom-ws1:hover,
+#custom-ws2:hover,
+#custom-ws3:hover,
+#custom-ws4:hover,
+#custom-ws5:hover,
+#custom-ws6:hover,
+#custom-ws7:hover,
+#custom-ws8:hover,
+#custom-ws9:hover,
+#custom-ws10:hover { background: @surface1; color: @text; }
+#custom-ws1.focused,
+#custom-ws2.focused,
+#custom-ws3.focused,
+#custom-ws4.focused,
+#custom-ws5.focused,
+#custom-ws6.focused,
+#custom-ws7.focused,
+#custom-ws8.focused,
+#custom-ws9.focused,
+#custom-ws10.focused { background: @mauve; color: @mantle; }
+#custom-ws1.visible,
+#custom-ws2.visible,
+#custom-ws3.visible,
+#custom-ws4.visible,
+#custom-ws5.visible,
+#custom-ws6.visible,
+#custom-ws7.visible,
+#custom-ws8.visible,
+#custom-ws9.visible,
+#custom-ws10.visible { background: @surface1; color: @text; }
+#custom-ws1.urgent,
+#custom-ws2.urgent,
+#custom-ws3.urgent,
+#custom-ws4.urgent,
+#custom-ws5.urgent,
+#custom-ws6.urgent,
+#custom-ws7.urgent,
+#custom-ws8.urgent,
+#custom-ws9.urgent,
+#custom-ws10.urgent { background: @red; color: @mantle; }
 #custom-add-workspace {
   color: @muted;
   margin: 3px 1px;
