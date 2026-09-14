@@ -911,11 +911,21 @@ void pg_close(void){
     }
     ed=EGL_NO_DISPLAY; es=NULL; ctx=NULL;
     if(ew){ wl_egl_window_destroy(ew); ew=NULL; }
+
+    /* Everything that owns wayland proxies must be torn down while the
+       display is still connected. wl_cursor_theme_destroy() marshals destroy
+       requests for the wl_buffers it made from the shm pool, so running it
+       after wl_display_disconnect() dereferences freed proxies and segfaults
+       the whole host process -- which for a popup hosted in popupd means the
+       daemon dies mid-close, stranding the tray icon it had just lit. */
+    if(ctheme){ wl_cursor_theme_destroy(ctheme); ctheme=NULL; }
+    cursor=NULL;
+    if(cursor_surf){ wl_surface_destroy(cursor_surf); cursor_surf=NULL; }
+
     if(dpy){ wl_display_disconnect(dpy); dpy=NULL; }
     comp=NULL; lshell=NULL; vper=NULL; fsm=NULL; vport=NULL; surf=NULL;
     seat=NULL; ptr=NULL; kbd=NULL; shm=NULL;
-    if(ctheme){ wl_cursor_theme_destroy(ctheme); ctheme=NULL; }
-    cursor=NULL; cursor_surf=NULL; cursor_scale=1; enter_serial=0; lshell_ver=1;
+    cursor_scale=1; enter_serial=0; lshell_ver=1;
     if(xkb_st){ xkb_state_unref(xkb_st); xkb_st=NULL; }
     if(xkb_map){ xkb_keymap_unref(xkb_map); xkb_map=NULL; }
     configured=0; running=1; frame_pending=0; dirty=1;

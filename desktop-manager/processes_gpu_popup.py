@@ -35,6 +35,11 @@ ACTIVE_FILE = (f"{os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')}
                "/waybar-popup-active")
 
 
+def log(message: str) -> None:
+    """Goes to popupd.log alongside popupd's own lines."""
+    print(f"popupgpu: {message}", file=sys.stderr, flush=True)
+
+
 def bar_is_visible() -> bool:
     result = subprocess.run(["swaymsg", "-t", "get_bar_config", BAR_ID, "-r"],
                             capture_output=True, text=True, check=False)
@@ -71,7 +76,13 @@ class ProcessesGpuPopup(Gtk.Window):
     # -- popupd contract -------------------------------------------------
     def show_all(self):
         if self._visible:
+            log("show_all: already visible, ignoring")
             return
+        # Reset the close guard: popupd hands back the same window object if
+        # on_transient_destroyed never cleared the slot, and a stale _closed
+        # would make every later close() a no-op - leaving the tray lit.
+        self._closed = False
+        log("show_all: opening")
         from popup_gpu import GpuPopup
         try:
             self._popup = GpuPopup(POPUP_NAME, BAR_HEIGHT - BAR_OVERLAP,
@@ -101,9 +112,11 @@ class ProcessesGpuPopup(Gtk.Window):
         except OSError:
             active = POPUP_NAME
         if active and active != POPUP_NAME:
+            log(f"watch_bar: active file says {active!r}, closing")
             self.close()
             return False
         if self._bar_tick % 5 == 0 and not bar_is_visible():
+            log("watch_bar: bar hidden, closing")
             self.close()
             return False
         self._bar_tick += 1
@@ -119,12 +132,16 @@ class ProcessesGpuPopup(Gtk.Window):
         lit without us: clear the active file if it still names this popup."""
         try:
             with open(ACTIVE_FILE, encoding="utf-8") as fh:
-                if fh.read().strip() != POPUP_NAME:
-                    return
+                holder = fh.read().strip()
         except OSError:
+            log("release_highlight: active file already gone")
+            return
+        if holder != POPUP_NAME:
+            log(f"release_highlight: active file holds {holder!r}, leaving it")
             return
         try:
             os.remove(ACTIVE_FILE)
+            log("release_highlight: cleared")
         except OSError:
             pass
 
@@ -136,7 +153,9 @@ class ProcessesGpuPopup(Gtk.Window):
         # part-way, destroy() must still run or popupd never learns the popup
         # is gone and the tray icon stays highlighted for good.
         if self._closed:
+            log("close: already closed, ignoring")
             return
+        log("close: tearing down")
         self._closed = True
         self._visible = False
         for attr in ("_timer", "_watch", "_bar_watch"):

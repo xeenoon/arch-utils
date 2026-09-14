@@ -171,6 +171,7 @@ def ensure_window(name: str):
 
 
 def on_transient_destroyed(_win, name: str) -> None:
+    log(f"destroyed {name}")
     windows[name] = None
     # self-closed (Esc, internal close): release the highlight too
     try:
@@ -217,6 +218,7 @@ def sway_bar(state: str) -> None:
 
 
 def set_active(name: str) -> None:
+    log(f"active <- {name}")
     try:
         with open(ACTIVE_FILE, "w", encoding="utf-8") as fh:
             fh.write(name + "\n")
@@ -227,6 +229,7 @@ def set_active(name: str) -> None:
 def clear_active() -> None:
     try:
         os.remove(ACTIVE_FILE)
+        log("active <- (none)")
     except OSError:
         pass
 
@@ -279,6 +282,10 @@ active_timer_id = 0
 current_active = ""
 TOOL_NAMES = ("keepass", "processes", "usb")
 signal_timer_id = 0
+confirm_timer_id = 0
+# Long enough to fold one round of sensor writes into a single signal, short
+# enough that the bar still feels instant.
+SIGNAL_COALESCE_MS = 80
 
 
 def module_json_path(name: str) -> str:
@@ -286,17 +293,38 @@ def module_json_path(name: str) -> str:
 
 
 def signal_waybar() -> bool:
-    global signal_timer_id
+    global signal_timer_id, confirm_timer_id
     signal_timer_id = 0
+    log("signal waybar")
+    subprocess.Popen(["pkill", "-RTMIN+9", "-x", "waybar"],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # waybar re-runs every signal-9 module's `cat` on each signal, and its
+    # custom module drops a refresh while one is already in flight. A burst of
+    # signals therefore leaves some modules rendering their previous output --
+    # which is how a closed popup keeps its highlighted icon. One delayed
+    # confirmation picks up whatever got dropped.
+    if confirm_timer_id == 0:
+        confirm_timer_id = GLib.timeout_add(250, confirm_waybar_signal)
+    return GLib.SOURCE_REMOVE
+
+
+def confirm_waybar_signal() -> bool:
+    global confirm_timer_id
+    confirm_timer_id = 0
     subprocess.Popen(["pkill", "-RTMIN+9", "-x", "waybar"],
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return GLib.SOURCE_REMOVE
 
 
 def schedule_waybar_signal() -> None:
+    """Coalesce a burst of module writes into one signal.
+
+    The window was 10ms, which split a single round of sensor updates into
+    seven separate signals and made waybar re-read all ~23 modules each time.
+    """
     global signal_timer_id
     if signal_timer_id == 0:
-        signal_timer_id = GLib.timeout_add(10, signal_waybar)
+        signal_timer_id = GLib.timeout_add(SIGNAL_COALESCE_MS, signal_waybar)
 
 
 def write_module(name: str, text: str, classes: list) -> None:
@@ -305,14 +333,30 @@ def write_module(name: str, text: str, classes: list) -> None:
         classes = classes + ["active"]
     if module_state[name] == (text, classes):
         return
-    module_state[name] = (text, classes)
     import json
+    path = module_json_path(name)
+    # waybar re-reads these with `cat` whenever it gets RTMIN+9, and the
+    # sensors here write them from their own timers. open(..., "w") truncates
+    # before it writes, so a cat landing mid-write reads an empty or partial
+    # document; waybar parses these as JSON, discards what it cannot read and
+    # keeps rendering the PREVIOUS state. That is how a closed popup leaves
+    # its tray icon highlighted. Rename a complete file into place instead, so
+    # a reader only ever sees the old document or the new one.
+    tmp = f"{path}.{os.getpid()}.tmp"
     try:
-        with open(module_json_path(name), "w", encoding="utf-8") as fh:
-            payload = {"text": text, "class": classes}
-            json.dump(payload, fh)
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"text": text, "class": classes}, fh)
+        os.replace(tmp, path)
     except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
         return
+    # Recorded only once the file really holds it: updating the cache before
+    # the write meant a failed write desynced them permanently, and every
+    # later call returned early on the match without ever fixing the file.
+    module_state[name] = (text, classes)
     schedule_waybar_signal()
 
 
@@ -472,13 +516,19 @@ def on_active_changed() -> bool:
         active = ""
     if active == current_active:
         return GLib.SOURCE_REMOVE
+    log(f"active changed: {current_active!r} -> {active!r}")
     current_active = active
     # rewrite every module: exactly one gains the active class
     for name in MODULE_NAMES:
         text, classes = module_state[name]
-        base = [c for c in classes if c != "active"]
+        was_active = "active" in (classes or [])
+        # `or []` guards the forced ("", None) state a failed write leaves.
+        base = [c for c in (classes or []) if c != "active"]
         module_state[name] = ("", None)  # force rewrite
         write_module(name, text, base)
+        now_active = "active" in (module_state[name][1] or [])
+        if was_active != now_active:
+            log(f"module {name}: active={now_active}")
     return GLib.SOURCE_REMOVE
 
 
@@ -635,6 +685,8 @@ def show_popup(name: str, flash: bool) -> None:
 
 
 def toggle_popup(name: str) -> None:
+    log(f"toggle {name}: visible={popup_is_visible(name)} "
+        f"built={windows[name] is not None}")
     if popup_is_visible(name):
         hide_popup(name, hide_bar=True)
         clear_active()
