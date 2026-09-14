@@ -30,17 +30,17 @@ gi.require_version("GtkLayerShell", "0.1")
 
 from gi.repository import Gdk, GLib, Gtk, GtkLayerShell, Pango
 
+from popup_theme import BAR_HEIGHT, BAR_OVERLAP, center_popup, draw_attached_shell, themed_css
+
 
 ROW_HEIGHT = 28
 ROW_SPACING = 2
 BODY_WIDTH = 306
 BODY_HEIGHT_PAD = 10
 SIDE_INSET = 20
-SHOULDER_H = 22
 OUTER_R = 15
 BOTTOM_R = OUTER_R / 2
 FILLET_R = 10
-BAR_HEIGHT = 30
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 SESSION_SCRIPT = os.path.join(APP_DIR, "sway_session.py")
@@ -62,7 +62,6 @@ SESSION_RESTORE_DISABLED_MESSAGE = (
 
 def session_restore_enabled():
     return os.path.exists(SESSION_RESTORE_FLAG)
-SHELL_R, SHELL_G, SHELL_B = 0x49 / 255.0, 0x4D / 255.0, 0x64 / 255.0
 
 RUNTIME_DIR = os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
 ACTIVE_FILE = f"{RUNTIME_DIR}/waybar-popup-active"
@@ -113,7 +112,7 @@ POWER_ACTIONS = power_actions()
 LIST_HEIGHT = len(POWER_ACTIONS) * ROW_HEIGHT + (len(POWER_ACTIONS) - 1) * ROW_SPACING
 WINDOW_WIDTH = BODY_WIDTH + SIDE_INSET * 2
 STATUS_HEIGHT = 26
-WINDOW_HEIGHT = LIST_HEIGHT + BODY_HEIGHT_PAD + SHOULDER_H
+WINDOW_HEIGHT = LIST_HEIGHT + BODY_HEIGHT_PAD
 
 
 def parse_args():
@@ -306,7 +305,7 @@ class PowerPopup(Gtk.Window):
         self.status_label.hide()
 
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        content.set_margin_top(SHOULDER_H + 6)
+        content.set_margin_top(6)
         content.set_margin_bottom(6)
         content.set_margin_start(SIDE_INSET + 6)
         content.set_margin_end(SIDE_INSET + 6)
@@ -459,50 +458,9 @@ class PowerPopup(Gtk.Window):
 
     # -- shell drawing (shared design with the other popups) ---------------
     def on_shell_draw(self, widget, cr):
-        alloc = widget.get_allocation()
-        w = float(alloc.width)
-        h = float(alloc.height)
+        return draw_attached_shell(cr, float(widget.get_allocated_width()),
+                                   float(widget.get_allocated_height()), inset=24)
 
-        cr.save()
-        cr.set_operator(cairo.OPERATOR_SOURCE)
-        cr.set_source_rgba(0, 0, 0, 0)
-        cr.paint()
-        cr.restore()
-
-        self._path_shell(cr, w, h)
-        cr.set_source_rgba(SHELL_R, SHELL_G, SHELL_B, 1.0)
-        cr.fill_preserve()
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.35)
-        cr.set_line_width(1.0)
-        cr.stroke()
-        return False
-
-    def _path_shell(self, cr, w, h):
-        o_r = float(OUTER_R)
-        btm_r = float(BOTTOM_R)
-        f_r = float(FILLET_R)
-        sh = float(SHOULDER_H)
-        body_left = float(SIDE_INSET)
-        body_right = w - float(SIDE_INSET)
-        height = float(h)
-
-        cr.new_path()
-        cr.move_to(o_r, 0.0)
-        cr.line_to(w - o_r, 0.0)
-        cr.arc(w - o_r, o_r, o_r, -math.pi / 2, 0.0)
-        cr.line_to(w, sh)
-        cr.line_to(body_right + f_r, sh)
-        cr.arc_negative(body_right + f_r, sh + f_r, f_r, -math.pi / 2, math.pi)
-        cr.line_to(body_right, height - btm_r)
-        cr.arc(body_right - btm_r, height - btm_r, btm_r, 0.0, math.pi / 2)
-        cr.line_to(body_left + btm_r, height)
-        cr.arc(body_left + btm_r, height - btm_r, btm_r, math.pi / 2, math.pi)
-        cr.line_to(body_left, sh + f_r)
-        cr.arc_negative(body_left - f_r, sh + f_r, f_r, 0.0, -math.pi / 2)
-        cr.line_to(0.0, sh)
-        cr.line_to(0.0, o_r)
-        cr.arc(o_r, o_r, o_r, math.pi, 3 * math.pi / 2)
-        cr.close_path()
 
     def apply_css(self):
         css = b"""
@@ -517,19 +475,19 @@ class PowerPopup(Gtk.Window):
           padding: 0;
           min-height: 0;
         }
-        .power-row:hover { background: #3a3f52; }
-        .power-row.danger:hover { background: #4a2f38; }
-        .power-row.danger:hover .power-label { color: #f5c9d1; }
-        .power-label { color: #dfe3f0; font: 11px "Adwaita Sans"; }
+        .power-row:hover { background: #45475a; }
+        .power-row.danger:hover { background: #45475a; }
+        .power-row.danger:hover .power-label { color: #f38ba8; }
+        .power-label { color: #cdd6f4; font: 11px "Adwaita Sans"; }
         .power-icon { color: #cdd6f4; }
         .power-status {
-          color: #f5c2c7;
+          color: #f38ba8;
           font: 10px "Adwaita Sans";
           padding: 4px 8px 0 8px;
         }
         """
         provider = Gtk.CssProvider()
-        provider.load_from_data(css)
+        provider.load_from_data(themed_css(css))
         # popupd swaps this provider in/out on show/hide so the popups'
         # screen-global selectors never cross-style each other.
         self.css_provider = provider
@@ -540,12 +498,14 @@ class PowerPopup(Gtk.Window):
         )
 
     def position_window(self):
+        if center_popup(self):
+            return
         # Centred under the bar, same as the volume/brightness/launcher popups.
         rect = get_focused_output_rect()
         if rect:
             ox, oy, ow, _oh = rect
             x = ox + (ow // 2) - (WINDOW_WIDTH // 2)
-            y = oy + BAR_HEIGHT - 10
+            y = oy + BAR_HEIGHT - BAR_OVERLAP
         else:
             x, y = current_pointer_position()
         GtkLayerShell.set_margin(self, GtkLayerShell.Edge.LEFT, max(x, 0))

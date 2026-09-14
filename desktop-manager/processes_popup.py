@@ -3,8 +3,8 @@
 
 Windows Task Manager in spirit — a fixed header (Name / CPU / Memory)
 over a scrollable list sorted by CPU — dressed in the same Mocha popup
-shell as the wifi/usb/bluetooth popups (rounded shoulder, #494D64 body,
-#232634 rows). Hosted inside popupd like the other transient popups.
+shell as the wifi/usb/bluetooth popups (rounded shoulder, #313244 body,
+#1e1e2e rows). Hosted inside popupd like the other transient popups.
 """
 
 from __future__ import annotations
@@ -27,10 +27,11 @@ gi.require_version("GtkLayerShell", "0.1")
 gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, GLib, Gtk, GtkLayerShell, Pango
 
+from popup_theme import BAR_HEIGHT, BAR_OVERLAP, center_popup, draw_attached_shell, themed_css
+
 from process_list import ProcessInfo, ProcessSampler, format_bytes
 
 
-BAR_HEIGHT = 30
 BAR_ID = "mainbar"
 POPUP_NAME = "processes"
 ACTIVE_FILE = f"{os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')}/waybar-popup-active"
@@ -40,9 +41,8 @@ HEADER_HEIGHT = 24
 CORNER_RADIUS = 15
 # The popup tucks up under the bar by this much so its straight top edge
 # meets the bar as one clean line (no stepped shoulder).
-BAR_OVERLAP = 10
 WINDOW_WIDTH = 500
-CONTENT_MARGIN_TOP = BAR_OVERLAP + 8
+CONTENT_MARGIN_TOP = 10
 CONTENT_MARGIN_BOTTOM = 10
 CONTENT_SPACING = 4
 CONTENT_SIDE_MARGIN = 16
@@ -225,52 +225,37 @@ class ProcessesPopup(Gtk.Window):
         return False
 
     def on_draw(self, widget, cr):
-        w, h = float(widget.get_allocated_width()), float(widget.get_allocated_height())
-        cr.set_operator(cairo.OPERATOR_SOURCE)
-        cr.set_source_rgba(0, 0, 0, 0)
-        cr.paint()
-        cr.set_operator(cairo.OPERATOR_OVER)
-        # One straight full-width top edge (it tucks up under the bar), only
-        # the two bottom corners rounded — the popup drops out of the bar as a
-        # single clean line instead of the old stepped shoulder.
-        r = float(CORNER_RADIUS)
-        cr.new_path()
-        cr.move_to(0, 0)
-        cr.line_to(w, 0)
-        cr.line_to(w, h - r)
-        cr.arc(w - r, h - r, r, 0, math.pi / 2)
-        cr.line_to(r, h)
-        cr.arc(r, h - r, r, math.pi / 2, math.pi)
-        cr.close_path()
-        cr.set_source_rgba(0x49 / 255, 0x4D / 255, 0x64 / 255, 1); cr.fill_preserve()
-        cr.set_source_rgba(0, 0, 0, .35); cr.set_line_width(1); cr.stroke()
-        return False
+        return draw_attached_shell(cr, float(widget.get_allocated_width()),
+                                   float(widget.get_allocated_height()), inset=10)
+
 
     def apply_css(self):
         provider = Gtk.CssProvider()
-        provider.load_from_data(b"""
+        provider.load_from_data(themed_css(b"""
         window, .popup-scroller, .popup-scroller viewport { background: transparent; background-image: none; }
         label { color: #cdd6f4; }
-        .proc-header { padding: 0 6px 0 8px; border-bottom: 1px solid #383b4d; }
-        .col-head { color: #96cdfb; font: 600 9px "Adwaita Sans"; }
-        .proc-row { background: #232634; border-radius: 7px; padding: 0 6px 0 8px; }
-        .proc-name { color: #f5f5f5; font: 600 10px "Adwaita Sans"; }
+        .proc-header { padding: 0 6px 0 8px; border-bottom: 1px solid #585b70; }
+        .col-head { color: #89b4fa; font: 600 9px "Adwaita Sans"; }
+        .proc-row { background: #1e1e2e; border-radius: 7px; padding: 0 6px 0 8px; }
+        .proc-name { color: #cdd6f4; font: 600 10px "Adwaita Sans"; }
         .proc-pid { color: #7f849c; font: 9px "Adwaita Mono", monospace; }
         .proc-cpu { color: #cdd6f4; font: 600 10px "Adwaita Mono", monospace; }
         .proc-cpu.busy { color: #f9e2af; }
         .proc-cpu.hot { color: #f38ba8; }
-        .proc-mem { color: #aeb6c8; font: 10px "Adwaita Mono", monospace; }
-        .empty { color: #aeb6c8; font: 600 10px "Adwaita Sans"; }
-        button.end { background: #4c566a; color: #f5f5f5; border-radius: 5px; border: 1px solid transparent; box-shadow: none; padding: 1px 8px; min-height: 18px; font: 600 9px "Adwaita Sans"; }
-        button.end:hover { background: #7d3b48; color: #ffe1e6; }
+        .proc-mem { color: #a6adc8; font: 10px "Adwaita Mono", monospace; }
+        .empty { color: #a6adc8; font: 600 10px "Adwaita Sans"; }
+        button.end { background: #45475a; color: #cdd6f4; border-radius: 5px; border: 1px solid transparent; box-shadow: none; padding: 1px 8px; min-height: 18px; font: 600 9px "Adwaita Sans"; }
+        button.end:hover { background: #f38ba8; color: #181825; }
         button.end:focus, button.end:active { border-color: transparent; box-shadow: none; outline: none; background-image: none; }
         scrollbar slider { min-width: 6px; background: #7f849c; border-radius: 9999px; }
         scrollbar trough { background: transparent; }
-        """)
+        """))
         self.css_provider = provider
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
     def position_window(self):
+        if self.args.center_bar and center_popup(self):
+            return
         rect = focused_output_rect()
         if self.args.center_bar and rect:
             x, y = rect[0] + rect[2] // 2 - WINDOW_WIDTH // 2, rect[1] + BAR_HEIGHT - BAR_OVERLAP

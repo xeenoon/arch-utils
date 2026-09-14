@@ -45,6 +45,8 @@ gi.require_version("Pango", "1.0")
 
 from gi.repository import Gdk, GLib, Gtk, GtkLayerShell, Pango
 
+from popup_theme import BAR_HEIGHT, BAR_OVERLAP, center_popup, draw_attached_shell, themed_css
+
 
 VISIBLE_ROWS = 5
 ROW_HEIGHT = 44
@@ -52,18 +54,15 @@ ROW_SPACING = 6
 BODY_WIDTH = 360
 BODY_HEIGHT_PAD = 12
 SIDE_INSET = 24
-SHOULDER_H = 22
 OUTER_R = 15
 BOTTOM_R = OUTER_R / 2
 FILLET_R = 10
-BAR_HEIGHT = 30
 WINDOW_WIDTH = BODY_WIDTH + SIDE_INSET * 2
-MIN_WINDOW_HEIGHT = ROW_HEIGHT + BODY_HEIGHT_PAD + SHOULDER_H
+MIN_WINDOW_HEIGHT = ROW_HEIGHT + BODY_HEIGHT_PAD
 MAX_LIST_HEIGHT = VISIBLE_ROWS * ROW_HEIGHT + (VISIBLE_ROWS - 1) * ROW_SPACING
 BAR_ID = "mainbar"
 ACTIVE_FILE = f"{os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')}/waybar-popup-active"
 POPUP_NAME = "sandbox"
-SHELL_R, SHELL_G, SHELL_B = 0x49 / 255.0, 0x4D / 255.0, 0x64 / 255.0
 REFRESH_INTERVAL_MS = 1500
 KILL_ICON = "󰆴"
 PAUSE_ICON = "󰏤"
@@ -412,7 +411,7 @@ class SandboxPopup(Gtk.Window):
         self.scroller = scroller
 
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        content.set_margin_top(SHOULDER_H + 6)
+        content.set_margin_top(6)
         content.set_margin_bottom(6)
         content.set_margin_start(SIDE_INSET + 6)
         content.set_margin_end(SIDE_INSET + 6)
@@ -429,7 +428,7 @@ class SandboxPopup(Gtk.Window):
         content.set_valign(Gtk.Align.FILL)
 
         self.shell = Gtk.DrawingArea()
-        self.shell.set_size_request(WINDOW_WIDTH, BODY_HEIGHT_PAD + SHOULDER_H + ROW_HEIGHT)
+        self.shell.set_size_request(WINDOW_WIDTH, BODY_HEIGHT_PAD + ROW_HEIGHT)
         self.shell.connect("draw", self.on_shell_draw)
 
         overlay = Gtk.Overlay()
@@ -450,50 +449,9 @@ class SandboxPopup(Gtk.Window):
             Gtk.main_quit()
 
     def on_shell_draw(self, widget, cr):
-        alloc = widget.get_allocation()
-        w = float(alloc.width)
-        h = float(alloc.height)
+        return draw_attached_shell(cr, float(widget.get_allocated_width()),
+                                   float(widget.get_allocated_height()), inset=24)
 
-        cr.save()
-        cr.set_operator(cairo.OPERATOR_SOURCE)
-        cr.set_source_rgba(0, 0, 0, 0)
-        cr.paint()
-        cr.restore()
-
-        self._path_shell(cr, w, h)
-        cr.set_source_rgba(SHELL_R, SHELL_G, SHELL_B, 1.0)
-        cr.fill_preserve()
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.35)
-        cr.set_line_width(1.0)
-        cr.stroke()
-        return False
-
-    def _path_shell(self, cr, w, h):
-        o_r = float(OUTER_R)
-        btm_r = float(BOTTOM_R)
-        f_r = float(FILLET_R)
-        sh = float(SHOULDER_H)
-        body_left = float(SIDE_INSET)
-        body_right = w - float(SIDE_INSET)
-        height = float(h)
-
-        cr.new_path()
-        cr.move_to(o_r, 0.0)
-        cr.line_to(w - o_r, 0.0)
-        cr.arc(w - o_r, o_r, o_r, -math.pi / 2, 0.0)
-        cr.line_to(w, sh)
-        cr.line_to(body_right + f_r, sh)
-        cr.arc_negative(body_right + f_r, sh + f_r, f_r, -math.pi / 2, math.pi)
-        cr.line_to(body_right, height - btm_r)
-        cr.arc(body_right - btm_r, height - btm_r, btm_r, 0.0, math.pi / 2)
-        cr.line_to(body_left + btm_r, height)
-        cr.arc(body_left + btm_r, height - btm_r, btm_r, math.pi / 2, math.pi)
-        cr.line_to(body_left, sh + f_r)
-        cr.arc_negative(body_left - f_r, sh + f_r, f_r, 0.0, -math.pi / 2)
-        cr.line_to(0.0, sh)
-        cr.line_to(0.0, o_r)
-        cr.arc(o_r, o_r, o_r, math.pi, 3 * math.pi / 2)
-        cr.close_path()
 
     def apply_css(self):
         css = b"""
@@ -506,24 +464,24 @@ class SandboxPopup(Gtk.Window):
           color: #cdd6f4;
         }
         .instance-row {
-          background: #232634;
+          background: #1e1e2e;
           border-radius: 8px;
           padding: 4px 8px;
         }
         .instance-name {
-          color: #f5f5f5;
+          color: #cdd6f4;
           font: 600 11px "Adwaita Sans";
         }
         .meta {
-          color: #aeb6c8;
+          color: #a6adc8;
           font: 10px "Adwaita Sans";
         }
         .vnc-on {
           color: #a6e3a1;
         }
         button {
-          background: #4c566a;
-          color: #f5f5f5;
+          background: #45475a;
+          color: #cdd6f4;
           border-radius: 6px;
           border: 1px solid transparent;
           box-shadow: none;
@@ -533,7 +491,7 @@ class SandboxPopup(Gtk.Window):
           font: 600 10px "Adwaita Sans";
         }
         button:hover {
-          background: #5a657d;
+          background: #585b70;
         }
         button:focus,
         button:focus-visible,
@@ -544,26 +502,26 @@ class SandboxPopup(Gtk.Window):
           background-image: none;
         }
         button.attached-btn {
-          background: #3f5c4a;
-          color: #e8f5e9;
+          background: #45475a;
+          color: #a6e3a1;
         }
         button.kill-btn {
-          background: #5c3f45;
-          color: #f5e0e4;
+          background: #45475a;
+          color: #f38ba8;
           font: 600 12px "Symbols Nerd Font";
           padding: 2px 6px;
         }
         button.kill-btn:hover {
-          background: #74424d;
+          background: #f38ba8;
         }
         button.state-btn {
-          background: #3b5261;
-          color: #d8eef5;
+          background: #45475a;
+          color: #89dceb;
           font: 600 12px "Symbols Nerd Font";
           padding: 2px 6px;
         }
         button.state-btn:hover {
-          background: #476779;
+          background: #585b70;
         }
         label.crashed {
           color: #f38ba8;
@@ -580,7 +538,7 @@ class SandboxPopup(Gtk.Window):
         }
         """
         provider = Gtk.CssProvider()
-        provider.load_from_data(css)
+        provider.load_from_data(themed_css(css))
         # popupd swaps this provider in/out on show/hide so the popups'
         # screen-global selectors (*, label, button...) never cross-style
         # each other inside one process.
@@ -592,12 +550,14 @@ class SandboxPopup(Gtk.Window):
         )
 
     def position_window(self):
+        if self.args.center_bar and center_popup(self):
+            return
         if self.args.center_bar:
             rect = get_focused_output_rect()
             if rect:
                 ox, oy, ow, _oh = rect
                 x = ox + (ow // 2) - (WINDOW_WIDTH // 2)
-                y = oy + BAR_HEIGHT - 10
+                y = oy + BAR_HEIGHT - BAR_OVERLAP
             else:
                 x, y = current_pointer_position()
         else:
@@ -642,7 +602,7 @@ class SandboxPopup(Gtk.Window):
             + max(0, visible_rows - 1) * ROW_SPACING
         )
         list_height = min(MAX_LIST_HEIGHT, rows_height)
-        window_height = list_height + warning_height + BODY_HEIGHT_PAD + SHOULDER_H
+        window_height = list_height + warning_height + BODY_HEIGHT_PAD
         self.scroller.set_min_content_height(list_height)
         self.scroller.set_max_content_height(MAX_LIST_HEIGHT)
         self.scroller.set_size_request(-1, list_height)

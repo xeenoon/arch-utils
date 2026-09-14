@@ -24,10 +24,11 @@ gi.require_version("GtkLayerShell", "0.1")
 gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, GLib, Gtk, GtkLayerShell, Pango
 
+from popup_theme import BAR_HEIGHT, BAR_OVERLAP, center_popup, draw_attached_shell, themed_css
+
 from usb_devices import Device, discover_all
 
 
-BAR_HEIGHT = 30
 BAR_ID = "mainbar"
 POPUP_NAME = "usb"
 ACTIVE_FILE = f"{os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')}/waybar-popup-active"
@@ -35,9 +36,8 @@ ROW_HEIGHT = 34
 ROW_SPACING = 3
 BODY_WIDTH = 510
 SIDE_INSET = 24
-SHOULDER_H = 22
 WINDOW_WIDTH = BODY_WIDTH + SIDE_INSET * 2
-CONTENT_MARGIN_TOP = SHOULDER_H + 6
+CONTENT_MARGIN_TOP = 7
 CONTENT_MARGIN_BOTTOM = 7
 CONTENT_SPACING = 5
 CONTENT_SIDE_MARGIN = SIDE_INSET + 7
@@ -230,50 +230,40 @@ class UsbPopup(Gtk.Window):
             Gtk.main_quit()
 
     def on_draw(self, widget, cr):
-        w, h = float(widget.get_allocated_width()), float(widget.get_allocated_height())
-        cr.set_operator(cairo.OPERATOR_SOURCE)
-        cr.set_source_rgba(0, 0, 0, 0)
-        cr.paint()
-        cr.set_operator(cairo.OPERATOR_OVER)
-        radius, body_left, body_right = 15.0, float(SIDE_INSET), w - SIDE_INSET
-        cr.new_path()
-        cr.move_to(radius, 0); cr.line_to(w - radius, 0); cr.arc(w - radius, radius, radius, -math.pi / 2, 0)
-        cr.line_to(w, SHOULDER_H); cr.line_to(body_right, SHOULDER_H); cr.line_to(body_right, h - 8)
-        cr.arc(body_right - 8, h - 8, 8, 0, math.pi / 2); cr.line_to(body_left + 8, h)
-        cr.arc(body_left + 8, h - 8, 8, math.pi / 2, math.pi); cr.line_to(body_left, SHOULDER_H)
-        cr.line_to(0, SHOULDER_H); cr.line_to(0, radius); cr.arc(radius, radius, radius, math.pi, 3 * math.pi / 2); cr.close_path()
-        cr.set_source_rgba(0x49 / 255, 0x4D / 255, 0x64 / 255, 1); cr.fill_preserve()
-        cr.set_source_rgba(0, 0, 0, .35); cr.set_line_width(1); cr.stroke()
-        return False
+        return draw_attached_shell(cr, float(widget.get_allocated_width()),
+                                   float(widget.get_allocated_height()), inset=24)
+
 
     def apply_css(self):
         provider = Gtk.CssProvider()
-        provider.load_from_data(b"""
+        provider.load_from_data(themed_css(b"""
         window, .popup-scroller, .popup-scroller viewport { background: transparent; background-image: none; }
         label { color: #cdd6f4; }
-        .device-row { background: #232634; border-radius: 7px; padding: 0 6px; }
-        .kind { color: #96cdfb; font: 15px "Symbols Nerd Font"; min-width: 22px; }
-        .device-name { color: #f5f5f5; font: 600 10px "Adwaita Sans"; }
-        .meta { color: #aeb6c8; font: 9px "Adwaita Sans"; }
+        .device-row { background: #1e1e2e; border-radius: 7px; padding: 0 6px; }
+        .kind { color: #89b4fa; font: 15px "Symbols Nerd Font"; min-width: 22px; }
+        .device-name { color: #cdd6f4; font: 600 10px "Adwaita Sans"; }
+        .meta { color: #a6adc8; font: 9px "Adwaita Sans"; }
         .message { color: #f9e2af; font: 600 10px "Adwaita Sans"; padding: 0 3px 2px; }
-        button { background: #4c566a; color: #f5f5f5; border-radius: 5px; border: 1px solid transparent; box-shadow: none; padding: 1px 10px; min-height: 18px; font: 600 10px "Adwaita Sans"; }
-        button:hover { background: #5a657d; }
+        button { background: #45475a; color: #cdd6f4; border-radius: 5px; border: 1px solid transparent; box-shadow: none; padding: 1px 10px; min-height: 18px; font: 600 10px "Adwaita Sans"; }
+        button:hover { background: #585b70; }
         button:focus, button:active { border-color: transparent; box-shadow: none; outline: none; background-image: none; }
-        button.mounted { background: #3f5c4a; color: #e8f5e9; }
-        button.monitor { background: #3b5268; color: #d8e9f7; }
+        button.mounted { background: #45475a; color: #a6e3a1; }
+        button.monitor { background: #45475a; color: #89b4fa; }
         scrollbar slider { min-width: 6px; background: #7f849c; border-radius: 9999px; }
         scrollbar trough { background: transparent; }
-        """)
+        """))
         self.css_provider = provider
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
     def position_window(self):
+        if self.args.center_bar and center_popup(self):
+            return
         rect = focused_output_rect()
         if self.args.center_bar and rect:
-            x, y = rect[0] + rect[2] // 2 - WINDOW_WIDTH // 2, rect[1] + BAR_HEIGHT - 10
+            x, y = rect[0] + rect[2] // 2 - WINDOW_WIDTH // 2, rect[1] + BAR_HEIGHT - BAR_OVERLAP
         else:
             x = self.args.x if self.args.x is not None else 0
-            y = self.args.y if self.args.y is not None else BAR_HEIGHT - 10
+            y = self.args.y if self.args.y is not None else BAR_HEIGHT - BAR_OVERLAP
         GtkLayerShell.set_margin(self, GtkLayerShell.Edge.LEFT, max(0, x))
         GtkLayerShell.set_margin(self, GtkLayerShell.Edge.TOP, max(0, y))
 

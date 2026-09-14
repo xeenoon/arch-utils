@@ -26,22 +26,22 @@ gi.require_version("Pango", "1.0")
 
 from gi.repository import Gdk, GLib, Gtk, GtkLayerShell, Pango
 
+from popup_theme import BAR_HEIGHT, BAR_OVERLAP, center_popup, draw_attached_shell, themed_css
+
 GLib.set_prgname("waybar-launcher")
 
 
 BODY_WIDTH = 360
 BODY_HEIGHT_PAD = 12
 SIDE_INSET = 24
-SHOULDER_H = 22
 OUTER_R = 15
 BOTTOM_R = OUTER_R / 2
 FILLET_R = 10
-BAR_HEIGHT = 30
 WINDOW_WIDTH = BODY_WIDTH + SIDE_INSET * 2
 MIN_CONTENT_HEIGHT = 58
 MAX_CONTENT_HEIGHT = 220
-MIN_WINDOW_HEIGHT = MIN_CONTENT_HEIGHT + BODY_HEIGHT_PAD + SHOULDER_H
-MAX_WINDOW_HEIGHT = MAX_CONTENT_HEIGHT + BODY_HEIGHT_PAD + SHOULDER_H
+MIN_WINDOW_HEIGHT = MIN_CONTENT_HEIGHT + BODY_HEIGHT_PAD
+MAX_WINDOW_HEIGHT = MAX_CONTENT_HEIGHT + BODY_HEIGHT_PAD
 CONTENT_INSET_X = 6
 CONTENT_INSET_Y = 6
 TEXT_INSET_X = 8
@@ -54,7 +54,6 @@ POPUP_NAME = "launcher"
 # WINDOW_TITLE is what waybar's sway/window module shows when focused.
 WINDOW_TITLE = "searchbar"
 DAEMON_PID_FILE = f"{os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')}/launcher-popup-daemon.pid"
-SHELL_R, SHELL_G, SHELL_B = 0x49 / 255.0, 0x4D / 255.0, 0x64 / 255.0
 GOOGLE_SEARCH = "https://www.google.com/search?q="
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 # The session-checkpoint Chromium wrapper is only used when the experimental
@@ -632,7 +631,7 @@ class LauncherPopup(Gtk.Window):
         # content must hug the top of the drawn shell, not float in the
         # middle of the oversized surface.
         content.set_valign(Gtk.Align.START)
-        content.set_margin_top(SHOULDER_H + CONTENT_INSET_Y)
+        content.set_margin_top(CONTENT_INSET_Y)
         content.set_margin_bottom(CONTENT_INSET_Y)
         content.set_margin_start(SIDE_INSET + CONTENT_INSET_X)
         content.set_margin_end(SIDE_INSET + CONTENT_INSET_X)
@@ -669,6 +668,8 @@ class LauncherPopup(Gtk.Window):
             self.start_bar_watch()
 
     def position_window(self):
+        if self.args.center_bar and self.args.x is None and self.args.y is None and center_popup(self):
+            return
         x, y = self.compute_position()
         GtkLayerShell.set_margin(self, GtkLayerShell.Edge.LEFT, max(x, 0))
         GtkLayerShell.set_margin(self, GtkLayerShell.Edge.TOP, max(y, 0))
@@ -754,20 +755,20 @@ class LauncherPopup(Gtk.Window):
         tags = {}
         tags["base"] = self.answer_buffer.create_tag(
             "base",
-            foreground="#ffffff",
+            foreground="#cdd6f4",
             family="Adwaita Mono",
             size_points=TEXT_FONT_PT,
         )
         tags["bold"] = self.answer_buffer.create_tag(
             "bold",
-            foreground="#ffffff",
+            foreground="#cdd6f4",
             family="Adwaita Mono",
             weight=Pango.Weight.BOLD,
             size_points=TEXT_FONT_PT,
         )
         tags["italic"] = self.answer_buffer.create_tag(
             "italic",
-            foreground="#ffffff",
+            foreground="#cdd6f4",
             family="Adwaita Mono",
             style=Pango.Style.ITALIC,
             size_points=TEXT_FONT_PT,
@@ -776,7 +777,7 @@ class LauncherPopup(Gtk.Window):
             "code",
             foreground="#f5e0dc",
             family="Adwaita Mono",
-            paragraph_background="#11131c",
+            paragraph_background="#181825",
             size_points=TEXT_FONT_PT,
         )
         tags["muted"] = self.answer_buffer.create_tag(
@@ -814,93 +815,51 @@ class LauncherPopup(Gtk.Window):
             Gtk.main_quit()
 
     def on_shell_draw(self, widget, cr):
-        alloc = widget.get_allocation()
-        w = float(alloc.width)
+        return draw_attached_shell(cr, float(widget.get_allocated_width()),
+                                   float(self._shell_height), inset=24)
 
-        cr.save()
-        cr.set_operator(cairo.OPERATOR_SOURCE)
-        cr.set_source_rgba(0, 0, 0, 0)
-        cr.paint()
-        cr.restore()
-
-        # Draw at the logical height only; the rest of the fixed-size
-        # surface stays transparent (and click-through via input shape).
-        self._path_shell(cr, w, float(self._shell_height))
-        cr.set_source_rgba(SHELL_R, SHELL_G, SHELL_B, 1.0)
-        cr.fill_preserve()
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.35)
-        cr.set_line_width(1.0)
-        cr.stroke()
-        return False
-
-    def _path_shell(self, cr, w, h):
-        o_r = float(OUTER_R)
-        btm_r = float(BOTTOM_R)
-        f_r = float(FILLET_R)
-        sh = float(SHOULDER_H)
-        body_left = float(SIDE_INSET)
-        body_right = w - float(SIDE_INSET)
-        height = float(h)
-
-        cr.new_path()
-        cr.move_to(o_r, 0.0)
-        cr.line_to(w - o_r, 0.0)
-        cr.arc(w - o_r, o_r, o_r, -math.pi / 2, 0.0)
-        cr.line_to(w, sh)
-        cr.line_to(body_right + f_r, sh)
-        cr.arc_negative(body_right + f_r, sh + f_r, f_r, -math.pi / 2, math.pi)
-        cr.line_to(body_right, height - btm_r)
-        cr.arc(body_right - btm_r, height - btm_r, btm_r, 0.0, math.pi / 2)
-        cr.line_to(body_left + btm_r, height)
-        cr.arc(body_left + btm_r, height - btm_r, btm_r, math.pi / 2, math.pi)
-        cr.line_to(body_left, sh + f_r)
-        cr.arc_negative(body_left - f_r, sh + f_r, f_r, 0.0, -math.pi / 2)
-        cr.line_to(0.0, sh)
-        cr.line_to(0.0, o_r)
-        cr.arc(o_r, o_r, o_r, math.pi, 3 * math.pi / 2)
-        cr.close_path()
 
     def apply_css(self):
         css = b"""
         * {
             font-family: "Ubuntu";
-            color: #d9e0ee;
+            color: #cdd6f4;
         }
         textview, textview text, #launcher-input, #launcher-input text {
             background: transparent;
-            color: #ffffff;
+            color: #cdd6f4;
             font-size: 8.5pt;
         }
         textview, #launcher-input {
-            caret-color: #ffffff;
-            -GtkWidget-cursor-color: #ffffff;
-            -GtkWidget-secondary-cursor-color: #ffffff;
+            caret-color: #cdd6f4;
+            -GtkWidget-cursor-color: #cdd6f4;
+            -GtkWidget-secondary-cursor-color: #cdd6f4;
         }
         #launcher-input text {
-            caret-color: #ffffff;
-            -GtkWidget-cursor-color: #ffffff;
-            -GtkWidget-secondary-cursor-color: #ffffff;
+            caret-color: #cdd6f4;
+            -GtkWidget-cursor-color: #cdd6f4;
+            -GtkWidget-secondary-cursor-color: #cdd6f4;
         }
         #answer-view, #answer-view text {
             background: transparent;
-            color: #ffffff;
+            color: #cdd6f4;
             font-size: 8.5pt;
         }
         #answer-view, #answer-view text {
-            caret-color: #ffffff;
-            -GtkWidget-cursor-color: #ffffff;
-            -GtkWidget-secondary-cursor-color: #ffffff;
+            caret-color: #cdd6f4;
+            -GtkWidget-cursor-color: #cdd6f4;
+            -GtkWidget-secondary-cursor-color: #cdd6f4;
         }
         #answer-label {
             font-size: 8.5pt;
-            color: #ffffff;
+            color: #cdd6f4;
         }
         #status-label {
             font-size: 8.5pt;
             color: #bac2de;
         }
         scrolledwindow.popup-scroller {
-            background: #1f2230;
+            background: #1e1e2e;
             border-radius: 12px;
             padding: 0;
         }
@@ -917,7 +876,7 @@ class LauncherPopup(Gtk.Window):
         }
         """
         provider = Gtk.CssProvider()
-        provider.load_from_data(css)
+        provider.load_from_data(themed_css(css))
         # popupd swaps this provider in/out on show/hide so the popups'
         # screen-global selectors (*, label, button...) never cross-style
         # each other inside one process.
@@ -936,7 +895,7 @@ class LauncherPopup(Gtk.Window):
             if rect:
                 ox, oy, ow, _oh = rect
                 x = ox + (ow - WINDOW_WIDTH) // 2
-                y = oy + BAR_HEIGHT - 10
+                y = oy + BAR_HEIGHT - BAR_OVERLAP
             else:
                 px, py = current_pointer_position()
                 x = px - WINDOW_WIDTH // 2
@@ -971,7 +930,7 @@ class LauncherPopup(Gtk.Window):
         # __init__): only the drawn shell height and the input region change.
         target = self.measure_visible_child_height()
         content_height = max(MIN_CONTENT_HEIGHT, min(MAX_CONTENT_HEIGHT, target))
-        window_height = content_height + BODY_HEIGHT_PAD + SHOULDER_H
+        window_height = content_height + BODY_HEIGHT_PAD
         set_scroller_content_height(self.scroller, content_height)
         # AUTOMATIC in both modes: the search input can also outgrow
         # MAX_CONTENT_HEIGHT (long/many-line query), and it must scroll rather

@@ -1,170 +1,163 @@
 [
-{
-  "id": "mainbar",
-  "ipc": true,
-  "layer": "overlay",
-  "position": "top",
-  "exclusive": false,
-  "passthrough": false,
-  "height": 30,
-  "spacing": 0,
-
-  "modules-left": [],
-  "modules-center": ["sway/workspaces", "custom/add-workspace", "custom/focused-window", "group/tray"],
-
-  "group/tray": {
-    "orientation": "inherit",
-    "modules": ["custom/keepass", "custom/launcher", "custom/sandbox", "custom/processes", "custom/bluetooth", "custom/usb", "custom/wifi", "custom/volume", "custom/brightness", "custom/battery", "custom/power"]
-  },
-  "modules-right": [],
-
-  "sway/workspaces": {
-    "disable-scroll": true,
-    "all-outputs": true,
-    "format": "{icon}",
-    "format-icons": {
-      "0:__ytmcli": ""
+  {
+    "id": "mainbar",
+    "ipc": true,
+    "layer": "overlay",
+    "position": "top",
+    "exclusive": false,
+    "passthrough": false,
+    "height": 36,
+    "spacing": 0,
+    "modules-left": [
+      "sway/workspaces",
+      "custom/add-workspace"
+    ],
+    "modules-center": [
+      "custom/focused-window"
+    ],
+    "modules-right": [
+      "custom/tools",
+      "custom/sandbox",
+      "custom/bluetooth",
+      "custom/usb-connected",
+      "custom/wifi",
+      "custom/volume",
+      "custom/battery",
+      "custom/power"
+    ],
+    "sway/workspaces": {
+      "disable-scroll": true,
+      "all-outputs": true,
+      "format": "{icon}",
+      "format-icons": {
+        "0:__ytmcli": "󰎆"
+      },
+      "persistent-workspaces": {
+        "0:__ytmcli": []
+      }
     },
-    "persistent-workspaces": {
-      "0:__ytmcli": []
+    "custom/add-workspace": {
+      "format": "+",
+      "on-click": "python3 __REPO_DIR__/new_workspace.py",
+      "tooltip": false
+    },
+    "custom/focused-window": {
+      "exec": "python3 __REPO_DIR__/focused_window_stream.py",
+      "max-length": 22,
+      "restart-interval": 3,
+      "tooltip": false,
+      "align": 0.5
+    },
+    "custom/sandbox": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-sandbox.json",
+      "exec-if": "test \"$(id -un)\" != sandbox",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "__REPO_DIR__/popupctl toggle sandbox",
+      "tooltip": true,
+      "tooltip-format": "Sandboxes"
+    },
+    "custom/battery": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-battery.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "__REPO_DIR__/popupctl toggle battery",
+      "tooltip": true,
+      "tooltip-format": "Battery · scroll to adjust brightness · right-click for brightness",
+      "on-scroll-up": "__REPO_DIR__/popupctl adjust brightness up",
+      "on-scroll-down": "__REPO_DIR__/popupctl adjust brightness down",
+      "smooth-scrolling-threshold": 1,
+      "on-click-right": "__REPO_DIR__/popupctl toggle brightness"
+    },
+    "custom/bluetooth": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-bluetooth.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "__REPO_DIR__/popupctl toggle bluetooth",
+      "tooltip": true,
+      "tooltip-format": "Bluetooth"
+    },
+    "custom/wifi": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-wifi.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "__REPO_DIR__/popupctl toggle wifi",
+      "tooltip": true,
+      "tooltip-format": "WiFi"
+    },
+    "custom/volume": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-volume.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "__REPO_DIR__/popupctl toggle volume",
+      "tooltip": true,
+      "tooltip-format": "Sound · scroll to adjust volume · middle-click to mute",
+      "on-scroll-up": "__REPO_DIR__/popupctl adjust volume up",
+      "on-scroll-down": "__REPO_DIR__/popupctl adjust volume down",
+      "smooth-scrolling-threshold": 1,
+      "on-click-middle": "__REPO_DIR__/popupctl adjust volume mute"
+    },
+    "custom/power": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-power.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "__REPO_DIR__/popupctl toggle power",
+      "tooltip": true,
+      "tooltip-format": "Power"
+    },
+    "custom/tools": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-tools.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "__REPO_DIR__/popupctl tool",
+      "tooltip": true,
+      "on-click-right": "__REPO_DIR__/popupctl toggle tools"
+    },
+    "custom/usb-connected": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-usb-connected.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "__REPO_DIR__/popupctl toggle usb",
+      "tooltip": true,
+      "tooltip-format": "Usb connected · click to manage"
+    },
+    "width": 860,
+    "fixed-center": true
+  },
+  {
+    "id": "bottombar",
+    "name": "bottombar",
+    "ipc": true,
+    "layer": "overlay",
+    "position": "bottom",
+    "exclusive": false,
+    "passthrough": false,
+    "height": 30,
+    "spacing": 0,
+    "modules-left": [],
+    "modules-center": [],
+    "modules-right": [
+      "clock"
+    ],
+    "clock": {
+      "format": "{:%a, %d %b  <span foreground='#7f849c'>│</span>  <span foreground='#cdd6f4' weight='bold'>%H:%M</span>}",
+      "tooltip": false
     }
-  },
-
-  "custom/add-workspace": {
-    "format": "+",
-    "on-click": "python3 __REPO_DIR__/new_workspace.py",
-    "tooltip": false
-  },
-
-  "custom/focused-window": {
-    "exec": "python3 __REPO_DIR__/focused_window_stream.py",
-    "max-length": 24,
-    "restart-interval": 3,
-    "tooltip": false
-  },
-
-  "custom/sandbox": {
-    "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-sandbox.json",
-    "exec-if": "test \"$(id -un)\" != sandbox",
-    "return-type": "json",
-    "interval": "once",
-    "signal": 9,
-    "format": "{}",
-    "on-click": "__REPO_DIR__/popupctl toggle sandbox",
-    "tooltip": false
-  },
-
-  "custom/battery": {
-    "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-battery.json",
-    "return-type": "json",
-    "interval": "once",
-    "signal": 9,
-    "format": "{}",
-    "on-click": "__REPO_DIR__/popupctl toggle battery",
-    "tooltip": false
-  },
-
-  "custom/processes": {
-    "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-processes.json",
-    "return-type": "json",
-    "interval": "once",
-    "signal": 9,
-    "format": "{}",
-    "on-click": "__REPO_DIR__/popupctl toggle processes",
-    "tooltip": false
-  },
-
-  "custom/keepass": {
-    "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-keepass.json",
-    "return-type": "json",
-    "interval": "once",
-    "signal": 9,
-    "format": "{}",
-    "on-click": "__REPO_DIR__/popupctl toggle keepass",
-    "tooltip": false
-  },
-  "custom/launcher": {
-    "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-launcher.json",
-    "return-type": "json",
-    "interval": "once",
-    "signal": 9,
-    "format": "{}",
-    "on-click": "__REPO_DIR__/popupctl toggle launcher",
-    "tooltip": false
-  },
-  "custom/bluetooth": {
-    "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-bluetooth.json",
-    "return-type": "json",
-    "interval": "once",
-    "signal": 9,
-    "format": "{}",
-    "on-click": "__REPO_DIR__/popupctl toggle bluetooth",
-    "tooltip": false
-  },
-  "custom/usb": {
-    "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-usb.json",
-    "return-type": "json",
-    "interval": "once",
-    "signal": 9,
-    "format": "{}",
-    "on-click": "__REPO_DIR__/popupctl toggle usb",
-    "tooltip": false
-  },
-  "custom/wifi": {
-    "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-wifi.json",
-    "return-type": "json",
-    "interval": "once",
-    "signal": 9,
-    "format": "{}",
-    "on-click": "__REPO_DIR__/popupctl toggle wifi",
-    "tooltip": false
-  },
-  "custom/volume": {
-    "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-volume.json",
-    "return-type": "json",
-    "interval": "once",
-    "signal": 9,
-    "format": "{}",
-    "on-click": "__REPO_DIR__/popupctl toggle volume",
-    "tooltip": false
-  },
-  "custom/brightness": {
-    "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-brightness.json",
-    "return-type": "json",
-    "interval": "once",
-    "signal": 9,
-    "format": "{}",
-    "on-click": "__REPO_DIR__/popupctl toggle brightness",
-    "tooltip": false
-  },
-  "custom/power": {
-    "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-power.json",
-    "return-type": "json",
-    "interval": "once",
-    "signal": 9,
-    "format": "{}",
-    "on-click": "__REPO_DIR__/popupctl toggle power",
-    "tooltip": false
   }
-},
-{
-  "id": "bottombar",
-  "name": "bottombar",
-  "ipc": true,
-  "layer": "overlay",
-  "position": "bottom",
-  "exclusive": false,
-  "passthrough": false,
-  "height": 30,
-  "spacing": 0,
-
-  "modules-left": [],
-  "modules-center": [],
-  "modules-right": ["clock"],
-
-  "clock": {
-    "format": "{:%a  %Y-%m-%d  %H:%M}",
-    "tooltip": false
-  }
-}
 ]

@@ -38,6 +38,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 
@@ -56,10 +57,13 @@ METRICS_PATH = os.environ.get("POPUPD_METRICS", "")
 
 POPUP_NAMES = ("launcher", "keepass", "volume", "brightness", "wifi",
                "bluetooth", "usb", "battery", "power", "sandbox",
-               "processes")
+               "processes", "overview", "tools")
 PREBUILT = ("launcher", "volume", "brightness", "power")
 TRANSIENT = ("wifi", "bluetooth", "usb", "battery", "keepass", "sandbox",
-             "processes")
+             "processes", "overview", "tools")
+# Transients that are not *bar* popups: they cover the screen on their
+# own layer and must not drag the bar in and out on open/close.
+BAR_INDEPENDENT = ("overview",)
 ENABLE_WALLPAPER = True
 
 
@@ -128,6 +132,12 @@ def build_window(name: str):
     elif name == "processes":
         import processes_popup
         win = processes_popup.ProcessesPopup(args)
+    elif name == "tools":
+        import tools_popup
+        win = tools_popup.ToolsPopup(args, select_tool)
+    elif name == "overview":
+        import overview_popup
+        win = overview_popup.OverviewPopup(args)
     else:
         raise ValueError(f"unknown popup: {name}")
 
@@ -222,7 +232,8 @@ def clear_active() -> None:
 # ---------------------------------------------------------------------------
 
 MODULE_NAMES = ("launcher", "keepass", "bluetooth", "usb", "wifi", "volume",
-                "brightness", "battery", "power", "sandbox", "processes")
+                "brightness", "battery", "power", "sandbox", "processes",
+                "bluetooth-connected", "usb-connected", "tools")
 # literal glyphs (copied from the old waybar config) — codepoint
 # escapes already caused one wrong-icon bug
 MODULE_ICON = {
@@ -244,10 +255,11 @@ ETHERNET_ICON = "󰈀"
 WIFI_WEAK_PERCENT = 40  # below this link quality, class "weak"
 SENSOR_INTERVAL_MS = 30000
 
-module_state = {name: ("", []) for name in MODULE_NAMES}
+module_state = {name: (None, []) for name in MODULE_NAMES}
 active_monitor = None
 active_timer_id = 0
 current_active = ""
+TOOL_NAMES = ("keepass", "processes", "usb")
 signal_timer_id = 0
 
 
@@ -270,7 +282,8 @@ def schedule_waybar_signal() -> None:
 
 
 def write_module(name: str, text: str, classes: list) -> None:
-    if current_active == name:
+    active_target = name.removesuffix("-connected")
+    if current_active == active_target or (name == "tools" and current_active in TOOL_NAMES):
         classes = classes + ["active"]
     if module_state[name] == (text, classes):
         return
@@ -278,7 +291,12 @@ def write_module(name: str, text: str, classes: list) -> None:
     import json
     try:
         with open(module_json_path(name), "w", encoding="utf-8") as fh:
-            json.dump({"text": text, "class": classes}, fh)
+            payload = {"text": text, "class": classes}
+            if name == "tools":
+                title = {"keepass": "KeePass", "processes": "Processes", "usb": "USB devices"}.get(current_active, "Tools")
+                payload["tooltip"] = (title + " · click to close · right-click for tools"
+                                      if current_active in TOOL_NAMES else "Tools · click to choose")
+            json.dump(payload, fh)
     except OSError:
         return
     schedule_waybar_signal()
@@ -358,10 +376,54 @@ def refresh_sensors() -> bool:
     return GLib.SOURCE_CONTINUE
 
 
+# Peripheral probing runs off the GTK thread. Only publish from the main loop.
+peripheral_refresh_running = False
+
+
+def publish_peripherals(bluetooth: bool, usb: bool) -> bool:
+    global peripheral_refresh_running
+    for name, connected in (("bluetooth", bluetooth), ("usb", usb)):
+        write_module(name + "-connected", MODULE_ICON[name] if connected else "", [])
+    peripheral_refresh_running = False
+    return GLib.SOURCE_REMOVE
+
+
+def refresh_peripherals() -> bool:
+    global peripheral_refresh_running
+    if not peripheral_refresh_running:
+        peripheral_refresh_running = True
+
+        def probe():
+            from waybar_devices import bluetooth_connected, external_usb_connected
+            try:
+                bluetooth, usb = bluetooth_connected(), external_usb_connected()
+            except Exception as exc:
+                log(f"peripheral probe failed: {exc}")
+                bluetooth, usb = False, False
+            GLib.idle_add(publish_peripherals, bluetooth, usb)
+
+        threading.Thread(target=probe, daemon=True).start()
+    return GLib.SOURCE_CONTINUE
+
+
 def refresh_all_modules() -> None:
     for name, icon in MODULE_ICON.items():
         write_module(name, icon, [])
     refresh_sensors()
+    refresh_tool_slot()
+    publish_peripherals(False, False)
+    refresh_peripherals()
+
+
+def refresh_tool_slot() -> None:
+    icon = MODULE_ICON[current_active] if current_active in TOOL_NAMES else "󰦬"
+    write_module("tools", icon, [])
+
+
+def select_tool(name: str) -> None:
+    if name not in TOOL_NAMES:
+        return
+    show_popup(name, flash=False)
 
 
 def on_active_changed() -> bool:
@@ -377,10 +439,13 @@ def on_active_changed() -> bool:
     current_active = active
     # rewrite every module: exactly one gains the active class
     for name in MODULE_NAMES:
+        if name == "tools":
+            continue
         text, classes = module_state[name]
         base = [c for c in classes if c != "active"]
         module_state[name] = ("", None)  # force rewrite
         write_module(name, text, base)
+    refresh_tool_slot()
     return GLib.SOURCE_REMOVE
 
 
@@ -394,10 +459,37 @@ def start_module_feed() -> None:
     global active_monitor
     refresh_all_modules()
     GLib.timeout_add(SENSOR_INTERVAL_MS, refresh_sensors)
+    GLib.timeout_add(2000, refresh_peripherals)
     gfile = Gio.File.new_for_path(ACTIVE_FILE)
     active_monitor = gfile.monitor(Gio.FileMonitorFlags.NONE, None)
     active_monitor.connect("changed", schedule_active_update)
     schedule_active_update()
+
+
+# ---------------------------------------------------------------------------
+# workspace previews: the overview ($mod+Tab) shows every workspace at
+# once, but sway only renders the visible one, so there is nothing to
+# screenshot on the workspaces you are not looking at. popupd keeps a
+# thumbnail of each workspace recaptured while it is on screen; by the
+# time you switch away, the cache already holds its last frame.
+#
+# It lives here because popupd is the one resident process that already
+# knows when a popup is covering the screen (a shot taken then would
+# have the popup baked into it).
+# ---------------------------------------------------------------------------
+
+shot_watcher = None
+
+
+def start_shot_watcher() -> None:
+    global shot_watcher
+    try:
+        import workspace_shots
+        shot_watcher = workspace_shots.ShotWatcher()
+        shot_watcher.start()
+        log("workspace previews watching")
+    except Exception as exc:  # no sway, no grim — the overview degrades
+        log(f"workspace previews unavailable: {exc}")
 
 
 # ---------------------------------------------------------------------------
@@ -429,7 +521,7 @@ def hide_popup(name: str, hide_bar: bool) -> None:
             win.hide_signal()
     else:
         win.close()  # destroy; on_transient_destroyed clears the slot
-        if hide_bar:
+        if hide_bar and name not in BAR_INDEPENDENT:
             sway_bar("hide")
 
 
@@ -447,7 +539,7 @@ def show_popup(name: str, flash: bool) -> None:
     # a hidden bar closes the popup. The first build is slow enough (module
     # imports) to mask that race; rebuilds are ~30ms and lose it -- the
     # popup then only ever appears on its first open.
-    if name in TRANSIENT:
+    if name in TRANSIENT and name not in BAR_INDEPENDENT:
         sway_bar("show")
     win = ensure_window(name)
     install_css(win)
@@ -510,7 +602,11 @@ def handle_command(line: str) -> None:
         log(f"unknown popup {name!r} in {line!r}")
         return
 
-    if verb == "toggle" and name:
+    if verb == "tool" and not name:
+        toggle_popup(current_active if current_active in TOOL_NAMES else "tools")
+    elif verb == "select-tool" and name:
+        select_tool(name)
+    elif verb == "toggle" and name:
         toggle_popup(name)
     elif verb == "flash" and name in ("volume", "brightness"):
         show_popup(name, flash=True)
@@ -602,6 +698,7 @@ def main() -> int:
         log("wallpaper up")
 
     start_module_feed()
+    start_shot_watcher()
 
     with open(PID_FILE, "w", encoding="utf-8") as fh:
         fh.write(f"{os.getpid()}\n")

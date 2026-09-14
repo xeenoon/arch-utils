@@ -80,6 +80,9 @@ input type:touchpad {
     bindsym --no-repeat $mod+space exec __REPO_DIR__/popupctl toggle launcher
     bindsym --no-repeat $mod+v exec python3 __REPO_DIR__/clipboard/clipboard_popup.py toggle
 
+    # Overview: every window on every workspace, as a grid of previews
+    bindsym --no-repeat $mod+Tab exec __REPO_DIR__/popupctl toggle overview
+
     # Lock screen
     bindsym $mod+l exec swaylock -f
     exec_always sh -c 'pkill -x swayidle; ~/.local/bin/swayidle-lock'

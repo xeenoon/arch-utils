@@ -19,6 +19,8 @@ gi.require_version("Pango", "1.0")
 
 from gi.repository import Gdk, GLib, Gtk, GtkLayerShell, Pango
 
+from popup_theme import BAR_HEIGHT, BAR_OVERLAP, center_popup, draw_attached_shell, themed_css
+
 
 VISIBLE_ROWS = 5
 PANEL_LIST_ROWS = 3     # rows kept visible while the credential panel is open
@@ -27,28 +29,24 @@ ROW_SPACING = 6
 BODY_WIDTH = 310
 BODY_HEIGHT_PAD = 12
 SIDE_INSET = 24         # width of the shoulder tab on each side of the main body
-SHOULDER_H = 22         # height of the shoulder tab (matches waybar module band)
 OUTER_R = 15            # rounded outer corner radius of the shoulder tabs
 BOTTOM_R = OUTER_R / 2  # sharper radius for the main body's bottom corners
 FILLET_R = 10           # inward-angling concave fillet where shoulder meets body
-BAR_HEIGHT = 30         # waybar height in px — popup top sits flush against this
 WINDOW_WIDTH = BODY_WIDTH + SIDE_INSET * 2
 WINDOW_HEIGHT = (
     VISIBLE_ROWS * ROW_HEIGHT
     + (VISIBLE_ROWS - 1) * ROW_SPACING
     + BODY_HEIGHT_PAD
-    + SHOULDER_H
 )
 # Initial (collapsed) size — the window opens at one-row height so the first
 # rendered frame matches its final size while data loads. Growing to the
 # actual count via resize_to_rows is much less jarring than showing at full
 # height and shrinking.
-MIN_WINDOW_HEIGHT = ROW_HEIGHT + BODY_HEIGHT_PAD + SHOULDER_H
+MIN_WINDOW_HEIGHT = ROW_HEIGHT + BODY_HEIGHT_PAD
 MAX_LIST_HEIGHT = VISIBLE_ROWS * ROW_HEIGHT + (VISIBLE_ROWS - 1) * ROW_SPACING
 BAR_ID = "mainbar"
 ACTIVE_FILE = f"{os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')}/waybar-popup-active"
 POPUP_NAME = "wifi"
-SHELL_R, SHELL_G, SHELL_B = 0x49 / 255.0, 0x4D / 255.0, 0x64 / 255.0
 
 
 class ScanCancelled(Exception):
@@ -494,7 +492,7 @@ class WifiPopup(Gtk.Window):
         self.cred_panel.set_no_show_all(True)
 
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        content.set_margin_top(SHOULDER_H + 6)
+        content.set_margin_top(6)
         content.set_margin_bottom(6)
         content.set_margin_start(SIDE_INSET + 6)
         content.set_margin_end(SIDE_INSET + 6)
@@ -504,7 +502,7 @@ class WifiPopup(Gtk.Window):
         content.set_valign(Gtk.Align.FILL)
 
         self.shell = Gtk.DrawingArea()
-        self.shell.set_size_request(WINDOW_WIDTH, BODY_HEIGHT_PAD + SHOULDER_H + ROW_HEIGHT)
+        self.shell.set_size_request(WINDOW_WIDTH, BODY_HEIGHT_PAD + ROW_HEIGHT)
         self.shell.connect("draw", self.on_shell_draw)
 
         overlay = Gtk.Overlay()
@@ -533,68 +531,9 @@ class WifiPopup(Gtk.Window):
             Gtk.main_quit()
 
     def on_shell_draw(self, widget, cr):
-        alloc = widget.get_allocation()
-        w = float(alloc.width)
-        h = float(alloc.height)
+        return draw_attached_shell(cr, float(widget.get_allocated_width()),
+                                   float(widget.get_allocated_height()), inset=24)
 
-        cr.save()
-        cr.set_operator(cairo.OPERATOR_SOURCE)
-        cr.set_source_rgba(0, 0, 0, 0)
-        cr.paint()
-        cr.restore()
-
-        self._path_shell(cr, w, h)
-        cr.set_source_rgba(SHELL_R, SHELL_G, SHELL_B, 1.0)
-        cr.fill_preserve()
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.35)
-        cr.set_line_width(1.0)
-        cr.stroke()
-        return False
-
-    def _path_shell(self, cr, w, h):
-        # Popup outline: main dropdown body (full window height, inset by
-        # SIDE_INSET on each side) plus two shoulder tabs at the top-outer
-        # corners. Tabs have rounded top-outer corners; where each tab
-        # meets the body, an inward-angling concave fillet smooths the
-        # inner corner.
-        oR = float(OUTER_R)
-        btmR = float(BOTTOM_R)
-        fR = float(FILLET_R)
-        sh = float(SHOULDER_H)
-        bL = float(SIDE_INSET)               # left side of main body
-        bR = w - float(SIDE_INSET)           # right side of main body
-        H = float(h)
-        W = float(w)
-
-        cr.new_path()
-        # top edge (crosses full popup width, includes both shoulders)
-        cr.move_to(oR, 0.0)
-        cr.line_to(W - oR, 0.0)
-        # top-right rounded outer corner
-        cr.arc(W - oR, oR, oR, -math.pi / 2, 0.0)
-        # right side of right shoulder
-        cr.line_to(W, sh)
-        # bottom of right shoulder up to the inward fillet
-        cr.line_to(bR + fR, sh)
-        # inward-angling concave fillet where right shoulder meets body
-        cr.arc_negative(bR + fR, sh + fR, fR, -math.pi / 2, math.pi)
-        # right side and rounded bottom-right corner of the main body
-        cr.line_to(bR, H - btmR)
-        cr.arc(bR - btmR, H - btmR, btmR, 0.0, math.pi / 2)
-        # bottom edge and rounded bottom-left corner of the main body
-        cr.line_to(bL + btmR, H)
-        cr.arc(bL + btmR, H - btmR, btmR, math.pi / 2, math.pi)
-        # left side of main body
-        cr.line_to(bL, sh + fR)
-        # inward-angling concave fillet where left shoulder meets body
-        cr.arc_negative(bL - fR, sh + fR, fR, 0.0, -math.pi / 2)
-        # bottom of left shoulder
-        cr.line_to(0.0, sh)
-        # left side of left shoulder
-        cr.line_to(0.0, oR)
-        # top-left rounded outer corner
-        cr.arc(oR, oR, oR, math.pi, 3 * math.pi / 2)
-        cr.close_path()
 
     def apply_css(self):
         css = b"""
@@ -607,16 +546,16 @@ class WifiPopup(Gtk.Window):
           color: #cdd6f4;
         }
         .network-row {
-          background: #232634;
+          background: #1e1e2e;
           border-radius: 8px;
           padding: 4px 8px;
         }
         .ssid {
-          color: #f5f5f5;
+          color: #cdd6f4;
           font: 600 11px "Adwaita Sans";
         }
         .meta {
-          color: #aeb6c8;
+          color: #a6adc8;
           font: 10px "Adwaita Sans";
         }
         .connected {
@@ -633,17 +572,17 @@ class WifiPopup(Gtk.Window):
           padding: 8px 2px 2px 2px;
         }
         .cred-title {
-          color: #f5f5f5;
+          color: #cdd6f4;
           font: 600 11px "Adwaita Sans";
         }
         .cred-label {
-          color: #aeb6c8;
+          color: #a6adc8;
           font: 600 10px "Adwaita Sans";
           margin-left: 2px;
         }
         button {
-          background: #4c566a;
-          color: #f5f5f5;
+          background: #45475a;
+          color: #cdd6f4;
           border-radius: 6px;
           border: 1px solid transparent;
           box-shadow: none;
@@ -653,7 +592,7 @@ class WifiPopup(Gtk.Window):
           font: 600 10px "Adwaita Sans";
         }
         button:hover {
-          background: #5a657d;
+          background: #585b70;
         }
         button:focus,
         button:focus-visible,
@@ -664,11 +603,11 @@ class WifiPopup(Gtk.Window):
           background-image: none;
         }
         button.connected-btn {
-          background: #3f5c4a;
-          color: #e8f5e9;
+          background: #45475a;
+          color: #a6e3a1;
         }
         button.secondary {
-          background: #3b4252;
+          background: #45475a;
           color: #cdd6f4;
         }
         scrollbar slider {
@@ -677,7 +616,7 @@ class WifiPopup(Gtk.Window):
         }
         """
         provider = Gtk.CssProvider()
-        provider.load_from_data(css)
+        provider.load_from_data(themed_css(css))
         # popupd swaps this provider in/out on show/hide so the popups'
         # screen-global selectors (*, label, button...) never cross-style
         # each other inside one process.
@@ -689,6 +628,8 @@ class WifiPopup(Gtk.Window):
         )
 
     def position_window(self):
+        if self.args.center_bar and center_popup(self):
+            return
         if self.args.center_bar:
             rect = get_focused_output_rect()
             if rect:
@@ -696,7 +637,7 @@ class WifiPopup(Gtk.Window):
                 x = ox + (ow // 2) - (WINDOW_WIDTH // 2)
                 # Shoulder tabs tuck 10px under the waybar so the
                 # fillet's inward curve meets the bar edge.
-                y = oy + BAR_HEIGHT - 10
+                y = oy + BAR_HEIGHT - BAR_OVERLAP
             else:
                 x, y = current_pointer_position()
         else:
@@ -752,7 +693,7 @@ class WifiPopup(Gtk.Window):
 
     def _apply_size(self, list_height: int, extra: int = 0):
         list_height = min(MAX_LIST_HEIGHT, list_height)
-        window_height = list_height + BODY_HEIGHT_PAD + SHOULDER_H + extra
+        window_height = list_height + BODY_HEIGHT_PAD + extra
         self.scroller.set_min_content_height(list_height)
         self.scroller.set_max_content_height(MAX_LIST_HEIGHT)
         self.scroller.set_size_request(-1, list_height)

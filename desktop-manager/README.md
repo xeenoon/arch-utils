@@ -55,14 +55,49 @@ It also refreshes the stable symlink at
 that path instead of the raw checkout location. If this repo moves, rerun
 `./build.sh` once to refresh the symlink.
 
+## Waybar appearance
+
+Waybar uses the [Catppuccin Mocha palette](https://github.com/catppuccin/waybar)
+with a mauve focused workspace, a continuous dark toolbar, and inset popup
+selection indicators. Colors and spacing live in `config/waybar/style.css`;
+the module layout and clock format live in `config/waybar/config`. The top bar
+stays at 30 logical pixels to match the popup attachment position. The existing
+hold-to-reveal behavior and popup actions are preserved.
+
 ## Python YouTube Music
 
-The YouTube Music favicon at the left of Waybar launches the Python `ytmcli`
+The music note at the left of Waybar launches the Python `ytmcli`
 GUI in its own workspace. Closing the window removes that workspace normally.
 By default the launcher looks for `~/repos/yt_music/bootstrap-yt-app`; set
 `YTMCLI_DIR` in the Sway environment when the checkout lives elsewhere. The
 volume popup's now-playing card intentionally reads only ytmcli's MPRIS player,
 not a YouTube Music PWA or another active player.
+
+## Workspace overview ($mod+Tab)
+
+`$mod+Tab` zooms the desktop out into a carousel of desktops. Each item on the
+wheel is one workspace drawn as its real tiling grid — every window a tile in
+its actual split geometry — and the workspace you are on starts filling the
+screen 1:1 before scaling down into the centre, so it reads as pulling back
+from your desktop rather than cutting to a switcher.
+
+- `↹` / `←` `→` spin between desktops, `↑` `↓` pick a window on the centred one.
+- `1`-`9` spin straight to a workspace; the same digit again (or `⏎`) focuses it.
+- Click a neighbour to bring it round, a window to focus it, the backdrop to dismiss.
+
+Sway only renders the workspace it is currently showing, so there are no pixels
+to screenshot for the workspaces you are not looking at. `workspace_shots.py`
+runs a watcher inside popupd that re-captures the visible workspace 600ms after
+anything moves, cacheing one small JPEG per workspace under
+`~/.cache/popupd/workspaces/`. A settled screen therefore has a preview that
+matches it exactly however old the file is, and the overview only stops to
+re-capture when the watcher reports the screen has moved since — which is what
+makes the first frame line up with the live desktop.
+
+Any window with no cached pixels — a workspace not visited this session, a first
+run, or no `grim` installed — draws as its app icon over its title instead. That
+is a designed state, not a placeholder, and it is decided per window rather than
+per workspace.
 
 ## Notes
 
