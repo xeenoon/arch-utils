@@ -24,7 +24,7 @@ gi.require_version("GtkLayerShell", "0.1")
 gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, GLib, Gtk, GtkLayerShell, Pango
 
-from popup_theme import BAR_HEIGHT, BAR_OVERLAP, center_popup, draw_attached_shell, themed_css
+from popup_theme import BAR_HEIGHT, BAR_OVERLAP, JOIN_MASK_HEIGHT, center_popup, draw_attached_shell, themed_css
 
 from usb_devices import Device, discover_all
 
@@ -37,7 +37,7 @@ ROW_SPACING = 3
 BODY_WIDTH = 510
 SIDE_INSET = 24
 WINDOW_WIDTH = BODY_WIDTH + SIDE_INSET * 2
-CONTENT_MARGIN_TOP = 7
+CONTENT_MARGIN_TOP = 7 + JOIN_MASK_HEIGHT
 CONTENT_MARGIN_BOTTOM = 7
 CONTENT_SPACING = 5
 CONTENT_SIDE_MARGIN = SIDE_INSET + 7
@@ -63,7 +63,9 @@ def popup_geometry(device_count: int, output_height: int,
     desired_list_height = rows * ROW_HEIGHT + max(0, rows - 1) * ROW_SPACING
     message_gap = CONTENT_SPACING if message_height else 0
     fixed_height = CONTENT_MARGIN_TOP + CONTENT_MARGIN_BOTTOM + message_height + message_gap
-    height_cap = max(fixed_height + ROW_HEIGHT, output_height // 2)
+    # Preserve the list viewport after reserving the shared join clearance.
+    height_cap = max(fixed_height + ROW_HEIGHT,
+                     output_height // 2 + JOIN_MASK_HEIGHT)
     list_height = min(desired_list_height, height_cap - fixed_height)
     return list_height, fixed_height + list_height
 

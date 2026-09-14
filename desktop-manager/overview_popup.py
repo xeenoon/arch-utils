@@ -638,8 +638,13 @@ _shot_cache = {}
 _face_cache = {}
 # Bounded by bytes rather than by count, because the entries differ by
 # more than an order of magnitude: a neighbour's face is ~2MB and the
-# facing card's is ~9MB. This is the memory the daemon trades for an
-# overview that opens already drawn.
+# facing card's is ~9MB.
+#
+# Screenshots are what make the overview open already drawn — decoding
+# twelve of them is the slow part, and they are kept. Rendered faces are
+# not: on the GL path each is released the moment it becomes a texture,
+# so this budget only bounds the CPU fallback renderer, which has no
+# textures to fall back on.
 # Only what is on screen the moment the overview opens is worth keeping
 # between opens — that is what has to be ready instantly. Everything
 # further round the sphere is built in the background once the animation
@@ -652,8 +657,8 @@ RETAIN_STEPS = 99.0
 # Resolution for every card except the one the zoom-out starts from, as a
 # multiple of the output's logical size.
 SMALL_SHOT_SCALE = 0.75
-SHOT_CACHE_BYTES = 96 << 20
-FACE_CACHE_BYTES = 96 << 20
+SHOT_CACHE_BYTES = 32 << 20
+FACE_CACHE_BYTES = 24 << 20
 
 
 def image_bytes(image) -> int:
@@ -1590,8 +1595,12 @@ class OverviewPopup(Gtk.Window):
             return None
         if fresh:
             self._face_budget -= 1
-        surface = self.face_surface(slot, row, col,
-                                    retain=self.near_centre(row, col))
+        # retain=False: the surface is wanted only long enough to become
+        # a texture. The window is resident now, so its GL context — and
+        # everything uploaded into it — outlives an opening; keeping the
+        # cairo copy as well was ~40MB of the same pixels held twice, to
+        # rebuild textures that never need rebuilding.
+        surface = self.face_surface(slot, row, col, retain=False)
         if surface is None:
             return None
         try:
@@ -1599,6 +1608,23 @@ class OverviewPopup(Gtk.Window):
         except Exception:
             texture = None
         trace("texture:uploaded", ws=slot.name)
+        # Let the pixels go. The window is resident, so its GL context —
+        # and everything uploaded into it — outlives an opening; holding
+        # the cairo copy as well was the same pixels stored twice, to
+        # rebuild textures that never need rebuilding. Measured at ~40MB.
+        #
+        # A face that must be drawn again — the selection moved, or the
+        # screenshot changed — is re-rendered from the screenshot, which
+        # is still cached. Measured across repeated navigation runs that
+        # costs nothing detectable: median and p90 frame times are within
+        # noise of keeping it, and the occasional slow frame occurs
+        # either way.
+        #
+        # This covers the facing card's face too. It is drawn before the
+        # window maps so the first frame does not have to, and once that
+        # frame has uploaded it there is nothing left for it to do.
+        self._faces.pop(key, None)
+        _face_cache.pop(ident, None)
         # Retire the texture this one replaces, and store under the same
         # identity the lookup above uses. Storing under the full key —
         # which leads with the screenshot's version — meant the lookup
@@ -1836,6 +1862,11 @@ class OverviewPopup(Gtk.Window):
         self.paint_face(cr, row, col, slot, rect, alpha, eased, facing,
                         radius)
 
+    def zooming_from(self, slot: Slot) -> bool:
+        """True only for the card the current zoom-out started from,
+        while that zoom is still running."""
+        return slot.name == self._zoom_slot and self.open_t < 1.0
+
     def face_key(self, slot: Slot, row: int, col: int) -> tuple:
         """(version, identity...). The version leads so the shared cache
         can key on identity alone and keep one entry per card, replacing
@@ -1843,6 +1874,7 @@ class OverviewPopup(Gtk.Window):
         facing = row == self.row and col == self.col
         _name, version, _full = self.shot_stamp(slot)
         return (version, slot.name, slot.is_add, facing,
+                facing and self.zooming_from(slot),
                 self.win_index if facing else None,
                 self._hover if facing else None,
                 slot.workspace is not None,
@@ -1870,14 +1902,25 @@ class OverviewPopup(Gtk.Window):
               had=shared is not None)
         out_w, out_h = self.output_size()
         facing = row == self.row and col == self.col
-        if facing:
-            # The card you actually read. Render it at its screenshot's
-            # resolution so the desktop is resampled once, on its way to
-            # the screen, rather than squeezed into an intermediate
+        if facing and self.zooming_from(slot):
+            # The card the zoom-out starts from, and only that one. It
+            # fills the screen on the first frame, so it is rendered at
+            # its screenshot's own resolution: resampled once on the way
+            # to the screen rather than squeezed through an intermediate
             # texture and resampled twice.
             pixbuf = self.pixbuf_for(slot)
             width = pixbuf.get_width() if pixbuf is not None else int(out_w)
             width = max(64, min(FACE_MAX_PX, width))
+        elif facing:
+            # Any other card at the front is only ever drawn at the
+            # facing card's size, so rendering it at the screenshot's
+            # full size would be four times the work for pixels nothing
+            # can show — and that work lands mid-navigation.
+            pixbuf = self.pixbuf_for(slot)
+            want = out_w * CARD_W_FRAC * self.device_scale() * FACE_OVERSAMPLE
+            if pixbuf is not None:
+                want = min(want, pixbuf.get_width())
+            width = max(64, min(FACE_MAX_PX, int(want)))
         else:
             # Sized for the card this actually is, not for the facing one.
             # A neighbour is barely half the width of the card at the
@@ -2244,6 +2287,7 @@ class OverviewPopup(Gtk.Window):
               f"cols={self.row_cols}", file=sys.stderr, flush=True)
 
     def dismiss(self) -> None:
+        trace_dump("while open")
         """Put the overview away without tearing it down. Rebuilding it
         would mean a new GL context every time, and those are not fully
         reclaimed — that was tens of megabytes per open, forever."""

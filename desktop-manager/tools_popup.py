@@ -8,7 +8,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("GtkLayerShell", "0.1")
 from gi.repository import Gdk, GLib, Gtk, GtkLayerShell
 
-from popup_theme import center_popup, draw_attached_shell, themed_css
+from popup_theme import JOIN_MASK_HEIGHT, center_popup, draw_attached_shell, themed_css
 
 TOOLS = (("keepass", "󰌆", "KeePass"),
          ("processes", "󰓅", "Processes"),
@@ -37,7 +37,7 @@ class ToolsPopup(Gtk.Window):
             cr, widget.get_allocated_width(), widget.get_allocated_height()))
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         row.set_homogeneous(True)
-        row.set_margin_top(8)
+        row.set_margin_top(8 + JOIN_MASK_HEIGHT)
         row.set_margin_bottom(8)
         row.set_margin_start(30)
         row.set_margin_end(30)

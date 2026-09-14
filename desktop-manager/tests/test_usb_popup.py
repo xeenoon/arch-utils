@@ -19,7 +19,7 @@ def test_usb_popup_height_is_capped_at_half_the_output():
         message_height=41,
     )
 
-    assert window_height == 400
+    assert window_height == 408
     assert list_height < 20 * usb_popup.ROW_HEIGHT
 
 

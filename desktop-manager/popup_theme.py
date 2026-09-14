@@ -17,10 +17,12 @@ from gi.repository import Gdk, GtkLayerShell
 SHELL_RGB = (0x31 / 255, 0x32 / 255, 0x44 / 255)
 BORDER_RGB = (0x58 / 255, 0x5b / 255, 0x70 / 255)
 BAR_HEIGHT = 36
-# Waybar's one-pixel lower rule is centered at BAR_HEIGHT - 0.5.  The
-# shell contour is drawn at (BAR_HEIGHT - BAR_OVERLAP) + 0.5, so an overlap
-# of one is the unique value that puts both strokes on the same coordinate.
-BAR_OVERLAP = 1
+# Paint an 8px-wide opaque bridge over the bar rule before the shell's
+# contour starts.  The one extra pixel keeps that contour on the rule:
+#   (BAR_HEIGHT - BAR_OVERLAP) + (JOIN_MASK_HEIGHT + 0.5)
+#       == BAR_HEIGHT - 0.5
+JOIN_MASK_HEIGHT = 8
+BAR_OVERLAP = JOIN_MASK_HEIGHT + 1
 
 COMMON_CSS = b"""
 * { font-family: "Adwaita Sans", "Symbols Nerd Font", "Noto Color Emoji"; }
@@ -36,9 +38,20 @@ checkbutton check:checked { background: #cba6f7; border-color: #cba6f7; color: #
 scale trough { background: #11111b; border-radius: 99px; }
 scale highlight { background: #cba6f7; border-radius: 99px; }
 scale slider { background: #cdd6f4; border: 1px solid #cba6f7; box-shadow: none; }
-scrollbar trough { background: transparent; }
-scrollbar slider { background: #585b70; border-radius: 99px; }
-scrollbar slider:hover { background: #7f849c; }
+/* Match the clipboard panel: an inset track and a substantial, quiet thumb.
+   The fixed dimensions also keep GTK from morphing an overlay scrollbar while
+   a popup is being scrolled. */
+scrollbar { background: transparent; min-width: 12px; min-height: 12px; }
+scrollbar.vertical { margin: 3px 2px 3px 0; }
+scrollbar.horizontal { margin: 0 3px 2px 3px; }
+scrollbar trough { background: #1e1e2e; border-radius: 8px; }
+scrollbar slider {
+  min-width: 10px; min-height: 36px; margin: 2px;
+  background: #45475a; border: 1px solid #585b70; border-radius: 7px;
+  box-shadow: none;
+}
+scrollbar slider:hover { background: #585b70; }
+scrollbar slider:active { background: #6c7086; }
 .saver-button { background: #cba6f7; color: #181825; }
 .saver-button:hover { background: #b4befe; }
 .saver-button:disabled { background: #45475a; color: #7f849c; }
@@ -84,6 +97,8 @@ def center_popup(window) -> bool:
     monitor = focused_monitor()
     if monitor is None:
         return False
+    # Waybar occupies the TOP layer; popup shells use OVERLAY so they mask
+    # its lower rule only within the popup opening.
     GtkLayerShell.set_layer(window, GtkLayerShell.Layer.OVERLAY)
     GtkLayerShell.set_monitor(window, monitor)
     for edge in (GtkLayerShell.Edge.LEFT, GtkLayerShell.Edge.RIGHT):
@@ -105,9 +120,9 @@ def draw_attached_shell(cr, width, height, inset=24):
     cr.set_source_rgba(0, 0, 0, 0)
     cr.paint()
     cr.set_operator(cairo.OPERATOR_OVER)
-    # GTK's one-pixel bottom border is centered half a logical pixel below
-    # our origin. Use that same centerline so the tangent joins without a step.
-    top = 0.5
+    # The contour begins on the bar rule's centerline.  Keep only its upper
+    # half opaque: filling the entire bridge would paint over bar controls.
+    top = JOIN_MASK_HEIGHT + 0.5
     radius = min(float(inset), (height - top) / 2)
     bottom = 10.0
     right, left = width - radius, radius
@@ -121,9 +136,12 @@ def draw_attached_shell(cr, width, height, inset=24):
     cr.line_to(left, top + radius)
     cr.arc_negative(0, top + radius, radius, 0, -math.pi / 2)
     contour = cr.copy_path()
-    cr.line_to(0, 0)
-    cr.line_to(width, 0)
     cr.close_path()
+    cr.set_source_rgb(*SHELL_RGB)
+    cr.fill()
+    # Cover the rule's upper half at the opening without creating a wide
+    # shell-coloured band over Waybar's controls.
+    cr.rectangle(0, top - 1, width, 1)
     cr.set_source_rgb(*SHELL_RGB)
     cr.fill()
     cr.append_path(contour)

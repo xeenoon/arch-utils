@@ -243,8 +243,7 @@ def clear_active() -> None:
 WORKSPACE_SLOTS = tuple(f"ws{n}" for n in range(1, 11))
 MODULE_NAMES = ("launcher", "keepass", "bluetooth", "usb", "wifi", "volume",
                 "brightness", "battery", "power", "sandbox", "processes",
-                "bluetooth-connected", "usb-connected",
-                "tools") + WORKSPACE_SLOTS
+                "bluetooth-connected", "usb-connected") + WORKSPACE_SLOTS
 # literal glyphs (copied from the old waybar config) — codepoint
 # escapes already caused one wrong-icon bug
 MODULE_ICON = {
@@ -294,7 +293,7 @@ def schedule_waybar_signal() -> None:
 
 def write_module(name: str, text: str, classes: list) -> None:
     active_target = name.removesuffix("-connected")
-    if current_active == active_target or (name == "tools" and current_active in TOOL_NAMES):
+    if current_active == active_target:
         classes = classes + ["active"]
     if module_state[name] == (text, classes):
         return
@@ -303,10 +302,6 @@ def write_module(name: str, text: str, classes: list) -> None:
     try:
         with open(module_json_path(name), "w", encoding="utf-8") as fh:
             payload = {"text": text, "class": classes}
-            if name == "tools":
-                title = {"keepass": "KeePass", "processes": "Processes", "usb": "USB devices"}.get(current_active, "Tools")
-                payload["tooltip"] = (title + " · click to close · right-click for tools"
-                                      if current_active in TOOL_NAMES else "Tools · click to choose")
             json.dump(payload, fh)
     except OSError:
         return
@@ -448,15 +443,9 @@ def refresh_all_modules() -> None:
     for name, icon in MODULE_ICON.items():
         write_module(name, icon, [])
     refresh_sensors()
-    refresh_tool_slot()
     refresh_workspaces()
     publish_peripherals(False, False)
     refresh_peripherals()
-
-
-def refresh_tool_slot() -> None:
-    icon = MODULE_ICON[current_active] if current_active in TOOL_NAMES else "󰦬"
-    write_module("tools", icon, [])
 
 
 def select_tool(name: str) -> None:
@@ -478,13 +467,10 @@ def on_active_changed() -> bool:
     current_active = active
     # rewrite every module: exactly one gains the active class
     for name in MODULE_NAMES:
-        if name == "tools":
-            continue
         text, classes = module_state[name]
         base = [c for c in classes if c != "active"]
         module_state[name] = ("", None)  # force rewrite
         write_module(name, text, base)
-    refresh_tool_slot()
     return GLib.SOURCE_REMOVE
 
 

@@ -27,8 +27,6 @@ window#waybar { background: transparent; color: @text; }
 window#waybar.top > box {
   background: @surface0;
   border: 1px solid @surface2;
-  /* The popup shell supplies the lower contour while it is attached. */
-  border-bottom: none;
   border-radius: 13px;
   margin-top: 4px;
   padding: 0 7px;

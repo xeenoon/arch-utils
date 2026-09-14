@@ -18,12 +18,12 @@ gi.require_version("Pango", "1.0")
 
 from gi.repository import Gdk, GLib, Gtk, GtkLayerShell, Pango
 
-from popup_theme import BAR_HEIGHT, BAR_OVERLAP, center_popup, draw_attached_shell, themed_css
+from popup_theme import BAR_HEIGHT, BAR_OVERLAP, JOIN_MASK_HEIGHT, center_popup, draw_attached_shell, themed_css
 
 
 ROW_HEIGHT = 52
 BODY_WIDTH = 310
-BODY_HEIGHT_PAD = 12
+BODY_HEIGHT_PAD = 12 + JOIN_MASK_HEIGHT
 SIDE_INSET = 24
 OUTER_R = 15
 BOTTOM_R = OUTER_R / 2
@@ -266,7 +266,7 @@ class BrightnessPopup(Gtk.Window):
         row.pack_start(top, False, False, 0)
 
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        content.set_margin_top(6)
+        content.set_margin_top(6 + JOIN_MASK_HEIGHT)
         content.set_margin_bottom(6)
         content.set_margin_start(SIDE_INSET + 6)
         content.set_margin_end(SIDE_INSET + 6)

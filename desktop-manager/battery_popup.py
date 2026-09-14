@@ -25,7 +25,7 @@ gi.require_version("GtkLayerShell", "0.1")
 
 from gi.repository import Gdk, GLib, Gtk, GtkLayerShell  # noqa: E402
 
-from popup_theme import BAR_HEIGHT, BAR_OVERLAP, center_popup, draw_attached_shell, themed_css
+from popup_theme import BAR_HEIGHT, BAR_OVERLAP, JOIN_MASK_HEIGHT, center_popup, draw_attached_shell, themed_css
 
 import battery_saver  # noqa: E402
 
@@ -197,7 +197,7 @@ class BatteryPopup(Gtk.Window):
         row.pack_start(self.saver_button, False, False, 0)
 
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        content.set_margin_top(6)
+        content.set_margin_top(6 + JOIN_MASK_HEIGHT)
         content.set_margin_bottom(6)
         content.set_margin_start(SIDE_INSET + 6)
         content.set_margin_end(SIDE_INSET + 6)

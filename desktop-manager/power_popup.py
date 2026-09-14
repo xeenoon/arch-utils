@@ -30,13 +30,13 @@ gi.require_version("GtkLayerShell", "0.1")
 
 from gi.repository import Gdk, GLib, Gtk, GtkLayerShell, Pango
 
-from popup_theme import BAR_HEIGHT, BAR_OVERLAP, center_popup, draw_attached_shell, themed_css
+from popup_theme import BAR_HEIGHT, BAR_OVERLAP, JOIN_MASK_HEIGHT, center_popup, draw_attached_shell, themed_css
 
 
 ROW_HEIGHT = 28
 ROW_SPACING = 2
 BODY_WIDTH = 306
-BODY_HEIGHT_PAD = 10
+BODY_HEIGHT_PAD = 10 + JOIN_MASK_HEIGHT
 SIDE_INSET = 20
 OUTER_R = 15
 BOTTOM_R = OUTER_R / 2
@@ -305,7 +305,7 @@ class PowerPopup(Gtk.Window):
         self.status_label.hide()
 
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        content.set_margin_top(6)
+        content.set_margin_top(6 + JOIN_MASK_HEIGHT)
         content.set_margin_bottom(6)
         content.set_margin_start(SIDE_INSET + 6)
         content.set_margin_end(SIDE_INSET + 6)

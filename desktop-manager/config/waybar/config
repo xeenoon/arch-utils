@@ -2,7 +2,7 @@
   {
     "id": "mainbar",
     "ipc": true,
-    "layer": "overlay",
+    "layer": "top",
     "position": "top",
     "exclusive": false,
     "passthrough": false,
@@ -25,10 +25,11 @@
       "custom/focused-window"
     ],
     "modules-right": [
-      "custom/tools",
+      "custom/keepass",
+      "custom/processes",
       "custom/sandbox",
       "custom/bluetooth",
-      "custom/usb-connected",
+      "custom/usb",
       "custom/wifi",
       "custom/volume",
       "custom/battery",
@@ -115,25 +116,35 @@
       "tooltip": true,
       "tooltip-format": "Power"
     },
-    "custom/tools": {
-      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-tools.json",
+    "custom/keepass": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-keepass.json",
       "return-type": "json",
       "interval": "once",
       "signal": 9,
       "format": "{}",
-      "on-click": "__REPO_DIR__/popupctl tool",
+      "on-click": "__REPO_DIR__/popupctl toggle keepass",
       "tooltip": true,
-      "on-click-right": "__REPO_DIR__/popupctl toggle tools"
+      "tooltip-format": "KeePass"
     },
-    "custom/usb-connected": {
-      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-usb-connected.json",
+    "custom/processes": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-processes.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "__REPO_DIR__/popupctl toggle processes",
+      "tooltip": true,
+      "tooltip-format": "Processes"
+    },
+    "custom/usb": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-usb.json",
       "return-type": "json",
       "interval": "once",
       "signal": 9,
       "format": "{}",
       "on-click": "__REPO_DIR__/popupctl toggle usb",
       "tooltip": true,
-      "tooltip-format": "Usb connected · click to manage"
+      "tooltip-format": "USB devices"
     },
     "width": 860,
     "fixed-center": true,

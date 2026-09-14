@@ -26,13 +26,13 @@ gi.require_version("Pango", "1.0")
 
 from gi.repository import Gdk, GLib, Gtk, GtkLayerShell, Pango
 
-from popup_theme import BAR_HEIGHT, BAR_OVERLAP, center_popup, draw_attached_shell, themed_css
+from popup_theme import BAR_HEIGHT, BAR_OVERLAP, JOIN_MASK_HEIGHT, center_popup, draw_attached_shell, themed_css
 
 GLib.set_prgname("waybar-launcher")
 
 
 BODY_WIDTH = 360
-BODY_HEIGHT_PAD = 12
+BODY_HEIGHT_PAD = 12 + JOIN_MASK_HEIGHT
 SIDE_INSET = 24
 OUTER_R = 15
 BOTTOM_R = OUTER_R / 2
@@ -43,7 +43,7 @@ MAX_CONTENT_HEIGHT = 220
 MIN_WINDOW_HEIGHT = MIN_CONTENT_HEIGHT + BODY_HEIGHT_PAD
 MAX_WINDOW_HEIGHT = MAX_CONTENT_HEIGHT + BODY_HEIGHT_PAD
 CONTENT_INSET_X = 6
-CONTENT_INSET_Y = 6
+CONTENT_INSET_Y = 6 + JOIN_MASK_HEIGHT
 TEXT_INSET_X = 8
 TEXT_INSET_Y = 8
 TEXT_FONT_PT = 8.5
@@ -867,12 +867,16 @@ class LauncherPopup(Gtk.Window):
             background: transparent;
         }
         scrolledwindow.popup-scroller scrollbar slider {
-            min-width: 6px;
-            background: #7f849c;
-            border-radius: 999px;
+            min-width: 10px;
+            min-height: 36px;
+            margin: 2px;
+            background: #45475a;
+            border: 1px solid #585b70;
+            border-radius: 7px;
         }
         scrolledwindow.popup-scroller scrollbar trough {
-            background: transparent;
+            background: #1e1e2e;
+            border-radius: 8px;
         }
         """
         provider = Gtk.CssProvider()

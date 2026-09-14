@@ -85,7 +85,7 @@ def test_popup_height_is_capped_at_half_the_output():
     import processes_popup
     list_height, window_height = processes_popup.popup_geometry(
         row_count=200, output_height=800)
-    assert window_height == 400
+    assert window_height == 408
     assert list_height < 200 * processes_popup.ROW_HEIGHT
 
 

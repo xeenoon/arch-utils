@@ -19,7 +19,7 @@ gi.require_version("Pango", "1.0")
 
 from gi.repository import Gdk, GLib, Gtk, GtkLayerShell, Pango
 
-from popup_theme import BAR_HEIGHT, BAR_OVERLAP, center_popup, draw_attached_shell, themed_css
+from popup_theme import BAR_HEIGHT, BAR_OVERLAP, JOIN_MASK_HEIGHT, center_popup, draw_attached_shell, themed_css
 
 
 VISIBLE_ROWS = 5
@@ -27,7 +27,7 @@ PANEL_LIST_ROWS = 3     # rows kept visible while the credential panel is open
 ROW_HEIGHT = 44
 ROW_SPACING = 6
 BODY_WIDTH = 310
-BODY_HEIGHT_PAD = 12
+BODY_HEIGHT_PAD = 12 + JOIN_MASK_HEIGHT
 SIDE_INSET = 24         # width of the shoulder tab on each side of the main body
 OUTER_R = 15            # rounded outer corner radius of the shoulder tabs
 BOTTOM_R = OUTER_R / 2  # sharper radius for the main body's bottom corners
@@ -477,6 +477,7 @@ class WifiPopup(Gtk.Window):
 
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroller.set_overlay_scrolling(False)
         scroller.set_min_content_height(0)
         scroller.set_max_content_height(MAX_LIST_HEIGHT)
         scroller.set_size_request(-1, ROW_HEIGHT)
@@ -492,7 +493,7 @@ class WifiPopup(Gtk.Window):
         self.cred_panel.set_no_show_all(True)
 
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        content.set_margin_top(6)
+        content.set_margin_top(6 + JOIN_MASK_HEIGHT)
         content.set_margin_bottom(6)
         content.set_margin_start(SIDE_INSET + 6)
         content.set_margin_end(SIDE_INSET + 6)

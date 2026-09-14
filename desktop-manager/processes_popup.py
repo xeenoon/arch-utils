@@ -27,7 +27,7 @@ gi.require_version("GtkLayerShell", "0.1")
 gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, GLib, Gtk, GtkLayerShell, Pango
 
-from popup_theme import BAR_HEIGHT, BAR_OVERLAP, center_popup, draw_attached_shell, themed_css
+from popup_theme import BAR_HEIGHT, BAR_OVERLAP, JOIN_MASK_HEIGHT, center_popup, draw_attached_shell, themed_css
 
 from process_list import ProcessInfo, ProcessSampler, format_bytes
 
@@ -42,7 +42,7 @@ CORNER_RADIUS = 15
 # The popup tucks up under the bar by this much so its straight top edge
 # meets the bar as one clean line (no stepped shoulder).
 WINDOW_WIDTH = 500
-CONTENT_MARGIN_TOP = 10
+CONTENT_MARGIN_TOP = 10 + JOIN_MASK_HEIGHT
 CONTENT_MARGIN_BOTTOM = 10
 CONTENT_SPACING = 4
 CONTENT_SIDE_MARGIN = 16
@@ -75,7 +75,9 @@ def popup_geometry(row_count: int, output_height: int) -> tuple[int, int]:
     desired_list_height = rows * ROW_HEIGHT + max(0, rows - 1) * ROW_SPACING
     fixed_height = (CONTENT_MARGIN_TOP + CONTENT_MARGIN_BOTTOM
                     + HEADER_HEIGHT + CONTENT_SPACING)
-    height_cap = max(fixed_height + ROW_HEIGHT, output_height // 2)
+    # Preserve the list viewport after reserving the shared join clearance.
+    height_cap = max(fixed_height + ROW_HEIGHT,
+                     output_height // 2 + JOIN_MASK_HEIGHT)
     list_height = min(desired_list_height, height_cap - fixed_height)
     return list_height, fixed_height + list_height
 
