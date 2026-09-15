@@ -23,15 +23,18 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture
 def popup():
-    from popup_gpu import GpuPopup, lib
+    from popup_gpu import GpuPopup, Layout, Row, lib
     lib.pg_test_motion.argtypes = [ctypes.c_double, ctypes.c_double]
     lib.pg_test_button.argtypes = [ctypes.c_int]
     lib.pg_test_scroll.restype = ctypes.c_float
     lib.pg_test_dragging.restype = ctypes.c_int
     lib.pg_scroll_max.restype = ctypes.c_float
     lib.pg_geom.argtypes = [ctypes.POINTER(ctypes.c_float)] * 4
-    p = GpuPopup("test-scrollbar", 27)
-    p.set_rows((f"proc-{i}", "user", 1000 + i, 0.0, 1e6) for i in range(300))
+    p = GpuPopup("test-scrollbar", 27, layout=Layout(),
+                 header=("Name", "CPU", "Memory"))
+    p.set_rows(Row(title=f"proc-{i}", subtitle="user", value="0.0%",
+                   meta="1.0 MB", action="End", id=1000 + i)
+               for i in range(300))
     yield p, lib
     p.close()
 
@@ -90,3 +93,27 @@ def test_row_click_is_not_a_drag(popup):
     lib.pg_test_button(1)
     assert lib.pg_test_dragging() == 0, "row press must not start a drag"
     lib.pg_test_button(0)
+
+
+def test_scroll_survives_a_shrinking_list(popup):
+    """A bluetooth scan that briefly drops a device must not reset the view.
+
+    The list shrinking makes scroll_max 0, so clamping the live value would
+    throw the position away; it has to be re-derived from what the user asked
+    for once the rows come back.
+    """
+    from popup_gpu import Row
+    p, lib = popup
+    full = [Row(title=f"dev-{i}", subtitle="x", value="0.0%", meta="1.0 MB",
+                action="End", id=i) for i in range(300)]
+    p.set_rows(full)
+    bottom = lib.pg_scroll_max()
+    lib.pg_scroll_by(ctypes.c_float(9999))
+    assert lib.pg_test_scroll() == pytest.approx(bottom, rel=1e-3)
+
+    p.set_rows(full[:2])                       # a refresh loses almost everything
+    assert lib.pg_test_scroll() == 0           # nothing to scroll: clamped
+
+    p.set_rows(full)                           # and they come back
+    assert lib.pg_test_scroll() == pytest.approx(bottom, rel=1e-3), \
+        "scroll position was lost when the list shrank"

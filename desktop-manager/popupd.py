@@ -57,13 +57,13 @@ METRICS_PATH = os.environ.get("POPUPD_METRICS", "")
 
 POPUP_NAMES = ("launcher", "keepass", "volume", "brightness", "wifi",
                "bluetooth", "usb", "battery", "power", "sandbox",
-               "processes", "processes-gpu", "overview", "tools")
+               "processes", "processes-gpu", "bluetooth-gpu", "overview", "tools")
 PREBUILT = ("launcher", "volume", "brightness", "power", "overview")
 # A GPU-rendered popup stands in for the GTK one and shares its tray icon,
 # so the "active" highlight has to follow the module it replaces.
-WAYBAR_ALIAS = {"processes-gpu": "processes"}
+WAYBAR_ALIAS = {"processes-gpu": "processes", "bluetooth-gpu": "bluetooth"}
 TRANSIENT = ("wifi", "bluetooth", "usb", "battery", "keepass", "sandbox",
-             "processes", "processes-gpu", "tools")
+             "processes", "processes-gpu", "bluetooth-gpu", "tools")
 # Built once and kept. Rebuilding the overview would mean a new GL
 # context per open, and the memory behind one is not fully reclaimed — it
 # grew by tens of megabytes every time. Showing and hiding one window
@@ -140,6 +140,9 @@ def build_window(name: str):
     elif name == "processes":
         import processes_popup
         win = processes_popup.ProcessesPopup(args)
+    elif name == "bluetooth-gpu":
+        import bluetooth_gpu_popup
+        win = bluetooth_gpu_popup.BluetoothGpuPopup(args)
     elif name == "processes-gpu":
         # Rendered by libpopupgpu, not GTK; the window object is only a
         # carrier for the destroy signal and the CSS bookkeeping.

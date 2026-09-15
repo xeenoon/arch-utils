@@ -18,8 +18,8 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import GLib
 
-from process_list import ProcessSampler
-from popup_gpu import GpuPopup
+from process_list import ProcessSampler, format_bytes
+from popup_gpu import GpuPopup, Layout, Row, VALUE_BUSY, VALUE_HOT
 
 REFRESH_MS = 1500
 MAX_ROWS = 400
@@ -37,13 +37,21 @@ def main():
             pass
         GLib.timeout_add(200, lambda: refresh() and False)
 
-    popup = GpuPopup("processes-gpu", 27, on_end=end_process)
+    popup = GpuPopup("processes-gpu", 27, on_end=end_process,
+                     layout=Layout(), header=("Name", "CPU", "Memory"))
     popup.attach(GLib, on_closed=loop.quit)
 
     def refresh():
         procs = sampler.sample()[:MAX_ROWS]
-        popup.set_rows((p.name, p.user or "?", p.pid, p.cpu_percent, p.mem_bytes)
-                       for p in procs)
+        popup.set_rows(
+            Row(title=p.name,
+                subtitle=f"PID {p.pid} \u00b7 {p.user or '?'}",
+                value=f"{p.cpu_percent:.1f}%",
+                meta=format_bytes(p.mem_bytes),
+                action="End", id=p.pid,
+                flags=(VALUE_HOT if p.cpu_percent >= 50
+                       else VALUE_BUSY if p.cpu_percent >= 10 else 0))
+            for p in procs)
         return True
 
     refresh()

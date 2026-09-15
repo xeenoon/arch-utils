@@ -15,7 +15,7 @@ POPUPD_LOG="$RUNTIME_DIR/popupd.log"
 
 usage() {
   echo "usage:" >&2
-  echo "  $0 {open|toggle|close} {wifi|bluetooth|usb|volume|brightness|launcher|keepass|battery|power|sandbox|processes|processes-gpu|overview|tools}" >&2
+  echo "  $0 {open|toggle|close} {wifi|bluetooth|usb|volume|brightness|launcher|keepass|battery|power|sandbox|processes|processes-gpu|bluetooth-gpu|overview|tools}" >&2
   echo "  $0 tool                        # toggle the selected tool (right-click to choose)" >&2
   echo "  $0 adjust volume {up|down|mute}" >&2
   echo "  $0 adjust brightness {up|down}" >&2
@@ -29,7 +29,7 @@ usage() {
 
 valid_popup() {
   case "$1" in
-    wifi|bluetooth|usb|volume|brightness|launcher|keepass|battery|power|sandbox|processes|processes-gpu|overview|tools) return 0 ;;
+    wifi|bluetooth|usb|volume|brightness|launcher|keepass|battery|power|sandbox|processes|processes-gpu|bluetooth-gpu|overview|tools) return 0 ;;
     *) return 1 ;;
   esac
 }

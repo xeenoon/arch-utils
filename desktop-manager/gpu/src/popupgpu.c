@@ -30,27 +30,37 @@
 #include "frac.h"
 #include "vp.h"
 
-#define W 500
-#define H 408
-#define ROW_H 30
-#define ROW_SPACING 2
+/* Layout is per-popup now: processes is a 500x408 list of 30px rows, while
+   wifi/bluetooth are narrower with 44px rows and resize as results arrive.
+   Set through pg_set_layout() before pg_open(). */
+static int W = 500, H = 408;
+static int ROW_H = 30, ROW_SPACING = 2;
+static int HEADER_H = 24;
+static int COL_CPU_W = 66, COL_MEM_W = 84, COL_END_W = 56;
+static int SHOW_HEADER = 1;
+/* Per-popup styling: processes and bluetooth differ in margins, radii, font
+   sizes and whether the action button is fixed-width or sized to its label. */
+static int SIDE_MARGIN = 16;
+static float SHELL_RADIUS = 10.0f;
+static float ROW_RADIUS = 7.0f, BTN_RADIUS = 5.0f, BTN_H = 22.0f;
+static int BTN_AUTO = 0;          /* size the button to its label, like GTK */
+static int BTN_PAD = 8;
+static char hdr_a[24] = "Name", hdr_b[16] = "CPU", hdr_c[16] = "Memory";
 #define ROW_PITCH (ROW_H + ROW_SPACING)
-#define HEADER_H 24
 /* popup_theme.py: the shell contour starts on the bar rule's centreline. */
 #define JOIN_MASK 8
 #define SHELL_TOP (JOIN_MASK + 0.5f)
-#define SHELL_RADIUS 10.0f
 #define SHELL_BOTTOM 10.0f
 /* processes_popup.py content box: margins 18/10 with 16 at the sides. */
 #define CONTENT_TOP (10 + JOIN_MASK)
 #define CONTENT_BOTTOM 10
-#define SIDE_MARGIN 16
 #define CONTENT_W (W - SIDE_MARGIN * 2)
 #define CONTENT_SPACING 4
 /* .proc-header's 1px border-bottom grows the header past its size request,
    so the list starts one pixel lower than the nominal box model suggests. */
 #define HEADER_BORDER 1
-#define LIST_TOP (CONTENT_TOP + HEADER_H + HEADER_BORDER + CONTENT_SPACING)
+#define HEADER_BLOCK (SHOW_HEADER ? (HEADER_H + HEADER_BORDER + CONTENT_SPACING) : 0)
+#define LIST_TOP (CONTENT_TOP + HEADER_BLOCK)
 #define LIST_H (H - LIST_TOP - CONTENT_BOTTOM)
 /* Measured against the GTK popup: the scrollbar column takes 18px. */
 #define SBAR_TOTAL_W 18
@@ -58,26 +68,23 @@
 #define ROW_PAD_L 8
 #define ROW_PAD_R 6
 #define BOX_SPACING 8
-/* Column widths from processes_popup.py; the name/info column takes the
-   slack, exactly as the expanding GtkBox child does. */
-#define COL_CPU_W 66
-#define COL_MEM_W 84
-#define COL_END_W 56
-#define COLS_FIXED (COL_CPU_W + COL_MEM_W + COL_END_W + BOX_SPACING * 3)
+/* The name/info column takes the slack, exactly as the expanding GtkBox
+   child does. A zero-width column is simply absent, and costs no spacing. */
+#define COL_GAP(w) ((w) > 0 ? BOX_SPACING : 0)
+#define COLS_FIXED (COL_CPU_W + COL_MEM_W + COL_END_W \
+                    + COL_GAP(COL_CPU_W) + COL_GAP(COL_MEM_W) + COL_GAP(COL_END_W))
 #define ROW_INNER_W (ROW_W - ROW_PAD_L - ROW_PAD_R)
 #define ROW_INFO_W (ROW_INNER_W - COLS_FIXED)
-#define ROW_CPU_R (ROW_PAD_L + ROW_INFO_W + BOX_SPACING + COL_CPU_W)
-#define ROW_MEM_R (ROW_CPU_R + BOX_SPACING + COL_MEM_W)
-#define ROW_BTN_X (ROW_MEM_R + BOX_SPACING)
+#define ROW_CPU_R (ROW_PAD_L + ROW_INFO_W + COL_GAP(COL_CPU_W) + COL_CPU_W)
+#define ROW_MEM_R (ROW_CPU_R + COL_GAP(COL_MEM_W) + COL_MEM_W)
+#define ROW_BTN_X (ROW_MEM_R + COL_GAP(COL_END_W))
 /* The header spans the full content width - it is not inside the scroller -
    so its columns sit slightly right of the rows'. */
 #define HDR_INNER_W (CONTENT_W - ROW_PAD_L - ROW_PAD_R)
 #define HDR_NAME_W (HDR_INNER_W - COLS_FIXED)
-#define HDR_CPU_R (ROW_PAD_L + HDR_NAME_W + BOX_SPACING + COL_CPU_W)
-#define HDR_MEM_R (HDR_CPU_R + BOX_SPACING + COL_MEM_W)
-#define ROW_RADIUS 7.0f
-#define BTN_RADIUS 5.0f
-#define BTN_H 22.0f
+#define HDR_CPU_R (ROW_PAD_L + HDR_NAME_W + COL_GAP(COL_CPU_W) + COL_CPU_W)
+#define HDR_MEM_R (HDR_CPU_R + COL_GAP(COL_MEM_W) + COL_MEM_W)
+
 #define ATLAS 1024
 #define FIRST 32
 #define LAST  127
@@ -94,7 +101,25 @@
 #define CURSOR_BASE_SIZE 24
 #define MAXROWS 512
 
-typedef struct { char name[48]; char user[32]; int pid; float cpu; float mem; } Row;
+/* A row is a title over a subtitle, up to two right-aligned columns and one
+   action button. processes fills all of it; bluetooth/wifi leave the numeric
+   columns empty and vary the button's label and style per row. */
+enum {
+    PG_SUB_ACCENT   = 1u << 0,   /* subtitle in the accent colour */
+    PG_ACTION_OFF   = 1u << 1,   /* button drawn disabled, not clickable */
+    PG_ACTION_ALT   = 1u << 2,   /* button in the "connected" style */
+    PG_VALUE_BUSY   = 1u << 3,
+    PG_VALUE_HOT    = 1u << 4,
+};
+typedef struct {
+    char title[64];
+    char subtitle[96];
+    char value[32];
+    char meta[32];
+    char action[24];
+    int  id;                     /* pid, or the caller's own row id */
+    unsigned flags;
+} Row;
 static Row rows[MAXROWS];
 static int n_rows = 0, clicks = 0, keys_seen = 0;
 static void (*click_cb)(int pid, void *user) = NULL;
@@ -102,6 +127,7 @@ static void *click_user = NULL;
 
 static struct wl_display *dpy; static struct wl_compositor *comp;
 static struct wl_surface *surf; static struct zwlr_layer_shell_v1 *lshell;
+static struct zwlr_layer_surface_v1 *layer_surface;
 static struct wp_viewporter *vper; static struct wp_fractional_scale_manager_v1 *fsm;
 static struct wp_viewport *vport; static struct wl_egl_window *ew;
 static int configured = 0, running = 1;
@@ -110,7 +136,8 @@ static float S = 1.0f;
 typedef struct { float ax, bw, bh, bl, bt, u0, v0, u1, v1; } Glyph;
 /* One texture holds every face the popup uses; GTK styles each column with a
    different family/size/weight, so matching it needs all of them. */
-enum { F_NAME, F_PID, F_CPU, F_MEM, F_SMALL, F_COUNT };
+enum { F_NAME, F_PID, F_CPU, F_MEM, F_SMALL, F_ICON, F_COUNT };
+#define MAX_ICONS 16
 /* Layout metrics are taken at scale 1, hinted the way FreeType hints them,
    because GTK3 has no fractional-scale support: it lays out and rasterises at
    1x and lets the compositor upscale. Matching its geometry therefore means
@@ -122,6 +149,9 @@ typedef struct {
     float adv[NGLYPH];      /* logical advance, as GTK would lay it out */
     float ascent, descent;  /* logical, 1x-hinted */
 } Font;
+/* Icons share one slot: same raster/advance layout, keyed by index. */
+static Glyph icon_g[MAX_ICONS];
+static float icon_adv[MAX_ICONS];
 static Font fonts[F_COUNT];
 static GLuint g_atlas = 0, g_prog, g_vbo;
 static GLint u_res, a_pos, a_uv, a_col;
@@ -141,11 +171,18 @@ static int hover_row = -1, hover_btn = 0, press_row = -1;
 static int hover_bar = 0, dragging = 0;
 static float drag_grab_dy = 0;           /* grab point inside the thumb */
 static float scroll = 0, velocity = 0;
+/* What the user last asked for, kept apart from the clamped view. A list that
+   briefly shrinks (a bluetooth scan dropping a device for one refresh) would
+   otherwise clamp `scroll` to 0 and lose the position for good -- the list
+   grows back but the view stays at the top. */
+static float scroll_want = 0;
 static int dirty = 1, frame_pending = 0;
 static double axis_accum = 0;
 
 static float scroll_max(void);
 static int axis_tracing(void);
+static float text_w(int f, const char *s);
+static void set_scroll(float v);
 
 /* A Wayland client owns its cursor: without wl_pointer_set_cursor the pointer
    keeps whatever image the previously entered surface set (an I-beam, if you
@@ -187,6 +224,18 @@ static void mark_dirty(void){ dirty = 1; }
 
 /* Thumb height is independent of position; height 0 means "nothing to
    scroll, no scrollbar". */
+/* GTK sizes a button to its label plus padding; processes instead gives every
+   row the same 56px column. Both shapes come out of here. */
+static float button_w(const Row *r){
+    if(!r->action[0]) return 0;
+    if(!BTN_AUTO) return COL_END_W;
+    float w = text_w(F_SMALL, r->action) + BTN_PAD * 2;
+    return w < 24 ? 24 : w;
+}
+static float button_x(const Row *r){
+    if(BTN_AUTO) return SIDE_MARGIN + ROW_W - ROW_PAD_R - button_w(r);
+    return SIDE_MARGIN + ROW_BTN_X;
+}
 static int scrollbar_thumb(float *ty, float *th){
     float m = scroll_max();
     if(m <= 0 || n_rows <= 0) return 0;
@@ -204,11 +253,9 @@ static void scroll_from_pointer(void){
     if(!scrollbar_thumb(&ty, &th)) return;
     float track = LIST_H - SBAR_TROUGH_INSET * 2 - th;
     float m = scroll_max();
-    scroll = (track > 0)
+    set_scroll(track > 0
         ? ((float)(py_l - drag_grab_dy - LIST_TOP - SBAR_TROUGH_INSET) / track) * m
-        : 0;
-    if(scroll < 0) scroll = 0;
-    if(scroll > m) scroll = m;
+        : 0);
     mark_dirty();
 }
 static int over_scrollbar(void){
@@ -227,7 +274,12 @@ static void hit_test(void){
         int idx = (int)((py_l - LIST_TOP + scroll) / ROW_PITCH);
         if(idx >= 0 && idx < n_rows){
             hover_row = idx;
-            hover_btn = (px_l >= W - 70 && px_l <= W - 14);
+            /* Was hardcoded to W-70..W-14, which stopped matching the drawn
+               button when the layout was aligned to GTK's box model. */
+            const Row *r = &rows[idx];
+            double bx = button_x(r), bw_ = button_w(r);
+            hover_btn = bw_ > 0 && !(r->flags & PG_ACTION_OFF)
+                     && px_l >= bx && px_l <= bx + bw_;
         }
     }
     if(hover_row != old_row || hover_btn != old_btn || hover_bar != old_bar)
@@ -281,7 +333,7 @@ static void p_button(void*d,struct wl_pointer*p,uint32_t ser,uint32_t t,
         }
         if(press_row >= 0 && press_row == hover_row && hover_btn){
             clicks++;
-            if(click_cb) click_cb(rows[press_row].pid, click_user);
+            if(click_cb) click_cb(rows[press_row].id, click_user);
             else { for(int i=press_row;i<n_rows-1;i++) rows[i]=rows[i+1]; n_rows--; }
         }
         press_row = -1;
@@ -311,10 +363,9 @@ static void p_axis(void*d,struct wl_pointer*p,uint32_t t,uint32_t axis,wl_fixed_
 }
 static void p_frame(void*d,struct wl_pointer*p){
     if(axis_accum != 0){
-        scroll += axis_accum;
-        float m = scroll_max();
-        if(scroll < 0) { scroll = 0; velocity = 0; }
-        if(scroll > m) { scroll = m; velocity = 0; }
+        float before = scroll;
+        set_scroll(scroll + axis_accum);
+        if(scroll == before) velocity = 0;      /* hit an end */
         axis_accum = 0; hit_test(); mark_dirty();
     }
 }
@@ -362,14 +413,11 @@ static void k_key(void*d,struct wl_keyboard*k,uint32_t ser,uint32_t t,
     if(state != WL_KEYBOARD_KEY_STATE_PRESSED || !xkb_st) return;
     xkb_keysym_t sym = xkb_state_key_get_one_sym(xkb_st, key + 8);
     if(sym == XKB_KEY_Escape) running = 0;
-    else if(sym == XKB_KEY_Page_Down){ scroll += LIST_H; velocity = 0; }
-    else if(sym == XKB_KEY_Page_Up){   scroll -= LIST_H; velocity = 0; }
-    else if(sym == XKB_KEY_Home){ scroll = 0; velocity = 0; }
-    else if(sym == XKB_KEY_End){  scroll = scroll_max(); velocity = 0; }
+    else if(sym == XKB_KEY_Page_Down){ set_scroll(scroll + LIST_H); velocity = 0; }
+    else if(sym == XKB_KEY_Page_Up){   set_scroll(scroll - LIST_H); velocity = 0; }
+    else if(sym == XKB_KEY_Home){ set_scroll(0); velocity = 0; }
+    else if(sym == XKB_KEY_End){  set_scroll(scroll_max()); velocity = 0; }
     else return;
-    float m = scroll_max();
-    if(scroll < 0) scroll = 0;
-    if(scroll > m) scroll = m;
     keys_seen++; hit_test(); mark_dirty();
 }
 static void k_mods(void*d,struct wl_keyboard*k,uint32_t ser,uint32_t dep,
@@ -396,6 +444,12 @@ static float scroll_max(void){
     float m = n_rows * ROW_PITCH - ROW_SPACING - LIST_H;
     return m > 0 ? m : 0;
 }
+/* Single place that moves the view: clamps for display, remembers intent. */
+static void set_scroll(float v){
+    float m = scroll_max();
+    scroll_want = v < 0 ? 0 : v;
+    scroll = scroll_want > m ? m : scroll_want;
+}
 /* ---- glyph atlas ------------------------------------------------------- */
 static char *font_path(const char *name){
     FcInit(); FcPattern *pat=FcNameParse((const FcChar8*)name);
@@ -411,13 +465,18 @@ static char *font_path(const char *name){
      .proc-name  600 10px Adwaita Sans      .proc-pid   9px  Adwaita Mono
      .proc-cpu   600 10px Adwaita Mono      .proc-mem  10px  Adwaita Mono
      .col-head / button.end  600 9px Adwaita Sans                        */
-static const struct { const char *pattern; int px; int weight; } FONT_SPEC[F_COUNT] = {
+static struct { char pattern[64]; int px; int weight; } FONT_SPEC[F_COUNT] = {
     [F_NAME]  = { "Adwaita Sans",                 10, 600 },
     [F_PID]   = { "Adwaita Mono",                  9, 400 },
     [F_CPU]   = { "Adwaita Mono:weight=semibold", 10, 600 },
     [F_MEM]   = { "Adwaita Mono",                 10, 400 },
     [F_SMALL] = { "Adwaita Sans",                  9, 600 },
+    [F_ICON]  = { "Symbols Nerd Font",            10, 400 },
 };
+/* Codepoints outside ASCII that the popup needs (status icons and the like).
+   Registered before pg_open so they land in the atlas with everything else. */
+static uint32_t icon_cp[MAX_ICONS];
+static int n_icons = 0;
 /* AdwaitaSans-Regular.ttf is a variable font: fontconfig hands back the same
    file for every weight, so asking it for semibold silently yields Regular.
    The weight has to be set on the 'wght' axis instead. Adwaita Mono is not
@@ -484,6 +543,33 @@ static void build_atlas(void){
         }
         FT_Done_Face(face);
     }
+    /* Status icons live in the Nerd Font's private-use area, so they are
+       rasterised from their own face into the same atlas. */
+    if(n_icons > 0){
+        FT_Face face;
+        if(!FT_New_Face(ft, font_path(FONT_SPEC[F_ICON].pattern), 0, &face)){
+            FT_Set_Char_Size(face, 0, (FT_F26Dot6)(FONT_SPEC[F_ICON].px * 64), 72, 72);
+            for(int i=0;i<n_icons;i++)
+                icon_adv[i] = FT_Load_Char(face, icon_cp[i], FT_LOAD_NO_HINTING)
+                            ? 0 : face->glyph->linearHoriAdvance / 65536.0f;
+            FT_Set_Char_Size(face, 0,
+                (FT_F26Dot6)(FONT_SPEC[F_ICON].px * S * 64.0f + 0.5f), 72, 72);
+            for(int i=0;i<n_icons;i++){
+                if(FT_Load_Char(face, icon_cp[i], FT_LOAD_RENDER)) continue;
+                FT_GlyphSlot sl = face->glyph;
+                int gw = sl->bitmap.width, gh = sl->bitmap.rows;
+                if(x+gw+1 >= ATLAS){ x=1; y+=rowh+1; rowh=0; }
+                for(int r=0;r<gh;r++)
+                    memcpy(buf+(y+r)*ATLAS+x, sl->bitmap.buffer+r*sl->bitmap.pitch, gw);
+                icon_g[i] = (Glyph){ sl->advance.x/64.0f, gw, gh,
+                    sl->bitmap_left, sl->bitmap_top,
+                    x/(float)ATLAS, y/(float)ATLAS,
+                    (x+gw)/(float)ATLAS, (y+gh)/(float)ATLAS };
+                x += gw+1; if(gh>rowh) rowh=gh;
+            }
+            FT_Done_Face(face);
+        }
+    }
     if(g_atlas) glDeleteTextures(1,&g_atlas);
     glGenTextures(1,&g_atlas); glBindTexture(GL_TEXTURE_2D,g_atlas);
     glPixelStorei(GL_UNPACK_ALIGNMENT,1);
@@ -523,40 +609,80 @@ static void rect(float x,float y,float w,float h,float*c){
     push(x+w,y,-1,-1,c); push(x+w,y+h,-1,-1,c); push(x,y+h,-1,-1,c);
 }
 /* Text is positioned by baseline, like Pango, so column metrics match. */
+/* Decode one UTF-8 scalar. Returns bytes consumed; *cp is the codepoint. */
+static int utf8_next(const unsigned char *p, uint32_t *cp){
+    if(p[0] < 0x80){ *cp = p[0]; return 1; }
+    if((p[0] & 0xE0) == 0xC0 && (p[1] & 0xC0) == 0x80){
+        *cp = ((uint32_t)(p[0] & 0x1F) << 6) | (p[1] & 0x3F); return 2;
+    }
+    if((p[0] & 0xF0) == 0xE0 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80){
+        *cp = ((uint32_t)(p[0] & 0x0F) << 12) | ((uint32_t)(p[1] & 0x3F) << 6)
+            | (p[2] & 0x3F); return 3;
+    }
+    if((p[0] & 0xF8) == 0xF0 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80
+       && (p[3] & 0xC0) == 0x80){
+        *cp = ((uint32_t)(p[0] & 0x07) << 18) | ((uint32_t)(p[1] & 0x3F) << 12)
+            | ((uint32_t)(p[2] & 0x3F) << 6) | (p[3] & 0x3F); return 4;
+    }
+    *cp = 0xFFFD; return 1;
+}
+/* Resolve a codepoint to its glyph + logical advance, in the text font or,
+   for a registered icon, in the icon face. Returns 0 if unrenderable. */
+static int glyph_for(int f, uint32_t cp, const Glyph **g, float *adv){
+    if(cp >= FIRST && cp < LAST){
+        *g = &fonts[f].g[cp - FIRST]; *adv = fonts[f].adv[cp - FIRST]; return 1;
+    }
+    if(cp == 0x00B7){ *g = &fonts[f].g[DOT]; *adv = fonts[f].adv[DOT]; return 1; }
+    for(int i=0;i<n_icons;i++)
+        if(icon_cp[i] == cp){ *g = &icon_g[i]; *adv = icon_adv[i]; return 1; }
+    return 0;
+}
 static float text_w(int f,const char*s){
-    float w=0;
+    float w=0; uint32_t cp;
     for(const unsigned char*p=(const unsigned char*)s;*p;){
-        int idx; unsigned char ch=*p;
-        if(ch==0xC2&&p[1]==0xB7){ idx=DOT; p+=2; }
-        else if(ch>=FIRST&&ch<LAST){ idx=ch-FIRST; p++; }
-        else { p++; continue; }
-        w += fonts[f].adv[idx];
+        p += utf8_next(p,&cp);
+        const Glyph *g; float a;
+        if(glyph_for(f,cp,&g,&a)) w += a;
     }
     return w;
 }
 static void text_at(int f,float x,float baseline,const char*s,float*c){
-    float px = x*S, py = baseline*S;
+    float px = x*S, py = baseline*S; uint32_t cp;
     for(const unsigned char*p=(const unsigned char*)s;*p;){
-        int idx; unsigned char ch=*p;
-        if(ch==0xC2&&p[1]==0xB7){ idx=DOT; p+=2; }
-        else if(ch>=FIRST&&ch<LAST){ idx=ch-FIRST; p++; }
-        else { p++; continue; }
-        Glyph*g=&fonts[f].g[idx];
+        p += utf8_next(p,&cp);
+        const Glyph *g; float a;
+        if(!glyph_for(f,cp,&g,&a)) continue;
         float x0=px+g->bl, y0=py-g->bt, w=g->bw, h=g->bh;
         if(w>0&&h>0){
             push(x0,y0,g->u0,g->v0,c);     push(x0+w,y0,g->u1,g->v0,c);
             push(x0,y0+h,g->u0,g->v1,c);   push(x0+w,y0,g->u1,g->v0,c);
             push(x0+w,y0+h,g->u1,g->v1,c); push(x0,y0+h,g->u0,g->v1,c);
         }
-        px += fonts[f].adv[idx] * S;   /* advance on the logical grid */
+        px += a * S;
     }
 }
-/* Right-aligned, the way xalign=1 lays a label out in its column. */
+/* Draw truncated with an ellipsis when it will not fit, the way a GTK label
+   with ellipsize=END does. */
+static void text_clipped(int f,float x,float baseline,const char*s,float*c,float max_w){
+    if(max_w <= 0 || text_w(f,s) <= max_w){ text_at(f,x,baseline,s,c); return; }
+    float ell = text_w(f,"...");
+    char buf[192]; int n=0; float w=0; uint32_t cp;
+    for(const unsigned char*p=(const unsigned char*)s;*p;){
+        const unsigned char *start = p;
+        int len = utf8_next(p,&cp); p += len;
+        const Glyph *g; float a;
+        if(!glyph_for(f,cp,&g,&a)) continue;
+        if(w + a + ell > max_w) break;
+        if(n + len >= (int)sizeof buf - 1) break;
+        memcpy(buf+n, start, len); n += len; w += a;
+    }
+    buf[n] = 0;
+    text_at(f,x,baseline,buf,c);
+    text_at(f,x+w,baseline,"...",c);
+}
 static void text_right(int f,float right,float baseline,const char*s,float*c){
     text_at(f, right - text_w(f,s), baseline, s, c);
 }
-/* Baseline that centres one line of this font in a box (Pango centres on the
-   logical extents, i.e. ascent+descent). */
 static float center_baseline(int f,float box_y,float box_h){
     float lh = fonts[f].ascent + fonts[f].descent;
     return box_y + (box_h - lh) / 2.0f + fonts[f].ascent;
@@ -634,8 +760,12 @@ static void draw_shell(float *shell,float *border){
     for(int i=0;i<N;i++){
         float y0 = SHELL_TOP + SHELL_RADIUS*i/(float)N;
         float y1 = SHELL_TOP + SHELL_RADIUS*(i+1)/(float)N;
-        float a0 = SHELL_RADIUS - shell_edge(y0);
-        float a1 = SHELL_RADIUS - shell_edge(y1);
+        /* shell_edge() already IS the inset from the outer edge: 0 at the bar
+           (full width) growing to SHELL_RADIUS where the body begins. It was
+           subtracted from the radius here, which mirrored the band vertically
+           -- pinched at the bar, full width at the body. */
+        float a0 = shell_edge(y0);
+        float a1 = shell_edge(y1);
         push(a0*S,y0*S,-1,-1,shell);       push((W-a0)*S,y0*S,-1,-1,shell);
         push(a1*S,y1*S,-1,-1,shell);
         push((W-a0)*S,y0*S,-1,-1,shell);   push((W-a1)*S,y1*S,-1,-1,shell);
@@ -659,7 +789,7 @@ static void draw_shell(float *shell,float *border){
 
 /* ---- frame ------------------------------------------------------------- */
 static long frames=0;
-static int bw=W, bh=H; static float last_scale=0;
+static int bw=0, bh=0; static float last_scale=0;  /* set by apply_scale */
 static void apply_scale(void){
     last_scale=S; bw=(int)(W*S+0.5f); bh=(int)(H*S+0.5f);
     wl_egl_window_resize(ew,bw,bh,0,0);
@@ -693,6 +823,8 @@ static void render(void){
     float btnhov[4]={0xf3/255.f,0x8b/255.f,0xa8/255.f,1};
     float btnfg[4]={0xf3/255.f,0x8b/255.f,0xa8/255.f,1};
     float btnfghov[4]={0x18/255.f,0x18/255.f,0x25/255.f,1};
+    float okc[4]={0xa6/255.f,0xe3/255.f,0xa1/255.f,1};      /* connected */
+    float altbg[4]={0x45/255.f,0x47/255.f,0x5a/255.f,1};
     float troughc[4]={0x1e/255.f,0x1e/255.f,0x2e/255.f,1};
     float sliderc[4]={0x45/255.f,0x47/255.f,0x5a/255.f,1};
 
@@ -707,11 +839,13 @@ static void render(void){
     /* Header: name left, CPU/Memory right-aligned in their columns, with the
        1px rule underneath (.proc-header border-bottom). */
     /* The border-bottom sits inside the header's 24px box. */
-    float hb = center_baseline(F_SMALL, CONTENT_TOP, HEADER_H - HEADER_BORDER);
-    text_at(F_SMALL, SIDE_MARGIN + ROW_PAD_L, hb, "Name", headc);
-    text_right(F_SMALL, SIDE_MARGIN + HDR_CPU_R, hb, "CPU", headc);
-    text_right(F_SMALL, SIDE_MARGIN + HDR_MEM_R, hb, "Memory", headc);
-    rect(SIDE_MARGIN, CONTENT_TOP + HEADER_H, CONTENT_W, HEADER_BORDER, border);
+    if(SHOW_HEADER){
+        float hb = center_baseline(F_SMALL, CONTENT_TOP, HEADER_H - HEADER_BORDER);
+        text_at(F_SMALL, SIDE_MARGIN + ROW_PAD_L, hb, hdr_a, headc);
+        if(COL_CPU_W > 0) text_right(F_SMALL, SIDE_MARGIN + HDR_CPU_R, hb, hdr_b, headc);
+        if(COL_MEM_W > 0) text_right(F_SMALL, SIDE_MARGIN + HDR_MEM_R, hb, hdr_c, headc);
+        rect(SIDE_MARGIN, CONTENT_TOP + HEADER_H, CONTENT_W, HEADER_BORDER, border);
+    }
     flush_batch();
 
     glEnable(GL_SCISSOR_TEST);
@@ -719,7 +853,6 @@ static void render(void){
               bw, (int)(LIST_H * S + 0.5f));
     int first=(int)(scroll/ROW_PITCH); if(first<0) first=0;
     int last=first+LIST_H/ROW_PITCH+2; if(last>n_rows) last=n_rows;
-    char buf[96];
     float lh_name = fonts[F_NAME].ascent + fonts[F_NAME].descent;
     float lh_pid  = fonts[F_PID].ascent  + fonts[F_PID].descent;
     for(int i=first;i<last;i++){
@@ -727,27 +860,47 @@ static void render(void){
         if(y+ROW_H<LIST_TOP||y>LIST_TOP+LIST_H) continue;
         rrect(SIDE_MARGIN, y, ROW_W, ROW_H, ROW_RADIUS, rowbg);
 
-        int hovering = (i==hover_row && hover_btn);
-        float bx = SIDE_MARGIN + ROW_BTN_X, by = y + (ROW_H - BTN_H)/2;
-        rrect(bx, by, COL_END_W, BTN_H, BTN_RADIUS, hovering ? btnhov : btnbg);
+        Row *r = &rows[i];
+        float btnw = button_w(r);
+        int has_btn = btnw > 0;
+        int disabled = (r->flags & PG_ACTION_OFF) != 0;
+        int hovering = (i == hover_row && hover_btn);
+        float bx = button_x(r), by = y + (ROW_H - BTN_H)/2;
+        if(has_btn){
+            float *bg = (hovering && !disabled) ? btnhov
+                      : (r->flags & PG_ACTION_ALT) ? altbg : btnbg;
+            rrect(bx, by, btnw, BTN_H, BTN_RADIUS, bg);
+        }
 
-        /* name over pid, the pair centred in the row like the GtkBox is. */
+        /* title over subtitle, the pair centred in the row like the GtkBox. */
         float top = y + (ROW_H - (lh_name + lh_pid)) / 2.0f;
-        text_at(F_NAME, SIDE_MARGIN + ROW_PAD_L, top + fonts[F_NAME].ascent,
-                rows[i].name, namec);
-        snprintf(buf,sizeof buf,"PID %d \xc2\xb7 %s",rows[i].pid,rows[i].user);
-        text_at(F_PID, SIDE_MARGIN + ROW_PAD_L,
-                top + lh_name + fonts[F_PID].ascent, buf, pidc);
+        float tx = SIDE_MARGIN + ROW_PAD_L;
+        float avail = (has_btn ? bx : SIDE_MARGIN + ROW_W - ROW_PAD_R) - tx - 8;
+        if(!BTN_AUTO) avail = ROW_INFO_W;
+        text_clipped(F_NAME, tx, top + fonts[F_NAME].ascent, r->title, namec, avail);
+        if(r->subtitle[0])
+            text_clipped(F_PID, tx, top + lh_name + fonts[F_PID].ascent,
+                         r->subtitle, (r->flags & PG_SUB_ACCENT) ? okc : pidc,
+                         avail);
 
-        float *cc = rows[i].cpu >= 50 ? hotc : (rows[i].cpu >= 10 ? busyc : namec);
-        snprintf(buf,sizeof buf,"%.1f%%",rows[i].cpu);
-        text_right(F_CPU, SIDE_MARGIN + ROW_CPU_R, center_baseline(F_CPU,y,ROW_H), buf, cc);
-        snprintf(buf,sizeof buf,"%.1f MB",rows[i].mem);
-        text_right(F_MEM, SIDE_MARGIN + ROW_MEM_R, center_baseline(F_MEM,y,ROW_H), buf, memc);
+        if(COL_CPU_W > 0 && r->value[0]){
+            float *cc = (r->flags & PG_VALUE_HOT) ? hotc
+                      : (r->flags & PG_VALUE_BUSY) ? busyc : namec;
+            text_right(F_CPU, SIDE_MARGIN + ROW_CPU_R,
+                       center_baseline(F_CPU,y,ROW_H), r->value, cc);
+        }
+        if(COL_MEM_W > 0 && r->meta[0])
+            text_right(F_MEM, SIDE_MARGIN + ROW_MEM_R,
+                       center_baseline(F_MEM,y,ROW_H), r->meta, memc);
 
-        float tw = text_w(F_SMALL,"End");
-        text_at(F_SMALL, bx + (COL_END_W - tw)/2, center_baseline(F_SMALL,by,BTN_H),
-                "End", hovering ? btnfghov : btnfg);
+        if(has_btn){
+            float *fg = disabled ? pidc
+                      : hovering ? btnfghov
+                      : (r->flags & PG_ACTION_ALT) ? okc : btnfg;
+            float tw = text_w(F_SMALL, r->action);
+            text_at(F_SMALL, bx + (btnw - tw)/2,
+                    center_baseline(F_SMALL,by,BTN_H), r->action, fg);
+        }
     }
     flush_batch();
     glDisable(GL_SCISSOR_TEST);
@@ -772,10 +925,10 @@ static void pg_tick(void);
 static void frame_done(void*d,struct wl_callback*cb,uint32_t t){
     wl_callback_destroy(cb); frame_pending=0;
     if(fabsf(velocity) > 2.0f){
-        scroll += velocity/120.0f; velocity *= 0.93f;
-        float m=scroll_max();
-        if(scroll<0){ scroll=0; velocity=0; }
-        if(scroll>m){ scroll=m; velocity=0; }
+        float before = scroll;
+        set_scroll(scroll + velocity/120.0f);
+        velocity *= 0.93f;
+        if(scroll == before) velocity = 0;      /* fling ran into an end */
         hit_test(); dirty=1;
     } else velocity=0;
     pg_tick();
@@ -825,6 +978,7 @@ int pg_open(const char *ns, int margin_top){
     surf=wl_compositor_create_surface(comp);
     struct zwlr_layer_surface_v1 *ls=zwlr_layer_shell_v1_get_layer_surface(
         lshell,surf,NULL,ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY,ns);
+    layer_surface = ls;
     zwlr_layer_surface_v1_add_listener(ls,&ls_l,NULL);
     zwlr_layer_surface_v1_set_size(ls,W,H);
     zwlr_layer_surface_v1_set_anchor(ls,ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP);
@@ -877,14 +1031,63 @@ int  pg_fd(void){ return wl_display_get_fd(dpy); }
 int  pg_running(void){ return running; }
 void pg_set_click_cb(void (*cb)(int,void*), void *u){ click_cb=cb; click_user=u; }
 void pg_clear_rows(void){ n_rows=0; }
-void pg_add_row(const char*name,const char*user,int pid,float cpu,float mem){
-    if(n_rows>=MAXROWS) return;
-    snprintf(rows[n_rows].name,sizeof rows[0].name,"%s",name);
-    snprintf(rows[n_rows].user,sizeof rows[0].user,"%s",user);
-    rows[n_rows].pid=pid; rows[n_rows].cpu=cpu; rows[n_rows].mem=mem; n_rows++;
+void pg_add_row(const char *title, const char *subtitle, const char *value,
+                const char *meta, const char *action, int id, unsigned flags){
+    if(n_rows >= MAXROWS) return;
+    Row *r = &rows[n_rows++];
+    snprintf(r->title,    sizeof r->title,    "%s", title    ? title    : "");
+    snprintf(r->subtitle, sizeof r->subtitle, "%s", subtitle ? subtitle : "");
+    snprintf(r->value,    sizeof r->value,    "%s", value    ? value    : "");
+    snprintf(r->meta,     sizeof r->meta,     "%s", meta     ? meta     : "");
+    snprintf(r->action,   sizeof r->action,   "%s", action   ? action   : "");
+    r->id = id;
+    r->flags = flags;
+}
+/* Call before pg_open(). A zero-width column is omitted entirely. */
+void pg_set_layout(int w, int h, int row_h, int row_gap,
+                   int col_value, int col_meta, int col_action, int show_header){
+    W = w; H = h; ROW_H = row_h; ROW_SPACING = row_gap;
+    COL_CPU_W = col_value; COL_MEM_W = col_meta; COL_END_W = col_action;
+    SHOW_HEADER = show_header;
+}
+/* Style knobs that differ between popups. Call before pg_open(). */
+void pg_set_style(int side_margin, float shell_radius, float row_radius,
+                  float btn_radius, float btn_h, int btn_auto, int btn_pad){
+    SIDE_MARGIN = side_margin; SHELL_RADIUS = shell_radius;
+    ROW_RADIUS = row_radius; BTN_RADIUS = btn_radius; BTN_H = btn_h;
+    BTN_AUTO = btn_auto; BTN_PAD = btn_pad;
+}
+void pg_set_font(int slot, const char *pattern, int px, int weight){
+    if(slot < 0 || slot >= F_COUNT) return;
+    snprintf(FONT_SPEC[slot].pattern, sizeof FONT_SPEC[0].pattern, "%s", pattern);
+    FONT_SPEC[slot].px = px; FONT_SPEC[slot].weight = weight;
+}
+void pg_add_icon(uint32_t codepoint){
+    if(n_icons < MAX_ICONS) icon_cp[n_icons++] = codepoint;
+}
+/* Grow or shrink the surface after open: these popups start at one row and
+   resize as results arrive. */
+void pg_resize(int height){
+    if(height == H || height <= 0) return;
+    H = height;
+    zwlr_layer_surface_v1_set_size(layer_surface, W, H);
+    wl_surface_commit(surf);
+    bw = (int)(W*S+0.5f); bh = (int)(H*S+0.5f);
+    wl_egl_window_resize(ew, bw, bh, 0, 0);
+    if(vport) wp_viewport_set_destination(vport, W, H);
+    set_scroll(scroll_want);        /* LIST_H changed: re-derive the view */
+    dirty = 1; pg_tick(); wl_display_flush(dpy);
+}
+void pg_set_header(const char *a, const char *b, const char *c){
+    snprintf(hdr_a, sizeof hdr_a, "%s", a ? a : "");
+    snprintf(hdr_b, sizeof hdr_b, "%s", b ? b : "");
+    snprintf(hdr_c, sizeof hdr_c, "%s", c ? c : "");
 }
 void pg_commit_rows(void){
-    float m=scroll_max(); if(scroll>m) scroll=m;
+    /* Re-derive the view from the user's intent rather than clamping the
+       current value: a list that shrinks and grows back restores the
+       position instead of being stuck at the top. */
+    set_scroll(scroll_want);
     dirty=1; pg_tick(); wl_display_flush(dpy);
 }
 /* Called from the host main loop when the wayland fd is readable. */
@@ -923,13 +1126,14 @@ void pg_close(void){
     if(cursor_surf){ wl_surface_destroy(cursor_surf); cursor_surf=NULL; }
 
     if(dpy){ wl_display_disconnect(dpy); dpy=NULL; }
-    comp=NULL; lshell=NULL; vper=NULL; fsm=NULL; vport=NULL; surf=NULL;
+    comp=NULL; lshell=NULL; layer_surface=NULL; vper=NULL; fsm=NULL; vport=NULL; surf=NULL;
     seat=NULL; ptr=NULL; kbd=NULL; shm=NULL;
     cursor_scale=1; enter_serial=0; lshell_ver=1;
+    bw=0; bh=0;
     if(xkb_st){ xkb_state_unref(xkb_st); xkb_st=NULL; }
     if(xkb_map){ xkb_keymap_unref(xkb_map); xkb_map=NULL; }
     configured=0; running=1; frame_pending=0; dirty=1;
-    scroll=0; velocity=0; axis_accum=0;
+    scroll=0; scroll_want=0; velocity=0; axis_accum=0;
     hover_row=-1; hover_btn=0; press_row=-1; px_l=py_l=-1;
     n_rows=0; clicks=0; keys_seen=0; frames=0;
     g_atlas=0; last_scale=0; S=1.0f; bw=W; bh=H; nv=0;
@@ -960,10 +1164,7 @@ int   pg_test_dragging(void){ return dragging; }
 /* Benchmark hook: drive the scroll the way the GTK harness drives its
    adjustment, so before/after are measured through the same path. */
 void pg_scroll_by(float dv){
-    scroll += dv;
-    float m = scroll_max();
-    if(scroll < 0) scroll = 0;
-    if(scroll > m) scroll = m;
+    set_scroll(scroll + dv);
     hit_test(); dirty = 1; pg_tick(); wl_display_flush(dpy);
 }
 float pg_scroll_max(void){ return scroll_max(); }

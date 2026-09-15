@@ -3,6 +3,7 @@ import argparse
 import json
 import math
 import os
+import re
 import signal
 import subprocess
 import threading
@@ -148,6 +149,20 @@ def signal_icon(rssi: int | None) -> str:
     return "󰂲"
 
 
+def has_real_name(device) -> bool:
+    """Whether the device advertised a name, rather than just its address.
+
+    bluetoothctl falls back to the address when a device has no name, printed
+    with dashes ("29-4A-B9-7F-4F-62"), so compare hex digits alone and ignore
+    punctuation entirely.
+    """
+    name = (device.name or "").strip()
+    if not name:
+        return False
+    hex_only = lambda text: re.sub(r"[^0-9a-f]", "", text.lower())
+    return hex_only(name) != hex_only(device.mac)
+
+
 def load_bluetooth_devices():
     devices_result = bluetoothctl("devices")
     if devices_result.returncode != 0:
@@ -181,6 +196,9 @@ def load_bluetooth_devices():
         key=lambda d: (
             not d.connected,
             not d.paired,
+            # A scan turns up dozens of anonymous addresses; the devices worth
+            # picking out are the ones that told us what they are.
+            not has_real_name(d),
             d.rssi is None,
             -(d.rssi or -999),
             d.name.lower(),

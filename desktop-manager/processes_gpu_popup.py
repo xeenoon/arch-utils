@@ -24,7 +24,7 @@ from gi.repository import GLib, Gtk
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "gpu"))
 
-from process_list import ProcessSampler
+from process_list import ProcessSampler, format_bytes
 from popup_theme import BAR_HEIGHT, BAR_OVERLAP
 
 REFRESH_MS = 1500
@@ -85,8 +85,13 @@ class ProcessesGpuPopup(Gtk.Window):
         log("show_all: opening")
         from popup_gpu import GpuPopup
         try:
-            self._popup = GpuPopup(POPUP_NAME, BAR_HEIGHT - BAR_OVERLAP,
-                                   on_end=self.end_process)
+            from popup_gpu import Layout
+            self._popup = GpuPopup(
+                POPUP_NAME, BAR_HEIGHT - BAR_OVERLAP, on_end=self.end_process,
+                layout=Layout(width=500, height=408, row_h=30, row_gap=2,
+                              col_value=66, col_meta=84, col_action=56,
+                              header=1),
+                header=("Name", "CPU", "Memory"))
         except Exception:
             # show_popup() already lit the tray icon; don't strand it.
             self.release_highlight()
@@ -193,8 +198,19 @@ class ProcessesGpuPopup(Gtk.Window):
         return True
 
     def _push(self, procs):
-        self._popup.set_rows((p.name, p.user or "?", p.pid, p.cpu_percent,
-                              p.mem_bytes) for p in procs)
+        from popup_gpu import Row, VALUE_BUSY, VALUE_HOT
+        self._popup.set_rows(
+            Row(title=p.name,
+                subtitle=f"PID {p.pid} \u00b7 {p.user or '?'}",
+                value=f"{p.cpu_percent:.1f}%",
+                # format_bytes is what the GTK popup uses, so "0 B" and
+                # "1.2 GB" render the same rather than always "MB".
+                meta=format_bytes(p.mem_bytes),
+                action="End",
+                id=p.pid,
+                flags=(VALUE_HOT if p.cpu_percent >= 50
+                       else VALUE_BUSY if p.cpu_percent >= 10 else 0))
+            for p in procs)
 
     def end_process(self, pid: int):
         try:

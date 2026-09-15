@@ -78,9 +78,9 @@
       "interval": "once",
       "signal": 9,
       "format": "{}",
-      "on-click": "__REPO_DIR__/popupctl toggle bluetooth",
+      "on-click": "__REPO_DIR__/popupctl toggle bluetooth-gpu",
       "tooltip": true,
-      "tooltip-format": "Bluetooth"
+      "tooltip-format": "Bluetooth (GPU)"
     },
     "custom/wifi": {
       "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-wifi.json",
