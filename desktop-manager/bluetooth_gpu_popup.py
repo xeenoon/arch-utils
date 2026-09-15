@@ -288,9 +288,6 @@ class BluetoothGpuPopup(Gtk.Window):
         else:
             rows = [Row(title="No devices found" if self._ready
                         else "Waiting for Bluetooth")]
-        if os.environ.get("BTGPU_DEBUG"):
-            print(f"bluetooth-gpu: push {len(rows)} rows: "
-                  f"{[r.title for r in rows][:6]}", file=sys.stderr, flush=True)
         height = _height_for(len(rows))
         if height != self._height:
             self._height = height

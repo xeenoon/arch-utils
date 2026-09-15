@@ -1,0 +1,14 @@
+/* The public ABI. Splitting the implementation across units made the
+   cross-unit helpers global; this keeps the exported surface exactly what
+   popup_gpu.py binds, so internals stay free to change. */
+{
+  global:
+    pg_open; pg_close; pg_dispatch; pg_fd; pg_running;
+    pg_clear_rows; pg_add_row; pg_commit_rows;
+    pg_set_layout; pg_set_style; pg_set_font; pg_set_header; pg_add_icon;
+    pg_set_click_cb; pg_resize; pg_geom;
+    pg_frames; pg_clicks; pg_scroll_by; pg_scroll_max;
+    pg_test_motion; pg_test_button; pg_test_scroll; pg_test_dragging;
+  local:
+    *;
+};
