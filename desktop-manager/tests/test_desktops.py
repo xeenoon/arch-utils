@@ -15,6 +15,7 @@ from desktops import (
     next_desktop,
     parse,
     serialize,
+    surviving_reservations,
     sway_num,
     visible_desktops,
 )
@@ -102,6 +103,34 @@ class VisibleDesktopTests(unittest.TestCase):
 
     def test_junk_reservations_are_ignored(self) -> None:
         self.assertEqual(visible_desktops([1], reserved=["x", None, 0, -3]), [1])
+
+
+class SweepTests(unittest.TestCase):
+    """Closing the overview forgets desktops that were asked for and never
+    used — a reservation is the only way a blank one outlives a session."""
+
+    def test_a_reservation_that_never_got_a_window_is_swept(self) -> None:
+        self.assertEqual(surviving_reservations([2, 3], occupied={2}), [2])
+
+    def test_the_desktop_landed_on_survives_while_still_blank(self) -> None:
+        """Making a desktop switches to it, so it is empty at exactly the
+        moment the sweep runs."""
+        self.assertEqual(surviving_reservations([2, 3], occupied=set(),
+                                                keep=(3,)), [3])
+
+    def test_desktops_with_windows_need_no_reservation_to_survive(self) -> None:
+        """They have a row because they hold workspaces; the reservation
+        is spare, and sweeping it changes nothing on the sphere."""
+        self.assertEqual(surviving_reservations([], occupied={1, 2}), [])
+
+    def test_nothing_reserved_sweeps_to_nothing(self) -> None:
+        self.assertEqual(surviving_reservations([], occupied={1}, keep=(4,)),
+                         [])
+
+    def test_junk_never_survives_the_sweep(self) -> None:
+        self.assertEqual(
+            surviving_reservations([2], occupied={None, 0}, keep=("x", -1)),
+            [])
 
 
 class SerialisationTests(unittest.TestCase):

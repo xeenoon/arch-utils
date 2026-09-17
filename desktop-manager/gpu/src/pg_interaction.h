@@ -25,8 +25,17 @@ typedef enum {
 
 typedef struct {
     double pointer_x, pointer_y;      /* logical; negative means outside */
-    int    hover_row, press_row;
-    bool   hover_button, hover_bar, dragging;
+    int    hover_row, press_row;      /* display slots, not row indices */
+    /* The row under the pointer, held at its slot until the pointer leaves
+       it: a list that re-sorts under the cursor otherwise slides the row you
+       were reading — and the button you were about to press — out from under
+       you. pin_slot of -1 means nothing is held. */
+    int    pin_id, pin_slot;
+    /* The two action buttons are tracked apart: which one lights up, and
+       which one a press is committed to, decide which id a click reports. */
+    bool   hover_button, hover_button2;
+    bool   press_alt;                 /* the press landed on the secondary */
+    bool   hover_bar, dragging;
     float  drag_grab_dy;              /* grab point inside the thumb */
 
     float  scroll;                    /* clamped to what currently fits */
@@ -63,6 +72,9 @@ bool  pg_scrollbar_thumb(const PgInteraction *in, const PgView *view,
                          float *thumb_y, float *thumb_h);
 /* Returns true when something visible changed and a frame is needed. */
 bool  pg_pointer_move(PgInteraction *in, const PgView *view, double x, double y);
+/* Re-test what is under a stationary pointer, after the rows themselves
+   moved: a refresh, or a re-lay that filled the slot the pointer sits in. */
+bool  pg_hover_refresh(PgInteraction *in, const PgView *view);
 bool  pg_pointer_leave(PgInteraction *in, const PgView *view);
 bool  pg_pointer_down(PgInteraction *in, const PgView *view);
 /* On release, *clicked_id receives the row id when a button was activated. */

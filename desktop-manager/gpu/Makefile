@@ -31,7 +31,7 @@ gen/vp.c gen/vp.h: | gen
 	wayland-scanner client-header $(WL_PROTO)/stable/viewporter/viewporter.xml gen/vp.h
 
 SRC := src/popup_gpu.c src/pg_platform.c src/pg_renderer.c \
-       src/pg_interaction.c src/pg_layout.c src/pg_font.c
+       src/pg_interaction.c src/pg_layout.c src/pg_model.c src/pg_font.c
 
 libpopupgpu.so: $(SRC) $(GEN) $(HDR) popupgpu.map
 	$(CC) $(CFLAGS) -Igen -Isrc -shared -o $@ $(SRC) $(GEN) \

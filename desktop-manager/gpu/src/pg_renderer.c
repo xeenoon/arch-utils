@@ -64,7 +64,18 @@ bool pg_renderer_init(PgRenderer *r)
     glEnableVertexAttribArray(r->a_uv);
     glEnableVertexAttribArray(r->a_col);
     glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    /* Colour blends normally, but alpha must accumulate rather than be
+       weighted by itself. The surface carries an alpha channel and is cleared
+       transparent so the shell's rounded corners show the desktop, and a
+       plain GL_SRC_ALPHA factor applies to that channel too: a glyph pixel
+       with coverage c lands on an opaque row as c*c + 1*(1-c), which is below
+       1 for every antialiased edge. The compositor then shows the desktop
+       through the text -- worst on small dim labels, which are nearly all
+       edge. GL_ONE gives the alpha channel proper "over" compositing, so
+       drawing on an opaque row leaves it opaque, and the antialiased shell
+       edge stays correctly premultiplied. */
+    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
+                        GL_ONE,       GL_ONE_MINUS_SRC_ALPHA);
     glUniform1i(glGetUniformLocation(r->program, "tex"), 0);
     glActiveTexture(GL_TEXTURE0);
     return true;
@@ -337,40 +348,69 @@ static void draw_header(PgRenderer *r, const PgScene *scene)
          scene->geom->content_w, PG_HEADER_BORDER, &scene->theme->border);
 }
 
-static void draw_row(PgRenderer *r, const PgScene *scene, int index, float y)
+/* One action button: plate, then its label centred on it. A row's two
+   buttons differ only in where they sit and how they are styled, so both
+   come through here and cannot drift apart. */
+static void draw_button(PgRenderer *r, const PgScene *scene,
+                        const PgButtonBox *box, const char *label,
+                        float label_w, bool disabled, bool hovering, bool alt)
+{
+    if (!box->visible) return;
+    const PgTheme *theme = scene->theme;
+
+    const PgColor *bg = (hovering && !disabled) ? &theme->button_hover
+                      : alt ? &theme->button_alt : &theme->button;
+    rounded_rect(r, box->x, box->y, box->w, box->h,
+                 scene->config->button_radius, bg);
+
+    const PgColor *fg = disabled ? &theme->subtitle
+                      : hovering ? &theme->button_text_hover
+                      : alt ? &theme->accent : &theme->button_text;
+    text_at(r, PG_FONT_SMALL, box->x + (box->w - label_w) / 2,
+            pg_font_baseline(&r->fonts, PG_FONT_SMALL, box->y, box->h),
+            label, fg);
+}
+
+static void draw_row(PgRenderer *r, const PgScene *scene, int slot, float y)
 {
     const PgLayoutConfig *cfg = scene->config;
     const PgGeometry *geom = scene->geom;
     const PgTheme *theme = scene->theme;
-    const PgRow *row = &scene->model->rows[index];
+    const PgRow *row = pg_model_row(scene->model, slot);
+    /* A gap is drawn as nothing at all — no plate, just the shell showing
+       through where the list no longer reaches. */
+    if (!row) return;
 
+    /* The row under the pointer is lifted off the others. It is also the row
+       being held at this slot, so the lift is what says why it is not
+       moving. */
+    const bool hovered = slot == scene->hover_row;
     rounded_rect(r, cfg->side_margin, y, geom->row_w, cfg->row_height,
-                 cfg->row_radius, &theme->row);
+                 cfg->row_radius, hovered ? &theme->row_hover : &theme->row);
 
     const bool has_label = row->action[0] != '\0';
     const float label_w = has_label
         ? pg_font_measure(&r->fonts, PG_FONT_SMALL, row->action) : 0;
     const PgButtonBox button = pg_layout_button(cfg, geom, label_w, has_label, y);
-    const bool has_button = button.visible;
+    const bool has_label2 = row->action2[0] != '\0';
+    const float label2_w = has_label2
+        ? pg_font_measure(&r->fonts, PG_FONT_SMALL, row->action2) : 0;
+    const PgButtonBox button2 =
+        pg_layout_button_secondary(cfg, geom, &button, label2_w, has_label2, y);
     const bool disabled = (row->flags & PG_ACTION_OFF) != 0;
-    const bool hovering = (index == scene->hover_row) && scene->hover_button;
-
-    if (has_button) {
-        const PgColor *bg = (hovering && !disabled) ? &theme->button_hover
-                          : (row->flags & PG_ACTION_ALT) ? &theme->button_alt
-                          : &theme->button;
-        rounded_rect(r, button.x, button.y, button.w, button.h,
-                     cfg->button_radius, bg);
-    }
 
     /* Title over subtitle, the pair centred in the row like the GtkBox. */
     const float title_h = pg_font_line_height(&r->fonts, PG_FONT_TITLE);
     const float sub_h = pg_font_line_height(&r->fonts, PG_FONT_SUBTITLE);
     const float top = y + (cfg->row_height - (title_h + sub_h)) / 2.0f;
     const float tx = cfg->side_margin + PG_ROW_PAD_L;
+    /* The name runs up to the leftmost button, so a second one takes its
+       width out of the name rather than printing underneath it. */
+    const float buttons_left = button2.visible ? button2.x
+                             : button.visible  ? button.x
+                             : cfg->side_margin + geom->row_w - PG_ROW_PAD_R;
     float avail = cfg->button_auto
-        ? (has_button ? button.x : cfg->side_margin + geom->row_w - PG_ROW_PAD_R)
-          - tx - PG_BOX_SPACING
+        ? buttons_left - tx - PG_BOX_SPACING
         : geom->row_info_w;
 
     text_clipped(r, PG_FONT_TITLE, tx, top + r->fonts.fonts[PG_FONT_TITLE].ascent,
@@ -395,15 +435,15 @@ static void draw_row(PgRenderer *r, const PgScene *scene, int index, float y)
                    pg_font_baseline(&r->fonts, PG_FONT_META, y, cfg->row_height),
                    row->meta, &theme->meta);
 
-    if (has_button) {
-        const PgColor *fg = disabled ? &theme->subtitle
-                          : hovering ? &theme->button_text_hover
-                          : (row->flags & PG_ACTION_ALT) ? &theme->accent
-                          : &theme->button_text;
-        text_at(r, PG_FONT_SMALL, button.x + (button.w - label_w) / 2,
-                pg_font_baseline(&r->fonts, PG_FONT_SMALL, button.y, button.h),
-                row->action, fg);
-    }
+    /* Buttons last: their plates would otherwise sit under the row's text,
+       and the name above is already clipped to stop short of them. */
+    draw_button(r, scene, &button, row->action, label_w, disabled,
+                hovered && scene->hover_button,
+                (row->flags & PG_ACTION_ALT) != 0);
+    /* The secondary never takes the ALT styling: it is the plain action of
+       the pair, whatever state the row's own button is reporting. */
+    draw_button(r, scene, &button2, row->action2, label2_w, disabled,
+                hovered && scene->hover_button2, false);
 }
 
 static void draw_rows(PgRenderer *r, const PgScene *scene)
@@ -420,7 +460,7 @@ static void draw_rows(PgRenderer *r, const PgScene *scene)
     int first = (int)(scene->scroll / geom->row_pitch);
     if (first < 0) first = 0;
     int last = first + (int)(geom->list_height / geom->row_pitch) + 2;
-    if (last > scene->model->count) last = scene->model->count;
+    if (last > scene->model->slots) last = scene->model->slots;
 
     for (int i = first; i < last; i++) {
         const float y = geom->list_top + i * geom->row_pitch - scene->scroll;

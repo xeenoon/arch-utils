@@ -1776,7 +1776,7 @@ class OverviewPopup(Gtk.Window):
         win = self.current_window()
         where = f"desktop {slot.desktop}  ·  workspace {slot.local}"
         if slot.is_add:
-            return "New desktop", "⏎ or click to add one here"
+            return "New desktop", "⏎ or click to make one and go there"
         if slot.workspace is None:
             return f"Workspace {slot.local}", f"{where}  ·  not created yet"
         if win is None:
@@ -1815,7 +1815,7 @@ class OverviewPopup(Gtk.Window):
             where = f"desktop {slot.desktop}  ·  workspace {slot.local}"
             if slot.is_add:
                 title = "New desktop"
-                subtitle = "⏎ or click to add one here"
+                subtitle = "⏎ or click to make one and go there"
             elif slot.workspace is None:
                 title = f"Workspace {slot.local}"
                 subtitle = f"{where}  ·  not created yet"
@@ -2250,13 +2250,17 @@ class OverviewPopup(Gtk.Window):
 
     # -- new desktop -----------------------------------------------------
 
-    def add_desktop(self):
+    def add_desktop(self, focus: bool = False):
         """Insert a desktop directly below this one, holding one workspace.
 
         The workspace is a reserved name, not a live sway workspace: sway
         destroys an empty workspace the moment you leave it, so one cannot
         be made to sit and wait. It becomes real the first time you go
-        there, which from here is indistinguishable."""
+        there, which from here is indistinguishable.
+
+        `focus` goes there rather than staying to look at it: that is what
+        picking the seat means, the same as picking any other card. `n`
+        keeps the other reading — make one and carry on browsing."""
         if self.args.dummy:
             return
         existing = [row[0].desktop for row in self.rows if not row[0].is_add]
@@ -2264,10 +2268,40 @@ class OverviewPopup(Gtk.Window):
         self.reserved = sorted(set(self.reserved) | {fresh})
         desktops_model.save(self.reserved)
         self.rows = build_rows(self.workspaces, self.reserved)
+        self._hover_add = False
+        if focus:
+            self.switch_to(desktops_model.sway_num(fresh, 1))
+            self.dismiss(keep=fresh)
+            return
         index = next((i for i, row in enumerate(self.rows)
                       if not row[0].is_add and row[0].desktop == fresh), 0)
-        self._hover_add = False
         self.go_to(index, 0)
+
+    def sweep_blank_desktops(self, keep: int = 0) -> None:
+        """Forget desktops that were asked for and never used.
+
+        Only reservations can be blank across a session — sway itself
+        drops an empty workspace as you leave it — so sweeping them is
+        the whole of it. The desktop left on screen is spared: you are
+        standing on it, and for a desktop just made that is the point."""
+        if self.args.dummy or not self.reserved:
+            return
+        occupied = {desktops_model.desktop_of(ws.num) for ws in self.workspaces
+                    if ws.num >= 1 and ws.windows}
+        kept = desktops_model.surviving_reservations(
+            self.reserved, occupied, keep=(keep or self.landing_desktop(),))
+        if kept == self.reserved:
+            return
+        self.reserved = kept
+        desktops_model.save(kept)
+
+    def landing_desktop(self) -> int:
+        """The desktop left showing once the overview goes away."""
+        for row in self.rows:
+            for slot in row:
+                if slot.visible:
+                    return slot.desktop
+        return 0
 
     # -- input -----------------------------------------------------------
 
@@ -2286,11 +2320,15 @@ class OverviewPopup(Gtk.Window):
               f"offsets={ {k: round(v, 3) for k, v in self.row_offsets.items()} } "
               f"cols={self.row_cols}", file=sys.stderr, flush=True)
 
-    def dismiss(self) -> None:
-        trace_dump("while open")
+    def dismiss(self, keep: int = 0) -> None:
         """Put the overview away without tearing it down. Rebuilding it
         would mean a new GL context every time, and those are not fully
-        reclaimed — that was tens of megabytes per open, forever."""
+        reclaimed — that was tens of megabytes per open, forever.
+
+        `keep` is the desktop being landed on, spared from the sweep of
+        blank ones even though it has nothing in it yet."""
+        trace_dump("while open")
+        self.sweep_blank_desktops(keep)
         if self._hosted:
             self.hide()
             try:
@@ -2479,24 +2517,32 @@ class OverviewPopup(Gtk.Window):
             self.dismiss()
             return
         if slot.is_add:
-            self.add_desktop()
+            self.add_desktop(focus=True)
             return
         win = self.current_window()
         if win is None:
             # Also the path that materialises a reserved workspace: sway
             # creates one when you switch to a number it does not have.
-            command = ["swaymsg", "workspace", "number", str(slot.num)]
+            self.switch_to(slot.num)
         else:
             # con_id focus switches workspace on the way, so this is one
             # call whether or not the window is on the current workspace.
-            command = ["swaymsg", f"[con_id={win.con_id}]", "focus"]
-        if not self.args.dummy:
-            try:
-                subprocess.Popen(command, stdout=subprocess.DEVNULL,
-                                 stderr=subprocess.DEVNULL)
-            except OSError:
-                pass
-        self.dismiss()
+            self.run_sway(["swaymsg", f"[con_id={win.con_id}]", "focus"])
+        self.dismiss(keep=slot.desktop)
+
+    def switch_to(self, num: int) -> None:
+        """Go to a sway workspace by number, creating it if it is only a
+        reserved name so far."""
+        self.run_sway(["swaymsg", "workspace", "number", str(num)])
+
+    def run_sway(self, command: list) -> None:
+        if self.args.dummy:
+            return
+        try:
+            subprocess.Popen(command, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
 
     def on_map(self, *_args):
         """Claim the pointer once the surface is really up, so the trackpad

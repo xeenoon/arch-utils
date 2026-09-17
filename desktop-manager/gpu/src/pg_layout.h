@@ -44,6 +44,16 @@ typedef struct {
 PgButtonBox pg_layout_button(const PgLayoutConfig *cfg, const PgGeometry *geom,
                              float label_width, bool has_label, float row_y);
 
+/* The secondary button, packed immediately left of the primary with the same
+   spacing GTK puts between two buttons in a box. Auto-sized buttons only:
+   the fixed action column is one button wide by definition, so a popup using
+   it gets an invisible box back rather than two buttons in one slot. */
+PgButtonBox pg_layout_button_secondary(const PgLayoutConfig *cfg,
+                                       const PgGeometry *geom,
+                                       const PgButtonBox *primary,
+                                       float label_width, bool has_label,
+                                       float row_y);
+
 PgLayoutConfig pg_layout_defaults(void);
 PgGeometry     pg_layout_compute(const PgLayoutConfig *cfg);
 

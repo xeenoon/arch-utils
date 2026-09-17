@@ -20,7 +20,8 @@ lib.pg_dispatch.restype = ctypes.c_int
 lib.pg_frames.restype = ctypes.c_long
 lib.pg_clicks.restype = ctypes.c_int
 lib.pg_set_click_cb.argtypes = [CLICK_CB, ctypes.c_void_p]
-lib.pg_add_row.argtypes = [ctypes.c_char_p] * 5 + [ctypes.c_int, ctypes.c_uint]
+lib.pg_add_row.argtypes = ([ctypes.c_char_p] * 5 + [ctypes.c_int, ctypes.c_uint]
+                           + [ctypes.c_char_p, ctypes.c_int])
 lib.pg_set_layout.argtypes = [ctypes.c_int] * 8
 lib.pg_set_header.argtypes = [ctypes.c_char_p] * 3
 lib.pg_set_style.argtypes = [ctypes.c_int] + [ctypes.c_float] * 4 + [ctypes.c_int] * 2
@@ -39,9 +40,12 @@ VALUE_BUSY = 1 << 3
 VALUE_HOT = 1 << 4
 
 #: One list row. Only `title` is required; a popup that has no numeric columns
-#: or no button simply leaves those empty.
-Row = namedtuple("Row", "title subtitle value meta action id flags")
-Row.__new__.__defaults__ = ("", "", "", "", 0, 0)
+#: or no button simply leaves those empty. `action2` is a second button drawn
+#: to the left of `action` -- a click on it reports `alt_id` instead of `id`,
+#: so one callback still tells the two apart.
+Row = namedtuple(
+    "Row", "title subtitle value meta action id flags action2 alt_id")
+Row.__new__.__defaults__ = ("", "", "", "", 0, 0, "", 0)
 
 #: Geometry for a popup. `col_*` widths of 0 omit that column entirely, and
 #: `header` of 0 drops the header row and its rule.
@@ -92,7 +96,8 @@ class GpuPopup:
         lib.pg_clear_rows()
         for r in rows:
             lib.pg_add_row(_enc(r.title), _enc(r.subtitle), _enc(r.value),
-                           _enc(r.meta), _enc(r.action), int(r.id), int(r.flags))
+                           _enc(r.meta), _enc(r.action), int(r.id), int(r.flags),
+                           _enc(r.action2), int(r.alt_id))
         lib.pg_commit_rows()
 
     def attach(self, GLib, on_closed=None):

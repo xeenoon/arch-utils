@@ -34,7 +34,28 @@ void pg_layout_rebuild(PgContext *ctx)
     pg_scroll_reclamp(&ctx->input, &view);
 }
 
-void pg_on_damage(PgContext *ctx) { ctx->dirty = true; }
+/* Re-lay the rows around whatever the pointer is on, and keep the two in
+   agreement.
+
+   Re-laying can change what sits under a stationary pointer — the slot it
+   rests in may be a gap the pin it just left was holding open — so the hover
+   is re-tested afterwards. One extra pass always settles it: the second
+   arrangement puts the pinned row at the very slot the pointer is over, so
+   the third would find the same row again. */
+void pg_settle_rows(PgContext *ctx)
+{
+    PgView view = pg_context_view(ctx);
+    for (int pass = 0; pass < 2; pass++) {
+        pg_model_arrange(&ctx->model, ctx->input.pin_id, ctx->input.pin_slot);
+        if (!pg_hover_refresh(&ctx->input, &view)) break;
+    }
+}
+
+void pg_on_damage(PgContext *ctx)
+{
+    pg_settle_rows(ctx);
+    ctx->dirty = true;
+}
 
 void pg_on_click(PgContext *ctx, int row_id)
 {
@@ -48,6 +69,7 @@ void pg_on_click(PgContext *ctx, int row_id)
             for (int j = i; j < ctx->model.count - 1; j++)
                 ctx->model.rows[j] = ctx->model.rows[j + 1];
             ctx->model.count--;
+            pg_settle_rows(ctx);      /* the pinned row may be the one gone */
             break;
         }
 }
@@ -66,6 +88,7 @@ static PgScene scene_for(PgContext *ctx)
         .hover_row    = ctx->input.hover_row,
         .press_row    = ctx->input.press_row,
         .hover_button = ctx->input.hover_button,
+        .hover_button2 = ctx->input.hover_button2,
         .hover_bar    = ctx->input.hover_bar,
         .dragging     = ctx->input.dragging,
     };
@@ -137,10 +160,12 @@ void pg_set_click_cb(void (*cb)(int, void *), void *user)
     pg.click_user = user;
 }
 
-void pg_clear_rows(void) { pg.model.count = 0; }
+void pg_clear_rows(void) { pg.model.count = pg.model.slots = 0; }
 
+/* action2/alt_id come last: a row with one button passes "" and 0. */
 void pg_add_row(const char *title, const char *subtitle, const char *value,
-                const char *meta, const char *action, int id, unsigned flags)
+                const char *meta, const char *action, int id, unsigned flags,
+                const char *action2, int alt_id)
 {
     if (pg.model.count >= PG_MAX_ROWS) return;
     PgRow *row = &pg.model.rows[pg.model.count++];
@@ -149,12 +174,17 @@ void pg_add_row(const char *title, const char *subtitle, const char *value,
     snprintf(row->value,    sizeof row->value,    "%s", value    ? value    : "");
     snprintf(row->meta,     sizeof row->meta,     "%s", meta     ? meta     : "");
     snprintf(row->action,   sizeof row->action,   "%s", action   ? action   : "");
+    snprintf(row->action2,  sizeof row->action2,  "%s", action2  ? action2  : "");
     row->id = id;
+    row->alt_id = alt_id;
     row->flags = flags;
 }
 
 void pg_commit_rows(void)
 {
+    /* Before the layout: the scroll span counts display slots, and a pin
+       holding one open past the end of a shrunken list adds to them. */
+    pg_settle_rows(&pg);
     pg_layout_rebuild(&pg);
     pg.dirty = true;
     pg_request_frame(&pg);
@@ -235,7 +265,9 @@ static void after_synthetic_event(void)
 void pg_test_motion(double x, double y)
 {
     PgView view = pg_context_view(&pg);
-    if (pg_pointer_move(&pg.input, &view, x, y)) pg.dirty = true;
+    /* pg_on_damage, not a bare dirty flag: it is what re-lays the rows
+       around the pointer, so a test drives exactly what wl_pointer does. */
+    if (pg_pointer_move(&pg.input, &view, x, y)) pg_on_damage(&pg);
     after_synthetic_event();
 }
 
@@ -243,16 +275,34 @@ void pg_test_button(int pressed)
 {
     PgView view = pg_context_view(&pg);
     if (pressed) {
-        if (pg_pointer_down(&pg.input, &view)) pg.dirty = true;
+        if (pg_pointer_down(&pg.input, &view)) pg_on_damage(&pg);
     } else {
         int clicked = -1;
-        if (pg_pointer_up(&pg.input, &view, &clicked)) pg.dirty = true;
+        if (pg_pointer_up(&pg.input, &view, &clicked)) pg_on_damage(&pg);
         if (clicked >= 0) pg_on_click(&pg, clicked);
     }
     after_synthetic_event();
 }
 
 float pg_test_scroll(void)   { return pg.input.scroll; }
+int   pg_test_hover_row(void) { return pg.input.hover_row; }
+
+/* Which of a row's buttons the pointer is on: 0 neither, 1 the row's own
+   action, 2 the one to its left. */
+int pg_test_hover_button(void)
+{
+    return pg.input.hover_button2 ? 2 : pg.input.hover_button ? 1 : 0;
+}
+int   pg_test_slots(void)     { return pg.model.slots; }
+
+/* The row id shown in a display slot, or -1 for a gap. Lets a test read the
+   order off the surface the way the renderer draws it. */
+int pg_test_slot_id(int slot)
+{
+    const PgRow *row = pg_model_row(&pg.model, slot);
+    return row ? row->id : -1;
+}
+
 int   pg_test_dragging(void) { return pg.input.dragging; }
 
 /* Drives the scroll the way the GTK harness drives its adjustment, so
@@ -261,7 +311,7 @@ void pg_scroll_by(float delta)
 {
     PgView view = pg_context_view(&pg);
     pg_scroll_set(&pg.input, &view, pg.input.scroll + delta);
-    pg.dirty = true;
+    pg_on_damage(&pg);              /* the rows moved under the pointer */
     after_synthetic_event();
 }
 

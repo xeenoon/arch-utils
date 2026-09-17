@@ -67,7 +67,8 @@ class BluetoothGpuPopup(Gtk.Window):
         # Rows carry an int id. load_bluetooth_devices() sorts by RSSI, which
         # changes on every scan, so a row's position is not stable -- keying
         # the id by position would let a refresh land a click on a different
-        # device. These ids are per-MAC and never reused.
+        # device. These ids are per-MAC and never reused: mac -> (connect id,
+        # forget id), one per button the row can show.
         self._ids = {}
         self._next_id = 1
         # `bluetoothctl devices` only lists what is already known, so without
@@ -266,20 +267,31 @@ class BluetoothGpuPopup(Gtk.Window):
             action = "Reconnect"
         else:
             action = "Pair"
-        return Row(title=device.name, subtitle=" · ".join(meta),
-                   action=action, id=self._id_for(device.mac), flags=flags)
 
-    def _id_for(self, mac: str) -> int:
+        # Forget only where there is a bond to drop, and not while the row is
+        # mid-action: ACTION_OFF disables both buttons, so offering it then
+        # would draw a button that does nothing.
+        row_id, forget_id = self._ids_for(device.mac)
+        forget = ("Forget" if (device.paired or device.trusted)
+                  and not (flags & ACTION_OFF) else "")
+        return Row(title=device.name, subtitle=" · ".join(meta),
+                   action=action, id=row_id, flags=flags,
+                   action2=forget, alt_id=forget_id)
+
+    def _ids_for(self, mac: str):
+        """This device's (row action, forget) click ids."""
         if mac not in self._ids:
-            self._ids[mac] = self._next_id
-            self._next_id += 1
+            self._ids[mac] = (self._next_id, self._next_id + 1)
+            self._next_id += 2
         return self._ids[mac]
 
-    def _device_for(self, row_id: int):
-        for mac, known in self._ids.items():
-            if known == row_id:
-                return next((d for d in self._devices if d.mac == mac), None)
-        return None
+    def _device_for(self, click_id: int):
+        """The device a click belongs to, and whether Forget was the button."""
+        for mac, ids in self._ids.items():
+            if click_id in ids:
+                device = next((d for d in self._devices if d.mac == mac), None)
+                return device, click_id == ids[1]
+        return None, False
 
     def _push(self):
         from popup_gpu import Row
@@ -296,10 +308,12 @@ class BluetoothGpuPopup(Gtk.Window):
 
     # -- actions ---------------------------------------------------------
     def on_action(self, row_id: int):
-        device = self._device_for(row_id)
+        device, forget = self._device_for(row_id)
         if device is None:
             return
-        if device.connected:
+        if forget:
+            label, action = "Forgetting...", bt.run_forget
+        elif device.connected:
             label, action = "Disconnecting...", bt.run_disconnect
         elif device.paired or device.trusted:
             label, action = "Connecting...", bt.run_connect

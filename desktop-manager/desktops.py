@@ -95,6 +95,19 @@ def visible_desktops(nums, reserved=()) -> list:
     return sorted(found)
 
 
+def surviving_reservations(reserved, occupied, keep=()) -> list:
+    """Which reservations are worth keeping once the overview closes.
+
+    A reservation only exists to hold a row open for a desktop that has
+    nothing in it yet. One you never put a window on is a blank row in
+    the way of the ones you use, so closing the overview sweeps it up.
+    `keep` is the desktop you are left standing on when the overview goes
+    away: it is blank precisely because you just asked for it."""
+    spared = {d for d in keep if isinstance(d, int) and d >= 1}
+    spared |= {d for d in occupied if isinstance(d, int) and d >= 1}
+    return sorted({d for d in reserved if d in spared})
+
+
 def parse(payload) -> list:
     """Reserved desktop indices from decoded JSON. A broken file costs the
     reservations, never the session."""

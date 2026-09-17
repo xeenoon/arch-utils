@@ -9,6 +9,7 @@
     pg_set_click_cb; pg_resize; pg_geom;
     pg_frames; pg_clicks; pg_scroll_by; pg_scroll_max;
     pg_test_motion; pg_test_button; pg_test_scroll; pg_test_dragging;
+    pg_test_hover_row; pg_test_hover_button; pg_test_slots; pg_test_slot_id;
   local:
     *;
 };

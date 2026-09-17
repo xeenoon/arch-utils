@@ -71,26 +71,73 @@ class ReenableSavedAutoconnectTests(unittest.TestCase):
 
 
 class RunConnectTests(unittest.TestCase):
-    def test_freshly_typed_password_deletes_stale_profile_first(self):
-        with mock.patch.object(wifi_popup.subprocess, "run",
-                               return_value=fake_result()) as run, \
+    def commands(self, run):
+        return [call.args[0] for call in run.call_args_list]
+
+    def test_freshly_typed_password_is_written_to_the_saved_profile(self):
+        """A stale secret must still lose, or the join fails whatever is typed."""
+        with mock.patch.object(wifi_popup, "connection_is_secured",
+                               return_value=True), \
+                mock.patch.object(wifi_popup.subprocess, "run",
+                                  return_value=fake_result()) as run, \
                 mock.patch.object(wifi_popup, "ensure_autoconnect") as ensure:
             wifi_popup.run_connect("HomeNet-5G", "correct horse battery staple")
-        first_call = run.call_args_list[0].args[0]
-        second_call = run.call_args_list[1].args[0]
         self.assertEqual(
-            first_call, ["nmcli", "connection", "delete", "id", "HomeNet-5G"]
-        )
-        self.assertEqual(
-            second_call,
-            ["nmcli", "device", "wifi", "connect", "HomeNet-5G",
-             "password", "correct horse battery staple"],
+            self.commands(run),
+            [["nmcli", "connection", "modify", "id", "HomeNet-5G",
+              "wifi-sec.psk", "correct horse battery staple"],
+             ["nmcli", "connection", "up", "id", "HomeNet-5G"]],
         )
         ensure.assert_called_once_with("HomeNet-5G")
 
+    def test_a_failed_join_never_deletes_the_saved_profile(self):
+        """The bug this replaced: one flaky handshake forgot the network.
+
+        wpa_supplicant reports a 4-way handshake timeout as WRONG_KEY, so a
+        stalling AP prompts for a password that was right all along — and the
+        retype must not be what destroys the profile."""
+        with mock.patch.object(wifi_popup, "connection_is_secured",
+                               return_value=True), \
+                mock.patch.object(wifi_popup.subprocess, "run",
+                                  return_value=fake_result(returncode=4)) as run, \
+                mock.patch.object(wifi_popup, "ensure_autoconnect"):
+            result = wifi_popup.run_connect("HomeNet-5G", "typed again")
+        self.assertEqual(result.returncode, 4)
+        for command in self.commands(run):
+            self.assertNotIn("delete", command)
+
+    def test_a_password_for_an_unsaved_network_builds_a_fresh_profile(self):
+        """Nothing saved carries a secret here, so nmcli detects the security."""
+        with mock.patch.object(wifi_popup, "connection_is_secured",
+                               return_value=False), \
+                mock.patch.object(wifi_popup.subprocess, "run",
+                                  return_value=fake_result()) as run, \
+                mock.patch.object(wifi_popup, "ensure_autoconnect"):
+            wifi_popup.run_connect("Cafe Downstairs", "hunter2")
+        self.assertEqual(
+            self.commands(run),
+            [["nmcli", "connection", "delete", "id", "Cafe Downstairs"],
+             ["nmcli", "device", "wifi", "connect", "Cafe Downstairs",
+              "password", "hunter2"]],
+        )
+
+    def test_autoconnect_is_synced_even_when_the_join_fails(self):
+        """`device wifi connect` saves the profile before it activates, so a
+        failed join still leaves one behind — and NetworkManager arms it. An
+        open network left armed is one that rejoins with no one asking."""
+        with mock.patch.object(wifi_popup, "connection_is_secured",
+                               return_value=False), \
+                mock.patch.object(wifi_popup.subprocess, "run",
+                                  return_value=fake_result(returncode=10)), \
+                mock.patch.object(wifi_popup, "ensure_autoconnect") as ensure:
+            wifi_popup.run_connect("Cafe Downstairs", None)
+        ensure.assert_called_once_with("Cafe Downstairs")
+
     def test_reconnect_to_known_network_does_not_delete_saved_profile(self):
-        with mock.patch.object(wifi_popup.subprocess, "run",
-                               return_value=fake_result()) as run, \
+        with mock.patch.object(wifi_popup, "connection_is_secured",
+                               return_value=True), \
+                mock.patch.object(wifi_popup.subprocess, "run",
+                                  return_value=fake_result()) as run, \
                 mock.patch.object(wifi_popup, "ensure_autoconnect"):
             wifi_popup.run_connect("HomeNet-5G", None)
         self.assertEqual(run.call_count, 1)

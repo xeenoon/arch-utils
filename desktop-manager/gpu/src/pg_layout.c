@@ -65,6 +65,13 @@ PgGeometry pg_layout_compute(const PgLayoutConfig *cfg)
     return g;
 }
 
+/* Both buttons are the label plus padding, never narrower than a tap target. */
+static float button_width(const PgLayoutConfig *cfg, float label_width)
+{
+    const float w = label_width + cfg->button_pad * 2;
+    return w < 24 ? 24 : w;
+}
+
 PgButtonBox pg_layout_button(const PgLayoutConfig *cfg, const PgGeometry *geom,
                              float label_width, bool has_label, float row_y)
 {
@@ -72,14 +79,35 @@ PgButtonBox pg_layout_button(const PgLayoutConfig *cfg, const PgGeometry *geom,
     if (!has_label) return box;
 
     if (cfg->button_auto) {
-        box.w = label_width + cfg->button_pad * 2;
-        if (box.w < 24) box.w = 24;
+        box.w = button_width(cfg, label_width);
         box.x = cfg->side_margin + geom->row_w - PG_ROW_PAD_R - box.w;
     } else {
         if (cfg->action_width <= 0) return box;
         box.w = (float)cfg->action_width;
         box.x = cfg->side_margin + geom->action_x;
     }
+    box.h = cfg->button_height;
+    box.y = row_y + (cfg->row_height - cfg->button_height) / 2.0f;
+    box.visible = true;
+    return box;
+}
+
+PgButtonBox pg_layout_button_secondary(const PgLayoutConfig *cfg,
+                                       const PgGeometry *geom,
+                                       const PgButtonBox *primary,
+                                       float label_width, bool has_label,
+                                       float row_y)
+{
+    PgButtonBox box = {0};
+    if (!has_label || !cfg->button_auto) return box;
+
+    /* Without a primary it simply takes the right edge itself, so a row that
+       offers only the secondary action still looks like every other row. */
+    const float right = (primary && primary->visible)
+        ? primary->x - PG_BOX_SPACING
+        : cfg->side_margin + geom->row_w - PG_ROW_PAD_R;
+    box.w = button_width(cfg, label_width);
+    box.x = right - box.w;
     box.h = cfg->button_height;
     box.y = row_y + (cfg->row_height - cfg->button_height) / 2.0f;
     box.visible = true;

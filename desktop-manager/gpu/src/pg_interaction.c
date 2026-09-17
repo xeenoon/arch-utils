@@ -15,11 +15,12 @@ void pg_interaction_reset(PgInteraction *in)
     memset(in, 0, sizeof *in);
     in->pointer_x = in->pointer_y = -1;
     in->hover_row = in->press_row = -1;
+    in->pin_slot = -1;
 }
 
 float pg_scroll_limit(const PgView *view)
 {
-    const float span = view->model->count * view->geom->row_pitch
+    const float span = view->model->slots * view->geom->row_pitch
                      - view->config->row_gap - view->geom->list_height;
     return span > 0 ? span : 0;
 }
@@ -40,10 +41,10 @@ bool pg_scrollbar_thumb(const PgInteraction *in, const PgView *view,
                         float *thumb_y, float *thumb_h)
 {
     const float limit = pg_scroll_limit(view);
-    if (limit <= 0 || view->model->count <= 0) return false;
+    if (limit <= 0 || view->model->slots <= 0) return false;
     const float track = view->geom->list_height - PG_SBAR_TROUGH_INSET * 2;
     float height = track * view->geom->list_height
-                 / (view->model->count * view->geom->row_pitch);
+                 / (view->model->slots * view->geom->row_pitch);
     if (height < PG_SBAR_MIN_THUMB) height = PG_SBAR_MIN_THUMB;
     if (height > track) height = track;
     *thumb_h = height;
@@ -59,6 +60,24 @@ static PgButtonBox row_button(const PgView *view, const PgRow *row, float row_y)
     const float label_w = has_label
         ? pg_font_measure(view->fonts, PG_FONT_SMALL, row->action) : 0;
     return pg_layout_button(view->config, view->geom, label_w, has_label, row_y);
+}
+
+/* The same, for the button sitting to the primary's left. */
+static PgButtonBox row_button2(const PgView *view, const PgRow *row,
+                               const PgButtonBox *primary, float row_y)
+{
+    const bool has_label = row->action2[0] != '\0';
+    const float label_w = has_label
+        ? pg_font_measure(view->fonts, PG_FONT_SMALL, row->action2) : 0;
+    return pg_layout_button_secondary(view->config, view->geom, primary,
+                                      label_w, has_label, row_y);
+}
+
+/* Buttons span the full row height, so the row hit is the y test. */
+static bool over_button(const PgInteraction *in, const PgButtonBox *box)
+{
+    return box->visible && in->pointer_x >= box->x
+        && in->pointer_x <= box->x + box->w;
 }
 
 static bool over_scrollbar(const PgInteraction *in, const PgView *view)
@@ -89,9 +108,10 @@ static bool hit_test(PgInteraction *in, const PgView *view)
 {
     const int was_row = in->hover_row;
     const bool was_button = in->hover_button, was_bar = in->hover_bar;
+    const bool was_button2 = in->hover_button2;
 
     in->hover_row = -1;
-    in->hover_button = false;
+    in->hover_button = in->hover_button2 = false;
     in->hover_bar = in->dragging || over_scrollbar(in, view);
 
     const float top = view->geom->list_top;
@@ -100,20 +120,30 @@ static bool hit_test(PgInteraction *in, const PgView *view)
        must not also light up. */
     if (!in->hover_bar && in->pointer_x >= 0
         && in->pointer_y >= top && in->pointer_y < bottom) {
-        const int index =
+        const int slot =
             (int)((in->pointer_y - top + in->scroll) / view->geom->row_pitch);
-        if (index >= 0 && index < view->model->count) {
-            in->hover_row = index;
-            const PgRow *row = &view->model->rows[index];
-            const float row_y = top + index * view->geom->row_pitch - in->scroll;
+        /* A gap holds no row, so the pointer resting in one hovers nothing
+           and lets the list fall back into its proper order. */
+        const PgRow *row = pg_model_row(view->model, slot);
+        if (row) {
+            in->hover_row = slot;
+            const float row_y = top + slot * view->geom->row_pitch - in->scroll;
             const PgButtonBox button = row_button(view, row, row_y);
-            if (button.visible && !(row->flags & PG_ACTION_OFF))
-                in->hover_button = in->pointer_x >= button.x
-                                && in->pointer_x <= button.x + button.w;
+            const PgButtonBox alt = row_button2(view, row, &button, row_y);
+            if (!(row->flags & PG_ACTION_OFF)) {
+                in->hover_button  = over_button(in, &button);
+                in->hover_button2 = over_button(in, &alt);
+            }
         }
     }
+    /* Whatever is hovered is what is pinned; nothing hovered pins nothing,
+       and the next arrangement puts the list back in the caller's order. */
+    const PgRow *hovered = pg_model_row(view->model, in->hover_row);
+    in->pin_id = hovered ? hovered->id : 0;
+    in->pin_slot = hovered ? in->hover_row : -1;
+
     return in->hover_row != was_row || in->hover_button != was_button
-        || in->hover_bar != was_bar;
+        || in->hover_button2 != was_button2 || in->hover_bar != was_bar;
 }
 
 bool pg_pointer_move(PgInteraction *in, const PgView *view, double x, double y)
@@ -128,6 +158,11 @@ bool pg_pointer_move(PgInteraction *in, const PgView *view, double x, double y)
         changed = true;
     }
     return hit_test(in, view) || changed;
+}
+
+bool pg_hover_refresh(PgInteraction *in, const PgView *view)
+{
+    return hit_test(in, view);
 }
 
 bool pg_pointer_leave(PgInteraction *in, const PgView *view)
@@ -153,7 +188,11 @@ bool pg_pointer_down(PgInteraction *in, const PgView *view)
         hit_test(in, view);
         return true;
     }
-    in->press_row = (in->hover_row >= 0 && in->hover_button) ? in->hover_row : -1;
+    in->press_row = (in->hover_row >= 0 && (in->hover_button || in->hover_button2))
+                  ? in->hover_row : -1;
+    /* Remembered from the press: releasing over the other button of the same
+       row must not fire the action you did not press. */
+    in->press_alt = in->hover_button2;
     return true;
 }
 
@@ -166,9 +205,12 @@ bool pg_pointer_up(PgInteraction *in, const PgView *view, int *clicked_id)
         hit_test(in, view);
         return true;
     }
-    if (in->press_row >= 0 && in->press_row == in->hover_row && in->hover_button) {
+    const PgRow *pressed = pg_model_row(view->model, in->press_row);
+    const bool on_pressed_button = in->press_alt ? in->hover_button2
+                                                 : in->hover_button;
+    if (pressed && in->press_row == in->hover_row && on_pressed_button) {
         in->clicks++;
-        *clicked_id = view->model->rows[in->press_row].id;
+        *clicked_id = in->press_alt ? pressed->alt_id : pressed->id;
     }
     in->press_row = -1;
     return true;

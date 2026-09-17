@@ -62,6 +62,8 @@ void pg_request_frame(PgContext *ctx);
 /* A gathered read-only view, for the interaction layer. */
 PgView pg_context_view(const PgContext *ctx);
 
+/* Re-lays the rows around the pinned one and re-tests the hover. */
+void pg_settle_rows(PgContext *ctx);
 /* Called by the platform layer when an event changed something visible. */
 void pg_on_damage(PgContext *ctx);
 void pg_on_click(PgContext *ctx, int row_id);

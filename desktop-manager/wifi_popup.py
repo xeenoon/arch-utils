@@ -355,31 +355,71 @@ def run_connect_enterprise(ssid: str, username: str, password: str | None,
     )
 
 
+def replace_saved_psk(ssid: str, password: str):
+    """Put a freshly typed password on a saved profile and bring it up.
+
+    `nmcli device wifi connect` reuses a saved profile's stale password
+    rather than updating it, so a new one has to be written explicitly or the
+    join keeps failing no matter what is typed. Deleting the profile and
+    letting NetworkManager recreate it is the obvious way to do that, and it
+    is why this used to lose networks: the delete lands before the join, so a
+    join that then fails leaves nothing at all behind, and the network is
+    forgotten along with its priority, its retry count and any static
+    addressing. That is not a rare path — wpa_supplicant reports a 4-way
+    handshake timeout as WRONG_KEY, so an AP that merely stalls asks for a
+    password that was correct all along, and the retype is what destroys it.
+
+    Overwriting the secret in place keeps the profile whichever way the join
+    goes. It also keeps the security NetworkManager detected when the profile
+    was first created — WPA2 against WPA3/SAE — which a hand-built
+    replacement profile would have to guess at."""
+    modify = subprocess.run(
+        ["nmcli", "connection", "modify", "id", ssid, "wifi-sec.psk", password],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if modify.returncode != 0:
+        # Nothing was changed, so the profile is still there to try again.
+        return modify
+    return subprocess.run(
+        ["nmcli", "connection", "up", "id", ssid],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
 def run_connect(ssid: str, password: str | None, username: str | None = None,
                 device: str | None = None):
     if username:
         return run_connect_enterprise(ssid, username, password, device)
-    if password:
-        # `nmcli device wifi connect` reuses an existing saved profile of the
-        # same name instead of updating its secrets, so a stale/mistyped
-        # password (or one the router owner has since changed) keeps getting
-        # silently reused and the connect keeps failing no matter what is
-        # typed. Delete any existing profile first so a freshly typed
-        # password always wins and gets saved, matching run_connect_enterprise.
-        subprocess.run(
-            ["nmcli", "connection", "delete", "id", ssid],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    cmd = ["nmcli", "device", "wifi", "connect", ssid]
-    if password:
-        cmd.extend(["password", password])
-    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if result.returncode == 0:
-        # A fresh `device wifi connect` creates a saved profile; make sure it
-        # is set to rejoin automatically next time the AP is seen.
-        ensure_autoconnect(ssid)
+    if password and connection_is_secured(ssid):
+        result = replace_saved_psk(ssid, password)
+    else:
+        if password:
+            # Either nothing is saved under this name, or what is saved
+            # carries no secret — an open network's profile, which
+            # `device wifi connect` would reuse as-is and fail on. Neither
+            # holds anything worth keeping, so clear the way and let
+            # NetworkManager build a profile around the security it detects
+            # on the air.
+            subprocess.run(
+                ["nmcli", "connection", "delete", "id", ssid],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        cmd = ["nmcli", "device", "wifi", "connect", ssid]
+        if password:
+            cmd.extend(["password", password])
+        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    # Whether or not the join worked: `nmcli device wifi connect` commits the
+    # profile before it activates (connection-add-activate), so a failed join
+    # still leaves one saved — and NetworkManager defaults it to autoconnect
+    # yes. On an open network that is a profile armed to rejoin silently,
+    # which is precisely what must be disarmed.
+    ensure_autoconnect(ssid)
     return result
 
 

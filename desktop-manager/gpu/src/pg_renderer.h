@@ -33,7 +33,7 @@ typedef struct {
     const char *header_title, *header_value, *header_meta;
     float scroll;
     int   hover_row, press_row;
-    bool  hover_button, hover_bar, dragging;
+    bool  hover_button, hover_button2, hover_bar, dragging;
     bool  has_thumb;
     float thumb_y, thumb_h;
 } PgScene;

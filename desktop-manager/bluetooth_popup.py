@@ -219,6 +219,18 @@ def run_pair(mac: str):
     return bluetoothctl("pair", mac)
 
 
+def run_forget(mac: str):
+    """Drop the bond, so the device can be paired from scratch.
+
+    The pairing lives on both ends, and only one of them is ours. When the
+    remote end has dropped or replaced its key -- a headset paired to a third
+    device, or factory reset -- ours is stale and every connect fails
+    authentication; nothing short of removing it and pairing again clears
+    that. `remove` disconnects first if it has to.
+    """
+    return bluetoothctl("remove", mac)
+
+
 def bluetooth_is_ready():
     result = bluetoothctl("show")
     if result.returncode != 0:
