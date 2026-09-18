@@ -64,3 +64,19 @@ costs nothing when the screen is dark -- no explicit check needed.
   * Art is rasterised at the output's device scale (eDP-1 is 1.5x).
   * One independent simulation per output for now; heads do not cross between
     monitors.
+
+## Assets
+
+`assets/` holds the two heads, traced from `source-photo.webp` (a whiteboard
+doodle) by classifying ink pixels into orange and blue against a
+lighting-normalised local paper estimate, then tracing each mask with potrace.
+
+The SVGs are the source of truth and are already rotated upright (the doodle
+was drawn sideways); the checked-in PNGs are a convenience render. The blue
+head's face oval was never finished in the original -- the orange head sits
+where the top of the arc would go -- so that segment is reconstructed: an
+ellipse fitted to the drawn part of the arc gives the outgoing tangent, and a
+Bezier at the measured 10px stroke width bridges to where the hairline starts.
+
+Final rasterisation should happen at the output's device scale rather than
+scaling the checked-in PNGs, or the art goes soft on the 1.5x panel.
