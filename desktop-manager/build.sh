@@ -356,7 +356,7 @@ install_desktop() {
   install_plain "$REPO_DIR/config/waybar/window-name-overrides.json" "$HOME/.config/waybar/window-name-overrides.json" 644
 
   install_plain "$REPO_DIR/config/dunst/dunstrc" "$HOME/.config/dunst/dunstrc" 644
-  install_plain "$REPO_DIR/config/swaylock/config" "$HOME/.config/swaylock/config" 644
+  render_template "$REPO_DIR/config/swaylock/config" "$HOME/.config/swaylock/config" 644
   install_plain "$REPO_DIR/config/wofi/config" "$HOME/.config/wofi/config" 644
   install_plain "$REPO_DIR/config/wofi/style.css" "$HOME/.config/wofi/style.css" 644
   install_plain "$REPO_DIR/config/foot/foot.ini" "$HOME/.config/foot/foot.ini" 644

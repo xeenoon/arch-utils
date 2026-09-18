@@ -1,6 +1,12 @@
 ignore-empty-password
 disable-caps-lock-text
-color=808080
+# Background image, resolved through the stable install-root symlink. Swap the
+# PNG at that path to change the lock screen; swaylock falls back to `color`
+# below if it cannot be read, so that is set to the image's base tone rather
+# than to a grey that would flash on failure.
+image=__REPO_DIR__/lockscreen/assets/background.png
+scaling=fill
+color=16171A
 
 text-ver-color=00000000
 text-wrong-color=1e1e1e

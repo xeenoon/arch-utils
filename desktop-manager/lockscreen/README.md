@@ -60,8 +60,32 @@ To revert:
 
     rm ~/.local/bin/swaylock
 
-Note the background colour comes from `~/.config/swaylock/config` (`color=808080`,
-hence the grey); the heads are drawn over whatever that is set to.
+## Background
+
+The lock background used to be a flat grey (`color=808080`). It is now an
+image, `assets/background.png`, wired up in `config/swaylock/config` as:
+
+    image=__REPO_DIR__/lockscreen/assets/background.png
+    scaling=fill
+
+`__REPO_DIR__` is substituted at install time with the stable install-root
+symlink, so the path keeps working across rebuilds. **Swap the PNG at that path
+to change the lock screen** -- nothing else needs touching, and any size works
+since `scaling=fill` covers the output.
+
+This is independent of the `--bouncing-heads` toggle: `image=` is plain
+upstream swaylock, so the background applies whether or not the patched locker
+is installed.
+
+`color` is still read, but only as the fallback when the image cannot be
+loaded, so it is set to the image's base tone (`16171A`) rather than to a grey
+that would flash if the asset ever went missing.
+
+The shipped PNG is a dark, low-contrast backdrop -- a soft off-centre glow, a
+vignette, and a very faint grid as a nod to the whiteboard -- chosen so the
+orange and blue heads stay legible on top. It is dithered to a 64-colour
+palette, which keeps an 8-bit ramp this shallow from banding while holding the
+file to 60K.
 
 ## Testing
 
