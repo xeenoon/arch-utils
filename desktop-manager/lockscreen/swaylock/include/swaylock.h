@@ -5,6 +5,7 @@
 #include <wayland-client.h>
 #include "background-image.h"
 #include "cairo.h"
+#include "dvd.h"
 #include "pool-buffer.h"
 #include "seat.h"
 
@@ -100,6 +101,7 @@ struct swaylock_state {
 	bool run_display, locked;
 	struct ext_session_lock_manager_v1 *ext_session_lock_manager_v1;
 	struct ext_session_lock_v1 *ext_session_lock_v1;
+	cairo_surface_t *dvd_art[DVD_HEAD_COUNT]; // bouncing head art, shared
 };
 
 struct swaylock_surface {
@@ -122,6 +124,7 @@ struct swaylock_surface {
 	struct wl_callback *frame;
 	// Dimensions of last wl_buffer committed to background surface
 	int last_buffer_width, last_buffer_height;
+	struct dvd_anim dvd; // bouncing heads, one simulation per output
 };
 
 // There is exactly one swaylock_image for each -i argument

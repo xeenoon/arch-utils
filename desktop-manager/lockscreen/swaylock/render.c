@@ -4,6 +4,7 @@
 #include <wayland-client.h>
 #include "cairo.h"
 #include "background-image.h"
+#include "dvd.h"
 #include "swaylock.h"
 #include "log.h"
 
@@ -40,6 +41,9 @@ static void surface_frame_handle_done(void *data, struct wl_callback *callback,
 	wl_callback_destroy(callback);
 	surface->frame = NULL;
 
+	// Advance the bouncing heads, then let render() commit the parent, which
+	// is what applies their new subsurface positions.
+	dvd_step(surface, time);
 	render(surface);
 }
 
@@ -58,8 +62,8 @@ void render(struct swaylock_surface *surface) {
 		return; // not yet configured
 	}
 
-	if (!surface->dirty || surface->frame) {
-		// Nothing to do or frame already pending
+	if (surface->frame) {
+		// Frame already pending
 		return;
 	}
 
@@ -102,8 +106,15 @@ void render(struct swaylock_surface *surface) {
 	// It is possible for the surface scale to change even if the wl_buffer size hasn't
 	wl_surface_set_buffer_scale(surface->surface, surface->scale);
 
-	render_frame(surface);
-	surface->dirty = false;
+	dvd_init_surface(surface);
+
+	// The heads animate every frame, but the indicator only needs repainting
+	// when something about the password state actually changed.
+	if (surface->dirty) {
+		render_frame(surface);
+		surface->dirty = false;
+	}
+
 	surface->frame = wl_surface_frame(surface->surface);
 	wl_callback_add_listener(surface->frame, &surface_frame_listener, surface);
 	wl_surface_commit(surface->surface);

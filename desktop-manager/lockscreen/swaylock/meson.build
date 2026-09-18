@@ -76,6 +76,10 @@ conf_data = configuration_data()
 conf_data.set_quoted('SYSCONFDIR', get_option('prefix') / get_option('sysconfdir'))
 conf_data.set_quoted('SWAYLOCK_VERSION', version)
 conf_data.set10('HAVE_GDK_PIXBUF', gdk_pixbuf.found())
+# Head art lives beside the vendored source, in lockscreen/assets.
+conf_data.set_quoted('DVD_ASSET_DIR',
+	get_option('dvd-asset-dir') != '' ? get_option('dvd-asset-dir')
+		: meson.current_source_dir() / '..' / 'assets')
 
 subdir('include')
 
@@ -92,6 +96,7 @@ sources = [
 	'background-image.c',
 	'cairo.c',
 	'comm.c',
+	'dvd.c',
 	'log.c',
 	'loop.c',
 	'main.c',

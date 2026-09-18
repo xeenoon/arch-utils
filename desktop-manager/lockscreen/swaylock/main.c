@@ -108,6 +108,7 @@ static void destroy_surface(struct swaylock_surface *surface) {
 	if (surface->surface != NULL) {
 		wl_surface_destroy(surface->surface);
 	}
+	dvd_destroy_surface(surface);
 	destroy_buffer(&surface->indicator_buffers[0]);
 	destroy_buffer(&surface->indicator_buffers[1]);
 	wl_output_release(surface->output);
@@ -1257,6 +1258,13 @@ int main(int argc, char **argv) {
 	sa.sa_flags = SA_RESTART;
 	sigaction(SIGUSR1, &sa, NULL);
 
+	// A missing or unreadable asset must not stop the screen from locking.
+	if (!dvd_load_art(&state)) {
+		swaylock_log(LOG_ERROR,
+			"Continuing without the bouncing heads; the lock still works.");
+		dvd_destroy_art(&state);
+	}
+
 	state.run_display = true;
 	while (state.run_display) {
 		errno = 0;
@@ -1269,6 +1277,7 @@ int main(int argc, char **argv) {
 	ext_session_lock_v1_unlock_and_destroy(state.ext_session_lock_v1);
 	wl_display_roundtrip(state.display);
 
+	dvd_destroy_art(&state);
 	free(state.args.font);
 	cairo_destroy(state.test_cairo);
 	cairo_surface_destroy(state.test_surface);
