@@ -28,6 +28,26 @@ Auth needs no setuid and no sudo: `/etc/pam.d/swaylock` exists, and PAM's
 `pam_unix` reads shadow through the setuid `unix_chkpwd` helper, exactly as it
 does for the packaged binary.
 
+## Install
+
+    ./install.sh
+
+Copies the built binary to `~/.local/bin/swaylock`, which comes first on PATH
+and so shadows the packaged `/usr/bin/swaylock` for every bare `swaylock` call
+-- the `$mod+l` binding, swayidle's `before-sleep`, and desktop-manager's own
+calls all use the bare name. No sudo, and the packaged binary stays in place as
+a fallback.
+
+It copies rather than symlinks the build output on purpose: a `ninja clean` or
+a failed rebuild must not be able to break the lock screen.
+
+To revert:
+
+    rm ~/.local/bin/swaylock
+
+Note the background colour comes from `~/.config/swaylock/config` (`color=808080`,
+hence the grey); the heads are drawn over whatever that is set to.
+
 ## Testing
 
 This is a lock screen -- the only meaningful test is locking the screen with
