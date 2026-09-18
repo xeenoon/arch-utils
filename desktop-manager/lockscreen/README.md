@@ -30,6 +30,21 @@ does for the packaged binary.
 
 ## Install
 
+Normally through the desktop build, which owns the toggle:
+
+    ./build.sh --bouncing-heads     # patched locker, 20s locked-idle blank
+    ./build.sh                      # packaged swaylock, 3s blank
+
+The toggle is sticky in the same sense as `--session-restore`: it is recorded
+at `$XDG_STATE_HOME/desktop-manager/bouncing-heads.enabled`, and a build
+without the flag turns it back off. A failed lockscreen build falls back to the
+packaged swaylock rather than leaving the session without a locker.
+
+The locked-idle blank follows the toggle, because the longer wait only earns
+its keep when there is something on screen to look at.
+
+To install just the locker without a full desktop build:
+
     ./install.sh
 
 Copies the built binary to `~/.local/bin/swaylock`, which comes first on PATH

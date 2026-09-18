@@ -9,19 +9,26 @@ DATA_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/desktop-manager"
 INSTALL_ROOT="$DATA_ROOT/current"
 BACKUP_ROOT="$STATE_ROOT/backups/$(date +%Y%m%d-%H%M%S)"
 SESSION_RESTORE_FLAG="$STATE_ROOT/session-restore.enabled"
+BOUNCING_HEADS_FLAG="$STATE_ROOT/bouncing-heads.enabled"
 INSTALL_PACKAGES=0
 SESSION_RESTORE=0
+BOUNCING_HEADS=0
 CHECK_ONLY=0
 BACKUP_USED=0
 
 usage() {
   cat <<'EOF'
-usage: ./build.sh [--install-packages] [--session-restore] [--check-only]
+usage: ./build.sh [--install-packages] [--session-restore] [--bouncing-heads]
+                 [--check-only]
 
   --install-packages  Install packages from arch-packages.txt with pacman.
   --session-restore   Wire up the experimental Chromium/tmux/Sway session
                       restore stack. Without it the desktop uses plain foot
                       terminals and plain Chromium.
+  --bouncing-heads    Build lockscreen/ and use the patched swaylock that
+                      bounces the two heads around the locked screen. Without
+                      it the packaged swaylock is used, and the locked-idle
+                      blank drops back to 3s from the 20s the animation wants.
   --check-only        Validate source files without installing or restarting.
 EOF
 }
@@ -33,6 +40,9 @@ while (($#)); do
       ;;
     --session-restore)
       SESSION_RESTORE=1
+      ;;
+    --bouncing-heads)
+      BOUNCING_HEADS=1
       ;;
     --check-only)
       CHECK_ONLY=1
@@ -273,6 +283,44 @@ validate_sources() {
   fi
 }
 
+# The locked-idle blank only needs to wait while something is on screen worth
+# looking at, so the timeout follows the animation toggle.
+install_swayidle_lock() {
+  local tmp timeout
+  if ((BOUNCING_HEADS)); then
+    timeout=20
+  else
+    timeout=3
+  fi
+  tmp="$(mktemp)"
+  sed "s|__LOCK_IDLE_TIMEOUT__|$timeout|g" \
+    "$REPO_DIR/config/local-bin/swayidle-lock" > "$tmp"
+  backup_target "$HOME/.local/bin/swayidle-lock"
+  install -Dm755 "$tmp" "$HOME/.local/bin/swayidle-lock"
+  rm -f "$tmp"
+}
+
+# ~/.local/bin precedes /usr/bin on PATH, so dropping the patched binary there
+# shadows the packaged swaylock for every bare `swaylock` call. Copy rather
+# than symlink: a `ninja clean` must not be able to break the lock screen.
+install_lockscreen() {
+  local target="$HOME/.local/bin/swaylock"
+
+  if ((! BOUNCING_HEADS)); then
+    rm -f "$target"
+    return 0
+  fi
+
+  echo "==> Building the bouncing-heads lock screen"
+  if ! "$REPO_DIR/lockscreen/build.sh" >/dev/null; then
+    # Never leave the session without a working locker.
+    rm -f "$target"
+    echo "warning: lockscreen build failed; keeping the packaged swaylock" >&2
+    return 0
+  fi
+  install -Dm755 "$REPO_DIR/lockscreen/swaylock/build/swaylock" "$target"
+}
+
 install_desktop() {
   if ((INSTALL_PACKAGES)); then
     install_packages
@@ -285,6 +333,12 @@ install_desktop() {
     : > "$SESSION_RESTORE_FLAG"
   else
     rm -f "$SESSION_RESTORE_FLAG"
+  fi
+
+  if ((BOUNCING_HEADS)); then
+    : > "$BOUNCING_HEADS_FLAG"
+  else
+    rm -f "$BOUNCING_HEADS_FLAG"
   fi
 
   render_template "$REPO_DIR/config/sway/config" "$HOME/.config/sway/config" 644
@@ -309,7 +363,7 @@ install_desktop() {
   render_template "$REPO_DIR/config/tmux/tmux.conf" "$HOME/.tmux.conf" 644
   install_plain "$REPO_DIR/config/apps/battery-saver.json" "$HOME/.config/battery-saver.json" 644
   install_plain "$REPO_DIR/config/apps/keepass-popup.json" "$HOME/.config/keepass-popup.json" 644
-  install_plain "$REPO_DIR/config/local-bin/swayidle-lock" "$HOME/.local/bin/swayidle-lock" 755
+  install_swayidle_lock
   install_plain "$REPO_DIR/assets/wallpapers/catppuccin_wallpaper_1.png" "$HOME/.img/wallpapers/catppuccin_wallpaper_1.png" 644
 
   if [[ ! -e "$HOME/.local/share/keepass/dummy.kdbx" ]]; then
@@ -317,6 +371,8 @@ install_desktop() {
   fi
 
   install_cpu_reserve_units
+
+  install_lockscreen
 
   if ((SESSION_RESTORE)); then
     "$REPO_DIR/chromium_session/bin/install" --browser chromium >/dev/null
@@ -434,5 +490,10 @@ if ((SESSION_RESTORE)); then
   echo "Session restore: ENABLED (experimental)"
 else
   echo "Session restore: disabled"
+fi
+if ((BOUNCING_HEADS)); then
+  echo "Bouncing heads: ENABLED (patched swaylock in ~/.local/bin)"
+else
+  echo "Bouncing heads: disabled (packaged swaylock)"
 fi
 echo "Waybar log: $WAYBAR_LOG"
