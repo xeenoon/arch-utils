@@ -223,5 +223,22 @@ class BarSlotTests(unittest.TestCase):
         self.assertTrue(all(s is None for s in slots))
         self.assertFalse(ytmcli)
 
+
+class DesktopPickerTests(unittest.TestCase):
+    @staticmethod
+    def ws(num, **kw):
+        return {"num": num, "name": str(num), **kw}
+
+    def test_lists_every_desktop_with_local_tab_numbers(self) -> None:
+        entries = [self.ws(1), self.ws(2), self.ws(3),
+                   self.ws(11), self.ws(12),
+                   self.ws(21), self.ws(22), self.ws(23), self.ws(24)]
+        self.assertEqual(desktops.desktop_groups(entries), [
+            (1, [1, 2, 3]), (2, [1, 2]), (3, [1, 2, 3, 4])])
+
+    def test_reserved_empty_desktop_has_a_selectable_first_tab(self) -> None:
+        self.assertEqual(desktops.desktop_groups([self.ws(1)], reserved=[3]),
+                         [(1, [1]), (3, [1])])
+
 if __name__ == "__main__":
     unittest.main()

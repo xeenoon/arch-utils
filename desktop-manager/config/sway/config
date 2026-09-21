@@ -29,10 +29,10 @@ set $menu wmenu-run
 ### Appearance
 #
 font pango:Adwaita Sans,Symbols Nerd Font,Noto Color Emoji 9
-default_border pixel 3
+default_border pixel 1
 for_window [app_id="nvim-markdown-preview"] border normal
-default_floating_border pixel 3
-gaps inner 9
+default_floating_border pixel 1
+gaps inner 0
 
 # Low-contrast borders: unfocused windows blend into the background, focused
 # windows get a subtle grey edge instead of a bright accent ring.
@@ -137,6 +137,37 @@ input type:touchpad {
     bindsym $mod+8 exec python3 __REPO_DIR__/desktop_workspace.py switch 8
     bindsym $mod+9 exec python3 __REPO_DIR__/desktop_workspace.py switch 9
     bindsym $mod+0 exec python3 __REPO_DIR__/desktop_workspace.py switch 10
+
+    # Hold Ctrl+$mod to open the desktop picker: a popup listing every
+    # desktop down the screen with its own tabs beside it. While the chord
+    # is held, Ctrl+$mod+N picks a desktop and a second Ctrl+$mod+N picks
+    # a tab inside it; releasing either modifier closes the popup and goes
+    # to whatever was picked.
+    #
+    # Deliberately ordinary bindings in the default mode. A sway mode is
+    # what this replaces: it swallowed every other binding while the picker
+    # was up, so a missed exit left a session with no way to reach a
+    # terminal. Here the picker can never hold a key hostage — the popup
+    # takes no keyboard focus, and $mod+Return keeps working throughout.
+    bindsym --no-repeat Control+Super_L exec __REPO_DIR__/popupctl desktop-picker
+    bindsym --no-repeat Control+Super_R exec __REPO_DIR__/popupctl desktop-picker
+    bindsym --no-repeat $mod+Control_L exec __REPO_DIR__/popupctl desktop-picker
+    bindsym --no-repeat $mod+Control_R exec __REPO_DIR__/popupctl desktop-picker
+    # Either half of the chord coming up ends it, whichever went first.
+    bindsym --release Control+Super_L exec __REPO_DIR__/popupctl desktop-release
+    bindsym --release Control+Super_R exec __REPO_DIR__/popupctl desktop-release
+    bindsym --release $mod+Control_L exec __REPO_DIR__/popupctl desktop-release
+    bindsym --release $mod+Control_R exec __REPO_DIR__/popupctl desktop-release
+    bindsym Control+$mod+1 exec __REPO_DIR__/popupctl desktop-key 1
+    bindsym Control+$mod+2 exec __REPO_DIR__/popupctl desktop-key 2
+    bindsym Control+$mod+3 exec __REPO_DIR__/popupctl desktop-key 3
+    bindsym Control+$mod+4 exec __REPO_DIR__/popupctl desktop-key 4
+    bindsym Control+$mod+5 exec __REPO_DIR__/popupctl desktop-key 5
+    bindsym Control+$mod+6 exec __REPO_DIR__/popupctl desktop-key 6
+    bindsym Control+$mod+7 exec __REPO_DIR__/popupctl desktop-key 7
+    bindsym Control+$mod+8 exec __REPO_DIR__/popupctl desktop-key 8
+    bindsym Control+$mod+9 exec __REPO_DIR__/popupctl desktop-key 9
+    bindsym Control+$mod+0 exec __REPO_DIR__/popupctl desktop-key 10
 
     # Move focused container to workspace
     bindsym $mod+Shift+1 exec python3 __REPO_DIR__/desktop_workspace.py move 1

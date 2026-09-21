@@ -112,6 +112,20 @@ workspace)`. `$mod+3` means "local 3 of wherever I am", resolved by
 bound to. Existing workspaces 1..10 are desktop 1 untouched, so switching this
 on migrates nothing.
 
+Hold `Ctrl`+`Mod` to open the desktop picker: a bar popup with one row per
+desktop and that desktop's tabs beside it. Keep the chord held and press
+`Ctrl`+`Mod`+a number to light up a desktop, then a second `Ctrl`+`Mod`+number
+to land on one of its tabs; releasing either modifier closes the picker and
+goes wherever you got to — the desktop alone if you only pressed one number,
+nowhere if you pressed none. Rows are clickable too.
+
+The picker is deliberately not a sway mode. A mode would take every other
+binding out of service for as long as it was up, and leave the session with no
+way to open a terminal if its exit was ever missed. These are plain bindings in
+the default mode and the popup takes no keyboard focus, so `$mod+Return` and
+the rest keep working while it is on screen, and a missed release only costs
+the popup a few seconds on screen before its own timeout takes it away.
+
 Two consequences worth knowing:
 
 - **The bar is fed by popupd, not by `sway/workspaces`.** waybar's own module

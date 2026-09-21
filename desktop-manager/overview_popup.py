@@ -2473,7 +2473,7 @@ class OverviewPopup(Gtk.Window):
                     and abs(d_row) < 0.5 and slot.workspace is not None):
                 for w_index in reversed(range(len(slot.windows))):
                     tile = map_rect(slot.windows[w_index].rect,
-                                    slot.workspace.rect, picture)
+                                    slot.workspace.rect, rect)
                     tx, ty, tw, th = tile
                     if tx <= x <= tx + tw and ty <= y <= ty + th:
                         return (row, col, w_index)

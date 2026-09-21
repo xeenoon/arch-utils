@@ -7,6 +7,6 @@
 guard="${XDG_DATA_HOME:-$HOME/.local/share}/desktop-manager/current/battery_saver.py"
 
 exec swayidle -w \
-    timeout __LOCK_IDLE_TIMEOUT__ "pgrep -x swaylock >/dev/null && python3 '$guard' idle-screen-off" \
+    timeout 3 "pgrep -x swaylock >/dev/null && python3 '$guard' idle-screen-off" \
     resume 'swaymsg "output * power on"' \
     before-sleep 'swaylock -f -c 000000'

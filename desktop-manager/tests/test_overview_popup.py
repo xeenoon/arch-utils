@@ -9,8 +9,10 @@ without a compositor or a mapped window.
 from __future__ import annotations
 
 import unittest
+from types import SimpleNamespace
 
 import overview_popup
+import workspace_shots
 from overview_popup import (
     accumulate_axis,
     half_angles,
@@ -785,6 +787,22 @@ class IconFallbackTests(unittest.TestCase):
 
         self.assertIn("chromium", overview_popup._icon_cache)
         self.assertIs(overview_popup.load_icon("chromium"), first)
+
+
+class HitTestTests(unittest.TestCase):
+    def test_pointer_hit_uses_the_cards_screen_rectangle(self) -> None:
+        window = workspace_shots.Window(
+            1, "foot", "shell", (0, 0, 500, 800), False)
+        workspace = workspace_shots.Workspace(
+            "1", 1, "eDP-1", (0, 0, 1000, 800), True, True, [window])
+        slot = overview_popup.Slot("1", 1, 1, 1, workspace)
+        card = (100.0, 100.0, 400.0, 300.0)
+        popup = SimpleNamespace(
+            row=0, col=0,
+            _cards=[(0, 0, slot, card, 1.0, 1.0, 0.0, 0.0, None, None)])
+
+        self.assertEqual(overview_popup.OverviewPopup.hit_test(popup, 150, 200),
+                         (0, 0, 0))
 
 
 if __name__ == "__main__":

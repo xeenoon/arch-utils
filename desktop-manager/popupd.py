@@ -40,6 +40,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 from dataclasses import dataclass
 
 import gi
@@ -57,7 +58,8 @@ METRICS_PATH = os.environ.get("POPUPD_METRICS", "")
 
 POPUP_NAMES = ("launcher", "keepass", "volume", "brightness", "wifi",
                "bluetooth", "usb", "battery", "power", "sandbox",
-               "processes", "processes-gpu", "bluetooth-gpu", "overview", "tools")
+               "processes", "processes-gpu", "bluetooth-gpu", "overview",
+               "tools", "desktop")
 PREBUILT = ("launcher", "volume", "brightness", "power", "overview")
 # A GPU-rendered popup stands in for the GTK one and shares its tray icon,
 # so the "active" highlight has to follow the module it replaces.
@@ -67,8 +69,10 @@ TRANSIENT = ("wifi", "bluetooth", "usb", "battery", "keepass", "sandbox",
 # Built once and kept. Rebuilding the overview would mean a new GL
 # context per open, and the memory behind one is not fully reclaimed — it
 # grew by tens of megabytes every time. Showing and hiding one window
-# costs nothing, and opens instantly besides.
-RESIDENT = ("overview",)
+# costs nothing, and opens instantly besides. The desktop picker is
+# resident for the other reason: it appears while a chord is held, so a
+# 30ms rebuild lands exactly where it would be felt.
+RESIDENT = ("overview", "desktop")
 # Transients that are not *bar* popups: they cover the screen on their
 # own layer and must not drag the bar in and out on open/close.
 BAR_INDEPENDENT = ("overview",)
@@ -154,6 +158,9 @@ def build_window(name: str):
     elif name == "overview":
         import overview_popup
         win = overview_popup.OverviewPopup(args)
+    elif name == "desktop":
+        import desktop_popup
+        win = desktop_popup.DesktopPopup(args, pick_desktop_target)
     else:
         raise ValueError(f"unknown popup: {name}")
 
@@ -286,6 +293,14 @@ current_active = ""
 TOOL_NAMES = ("keepass", "processes", "usb")
 signal_timer_id = 0
 confirm_timer_id = 0
+# Desktop picker state: None while closed, 0 while open with nothing
+# picked, N once desktop N is armed for its tab digit.
+desktop_selection = None
+desktop_timer_id = 0
+# The picker lives for as long as Ctrl+$mod is held. If that release never
+# arrives (a dropped binding, a compositor reload under the chord) this is
+# what still takes the picker off the screen.
+DESKTOP_PICKER_TIMEOUT_MS = 6000
 # Long enough to fold one round of sensor writes into a single signal, short
 # enough that the bar still feels instant.
 SIGNAL_COALESCE_MS = 80
@@ -494,6 +509,178 @@ def refresh_workspaces() -> bool:
     return GLib.SOURCE_REMOVE
 
 
+def workspace_entries() -> list:
+    """Current sway workspace payload, normalised for picker commands."""
+    import json
+    import workspace_shots
+    raw = workspace_shots.sway("-t", "get_workspaces", "-r")
+    try:
+        entries = json.loads(raw) if raw else []
+    except ValueError:
+        return []
+    return entries if isinstance(entries, list) else []
+
+
+# ---------------------------------------------------------------------------
+# desktop picker
+#
+# Holding Ctrl+$mod opens it, a digit picks the desktop, a second digit
+# picks that desktop's tab, and letting either modifier go closes it —
+# committing whatever was picked. Every one of those keys is an ordinary
+# sway binding in the default mode, and the popup itself never takes the
+# keyboard, so nothing here can take the session hostage: $mod+Return
+# still opens a terminal while the picker is up, and the picker is gone
+# on the release binding, the popup's own close, or the timeout below,
+# whichever lands first.
+# ---------------------------------------------------------------------------
+
+def desktop_state() -> tuple:
+    """(groups, focused desktop, focused local) from one sway query."""
+    import desktops
+    entries = workspace_entries()
+    focused = next((e.get("num") for e in entries
+                    if isinstance(e, dict) and e.get("focused")
+                    and isinstance(e.get("num"), int) and e["num"] >= 1), 1)
+    groups = desktops.desktop_groups(entries, desktops.load())
+    return groups, desktops.desktop_of(focused), desktops.local_of(focused)
+
+
+def arm_desktop_timeout() -> None:
+    global desktop_timer_id
+    cancel_desktop_timeout()
+    desktop_timer_id = GLib.timeout_add(DESKTOP_PICKER_TIMEOUT_MS,
+                                        on_desktop_timeout)
+
+
+def cancel_desktop_timeout() -> None:
+    global desktop_timer_id
+    if desktop_timer_id:
+        GLib.source_remove(desktop_timer_id)
+        desktop_timer_id = 0
+
+
+def on_desktop_timeout() -> bool:
+    global desktop_timer_id
+    desktop_timer_id = 0
+    log("desktop picker: no release seen, closing")
+    close_desktop_picker()
+    return GLib.SOURCE_REMOVE
+
+
+def forget_desktop_picker() -> None:
+    """Drop the picker's state without touching windows — called from
+    hide_popup so any other route that hides the window (another popup
+    opening, close-all) leaves nothing armed behind it."""
+    global desktop_selection
+    desktop_selection = None
+    cancel_desktop_timeout()
+
+
+def close_desktop_picker() -> None:
+    if desktop_selection is None:
+        return
+    hide_popup("desktop", hide_bar=True)   # clears the state via forget_*
+    clear_active()
+    sway_bar("hide")
+
+
+def set_desktop_picker(selected: int = 0) -> None:
+    """Show every desktop, with `selected` armed for its tab digit."""
+    global desktop_selection
+    groups, here, local = desktop_state()
+    if selected and selected not in {desktop for desktop, _locals in groups}:
+        return   # no such desktop: leave the picker exactly as it was
+    desktop_selection = selected
+    arm_desktop_timeout()
+    set_active("desktop")
+    hide_others("desktop")
+    sway_bar("show")
+    try:
+        win = ensure_window("desktop")
+        install_css(win)
+        win.update(groups, here, local, selected)
+        win.show_all()
+    except Exception:
+        # Same unwind as show_popup: a popup that never appears can never
+        # close itself, so nothing would hand the bar or the highlight back.
+        log(f"desktop picker failed:\n{traceback.format_exc().rstrip()}")
+        windows["desktop"] = None
+        forget_desktop_picker()
+        clear_active()
+        sway_bar("hide")
+
+
+def desktop_key(n: int) -> None:
+    """A digit pressed while Ctrl+$mod is held."""
+    if desktop_selection is None:
+        # The picker is not up: its open or release binding was missed, or
+        # the chord was pressed digit-first. Do the plain thing rather than
+        # nothing — the key still means "go to desktop n".
+        jump_to_desktop(n)
+        return
+    if not desktop_selection:
+        set_desktop_picker(n)
+        return
+    select_desktop_tab(n)
+
+
+def desktop_release() -> None:
+    """Ctrl or $mod came back up: commit the armed desktop and close."""
+    if desktop_selection is None:
+        return
+    target = desktop_selection
+    close_desktop_picker()
+    if target:
+        jump_to_desktop(target)
+
+
+def go_to_workspace(num: int) -> None:
+    subprocess.Popen(["swaymsg", "workspace", "number", str(num)],
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def jump_to_desktop(desktop: int) -> None:
+    """Land on a desktop's on-screen workspace, else its lowest slot."""
+    import desktops
+    mine = [e.get("num") for e in workspace_entries()
+            if isinstance(e, dict) and isinstance(e.get("num"), int)
+            and e["num"] >= 1 and desktops.desktop_of(e["num"]) == desktop]
+    visible = [e.get("num") for e in workspace_entries()
+               if isinstance(e, dict) and e.get("visible")
+               and isinstance(e.get("num"), int)
+               and desktops.desktop_of(e["num"]) == desktop]
+    target = visible[0] if visible else (min(mine) if mine
+                                         else desktops.sway_num(desktop, 1))
+    go_to_workspace(target)
+
+
+def select_desktop_tab(local: int) -> None:
+    """Complete the picker by switching to a local slot in its desktop."""
+    import desktops
+    desktop = desktop_selection
+    if not desktop or not 1 <= local <= desktops.BAND:
+        return
+    close_desktop_picker()
+    # An empty slot is a real destination, exactly as $mod+N is on the
+    # desktop you are standing on: sway makes the workspace on arrival.
+    go_to_workspace(desktops.sway_num(desktop, local))
+
+
+def pick_desktop_target(desktop: int, local) -> None:
+    """A click in the picker: the badge jumps to the desktop, a chip to
+    one of its tabs."""
+    import desktops
+    close_desktop_picker()
+    if local is None:
+        jump_to_desktop(desktop)
+    else:
+        go_to_workspace(desktops.sway_num(desktop, local))
+
+
+def cancel_desktop_picker() -> None:
+    close_desktop_picker()
+
+
 def refresh_all_modules() -> None:
     for name, icon in MODULE_ICON.items():
         write_module(name, icon, [])
@@ -636,6 +823,10 @@ def popup_is_visible(name: str) -> bool:
 
 def hide_popup(name: str, hide_bar: bool) -> None:
     """USR2 semantics for prebuilt popups; destroy for transients."""
+    if name == "desktop":
+        # Whoever hid the picker — a release, another popup, close-all —
+        # nothing may stay armed waiting for a digit that now goes nowhere.
+        forget_desktop_picker()
     win = windows[name]
     if win is None:
         return
@@ -668,23 +859,36 @@ def show_popup(name: str, flash: bool) -> None:
     # a hidden bar closes the popup. The first build is slow enough (module
     # imports) to mask that race; rebuilds are ~30ms and lose it -- the
     # popup then only ever appears on its first open.
-    if name in TRANSIENT and name not in BAR_INDEPENDENT:
+    showed_bar = name in TRANSIENT and name not in BAR_INDEPENDENT
+    if showed_bar:
         sway_bar("show")
-    win = ensure_window(name)
-    install_css(win)
-    if name == "launcher":
-        if not popup_is_visible(name):
-            win.toggle_visibility()  # shows; owns bar state itself
-    elif name in ("volume", "brightness", "power"):
-        if flash:
-            win.flash_signal()
-        elif not popup_is_visible(name):
-            win.toggle_signal()  # shows persistent (no flash deadline)
-    elif name in RESIDENT:
-        win.reopen()          # fresh workspaces, wheel back at the start
-        win.show_all()
-    else:
-        win.show_all()
+    # The highlight is already claimed above, and nothing below can hand it
+    # back on its own: a popup that never appears is never closed, so the
+    # destroy hook that normally releases it never runs and the module stays
+    # lit with no way to toggle it off. Unwind it here instead. (A missing
+    # gpu/libpopupgpu.so stranded the bluetooth icon exactly this way.)
+    try:
+        win = ensure_window(name)
+        install_css(win)
+        if name == "launcher":
+            if not popup_is_visible(name):
+                win.toggle_visibility()  # shows; owns bar state itself
+        elif name in ("volume", "brightness", "power"):
+            if flash:
+                win.flash_signal()
+            elif not popup_is_visible(name):
+                win.toggle_signal()  # shows persistent (no flash deadline)
+        elif name in RESIDENT:
+            win.reopen()          # fresh workspaces, wheel back at the start
+            win.show_all()
+        else:
+            win.show_all()
+    except Exception:
+        log(f"show {name} failed:\n{traceback.format_exc().rstrip()}")
+        windows[name] = None
+        clear_active()
+        if showed_bar:
+            sway_bar("hide")
 
 
 def toggle_popup(name: str) -> None:
@@ -725,6 +929,21 @@ def handle_command(line: str) -> None:
         return
     verb = parts[0]
     name = parts[1] if len(parts) > 1 else ""
+
+    if verb == "desktop-picker":
+        set_desktop_picker()
+        return
+    # One verb for every digit of the chord: which stage it lands on is
+    # the picker's business, not the keybinding's.
+    if verb in ("desktop-key", "desktop-select", "desktop-tab") and name.isdigit():
+        desktop_key(int(name))
+        return
+    if verb == "desktop-release":
+        desktop_release()
+        return
+    if verb == "desktop-cancel":
+        cancel_desktop_picker()
+        return
 
     if verb == "blackout":
         if ENABLE_WALLPAPER:

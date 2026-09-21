@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 import workspace_shots
 from workspace_shots import (
@@ -294,6 +295,27 @@ class CaptureGateTests(unittest.TestCase):
     def test_a_never_captured_workspace_is_always_eligible(self) -> None:
         self.assertTrue(should_capture(now=0.0, last=0.0, active=False,
                                        min_interval=0.0))
+
+
+class RetryDelayTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.cache = workspace_shots.ShotCache.__new__(workspace_shots.ShotCache)
+        self.cache.available = True
+        self.cache._last = {"1": 9.0}
+        self.workspace = SkipCaptureTests.ws("1", ("foot",))
+
+    def test_rate_limited_dirty_capture_is_scheduled_for_retry(self) -> None:
+        with mock.patch.object(workspace_shots, "popup_active", return_value=False):
+            self.assertEqual(self.cache.retry_delay(self.workspace, now=10.0), 1.0)
+
+    def test_popup_blocked_dirty_capture_is_scheduled_for_retry(self) -> None:
+        with mock.patch.object(workspace_shots, "popup_active", return_value=True):
+            self.assertEqual(self.cache.retry_delay(self.workspace, now=20.0),
+                             workspace_shots.DEBOUNCE_S)
+
+    def test_excluded_workspace_is_not_retried_forever(self) -> None:
+        workspace = SkipCaptureTests.ws("7", ("ytmcli",))
+        self.assertIsNone(self.cache.retry_delay(workspace, now=20.0))
 
 
 if __name__ == "__main__":

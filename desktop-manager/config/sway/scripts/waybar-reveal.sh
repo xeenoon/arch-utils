@@ -154,9 +154,13 @@ listen() {
     echo "$BASHPID" > "$LISTENER_FILE"
     trap 'rm -f "$LISTENER_FILE"' EXIT
 
-    swaymsg -s "$sock" -t subscribe '["workspace"]' |
+    # -r keeps the event compact. Without it swaymsg pretty-prints, emitting
+    # `"change": "focus"` with a space, which the pattern below silently fails
+    # to match -- the listener stays up and reveals nothing. The match strips
+    # whitespace anyway so neither format can break it again.
+    swaymsg -r -s "$sock" -t subscribe '["workspace"]' |
     while IFS= read -r line; do
-        if [[ "$line" == *'"change":"focus"'* ]]; then
+        if [[ "${line//[[:space:]]/}" == *'"change":"focus"'* ]]; then
             "$0" ping
         fi
     done

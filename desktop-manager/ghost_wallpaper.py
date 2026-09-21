@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Deep-purple pacman-style ghost wallpaper, hosted by popupd.
+"""Wallpaper surfaces hosted by popupd: a still image, or the ghost.
+
+With IMAGE_PATH set (the default) each surface is just that image
+centred on black. Clear it and the deep-purple pacman-style ghost
+below takes over, with the animations described here.
 
 One layer-shell BACKGROUND surface per monitor (hotplug-aware), painted
 with cairo. Three animations, all driven by a single ~25fps frame clock
@@ -38,13 +42,20 @@ import gi
 
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
 gi.require_version("GtkLayerShell", "0.1")
-from gi.repository import Gdk, GLib, Gtk, GtkLayerShell  # noqa: E402
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, GtkLayerShell  # noqa: E402
 
 BG_RGB = (0.118, 0.118, 0.180)        # #1e1e2e catppuccin base
 BODY_RGB = (0.427, 0.157, 0.851)      # #6d28d9 deep violet
 PUPIL_RGB = (0.118, 0.118, 0.180)     # pupils match the background
 EYE_WHITE_RGB = (0.95, 0.95, 0.98)
+
+# Still-image wallpaper: when this file loads, it replaces the ghost —
+# the image is centred on black, nothing animates and the frame clock
+# never starts. Set IMAGE_PATH to None to bring the ghost back.
+IMAGE_PATH = os.path.expanduser("~/.img/wallpapers/finalbg.png")
+IMAGE_BOX = (0.60, 0.55)      # largest image size as a fraction of the surface
 
 FRAME_MS = 40                 # ~25fps clock while animated
 BODY_SCALE = 0.42             # ghost width as a fraction of min(w, h)
@@ -123,6 +134,22 @@ def smoothstep(t: float) -> float:
     return t * t * (3.0 - 2.0 * t)
 
 
+_image_cache = False          # False = not looked at yet, None = no image
+
+
+def image_pixbuf():
+    """The still image, loaded once. None means the ghost draws instead."""
+    global _image_cache
+    if _image_cache is False:
+        _image_cache = None
+        if IMAGE_PATH:
+            try:
+                _image_cache = GdkPixbuf.Pixbuf.new_from_file(IMAGE_PATH)
+            except GLib.Error:
+                _image_cache = None
+    return _image_cache
+
+
 class GhostWallpaper(Gtk.Window):
     def __init__(self, monitor):
         super().__init__(title="ghost-wallpaper")
@@ -183,7 +210,8 @@ class GhostWallpaper(Gtk.Window):
         self.frame_elapsed = 0.0
         self.last_tick = now
         self.animated = True
-        self.timer_id = GLib.timeout_add(FRAME_MS, self.on_frame)
+        self.timer_id = 0
+        self.update_clock()
 
         self.connect("draw", self.on_draw)
         self.connect("realize", self.on_realize)
@@ -475,7 +503,8 @@ class GhostWallpaper(Gtk.Window):
 
     def update_clock(self) -> None:
         """The frame clock runs only while animated AND on-screen."""
-        run = self.animated and self.ghost_shown and not self.blackout
+        run = (image_pixbuf() is None and self.animated
+               and self.ghost_shown and not self.blackout)
         if run and self.timer_id == 0:
             now = time.monotonic()
             self.last_tick = now
@@ -490,10 +519,31 @@ class GhostWallpaper(Gtk.Window):
 
     # -- drawing -----------------------------------------------------------
 
+    def draw_image(self, cr, image) -> None:
+        """Black field, image centred and scaled to fit IMAGE_BOX."""
+        alloc = self.get_allocation()
+        cr.set_source_rgb(0.0, 0.0, 0.0)
+        cr.paint()
+        scale = min(alloc.width * IMAGE_BOX[0] / image.get_width(),
+                    alloc.height * IMAGE_BOX[1] / image.get_height())
+        width = image.get_width() * scale
+        height = image.get_height() * scale
+        cr.save()
+        cr.translate((alloc.width - width) / 2.0,
+                     (alloc.height - height) / 2.0)
+        cr.scale(scale, scale)
+        Gdk.cairo_set_source_pixbuf(cr, image, 0, 0)
+        cr.paint()
+        cr.restore()
+
     def on_draw(self, _widget, cr) -> bool:
         if self.blackout:
             cr.set_source_rgb(0.0, 0.0, 0.0)
             cr.paint()
+            return True
+        image = image_pixbuf()
+        if image is not None:
+            self.draw_image(cr, image)
             return True
         cr.set_source_rgb(*BG_RGB)
         cr.paint()

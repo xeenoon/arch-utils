@@ -336,6 +336,22 @@ class ShotCache:
         self._last[workspace.name] = now
         return True
 
+    def retry_delay(self, workspace: Workspace, now: float = None):
+        """Seconds until a failed gated capture is worth retrying.
+
+        ``None`` means retrying cannot help (capture is unavailable or this
+        workspace is deliberately excluded); zero means capture now.  This is
+        separate from :meth:`capture` so the watcher does not lose a dirty
+        screen merely because the rate limit or an open popup deferred it.
+        """
+        if not self.available or skip_capture(workspace):
+            return None
+        if popup_active():
+            return DEBOUNCE_S
+        now = time.monotonic() if now is None else now
+        remaining = MIN_INTERVAL_S - (now - self._last.get(workspace.name, 0.0))
+        return max(0.0, remaining)
+
     def capture_visible(self, workspaces: list, force: bool = False) -> int:
         """Capture every workspace currently on an output (one per
         output on a multi-head setup)."""
@@ -481,10 +497,31 @@ class ShotWatcher:
             workspaces = get_workspaces()
             if not workspaces:
                 continue
+            retry_after = []
             for workspace in workspaces:
-                if workspace.visible and self.cache.capture(workspace):
+                if not workspace.visible:
+                    continue
+                delay = self.cache.retry_delay(workspace)
+                if delay is None:
+                    continue
+                if delay > 0:
+                    retry_after.append(delay)
+                elif self.cache.capture(workspace):
                     self._announce(workspace)
+                elif self.cache.available:
+                    # A transient grim/compositor failure is not evidence that
+                    # the old pixels became correct. Keep trying, but at the
+                    # normal capture floor rather than spinning.
+                    retry_after.append(MIN_INTERVAL_S)
             self.cache.prune(workspaces)
+            if retry_after:
+                # Keep the dirty state alive. Previously it was cleared before
+                # capture, so a rate-limited or popup-blocked attempt could be
+                # the final attempt forever, leaving the sphere stale until an
+                # unrelated later window event happened.
+                self._dirty.set()
+                if self._stop.wait(min(retry_after)):
+                    return
 
 
 def main() -> int:

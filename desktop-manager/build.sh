@@ -9,26 +9,19 @@ DATA_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/desktop-manager"
 INSTALL_ROOT="$DATA_ROOT/current"
 BACKUP_ROOT="$STATE_ROOT/backups/$(date +%Y%m%d-%H%M%S)"
 SESSION_RESTORE_FLAG="$STATE_ROOT/session-restore.enabled"
-BOUNCING_HEADS_FLAG="$STATE_ROOT/bouncing-heads.enabled"
 INSTALL_PACKAGES=0
 SESSION_RESTORE=0
-BOUNCING_HEADS=0
 CHECK_ONLY=0
 BACKUP_USED=0
 
 usage() {
   cat <<'EOF'
-usage: ./build.sh [--install-packages] [--session-restore] [--bouncing-heads]
-                 [--check-only]
+usage: ./build.sh [--install-packages] [--session-restore] [--check-only]
 
   --install-packages  Install packages from arch-packages.txt with pacman.
   --session-restore   Wire up the experimental Chromium/tmux/Sway session
                       restore stack. Without it the desktop uses plain foot
                       terminals and plain Chromium.
-  --bouncing-heads    Build lockscreen/ and use the patched swaylock that
-                      bounces the two heads around the locked screen. Without
-                      it the packaged swaylock is used, and the locked-idle
-                      blank drops back to 3s from the 20s the animation wants.
   --check-only        Validate source files without installing or restarting.
 EOF
 }
@@ -40,9 +33,6 @@ while (($#)); do
       ;;
     --session-restore)
       SESSION_RESTORE=1
-      ;;
-    --bouncing-heads)
-      BOUNCING_HEADS=1
       ;;
     --check-only)
       CHECK_ONLY=1
@@ -283,48 +273,24 @@ validate_sources() {
   fi
 }
 
-# The locked-idle blank only needs to wait while something is on screen worth
-# looking at, so the timeout follows the animation toggle.
-install_swayidle_lock() {
-  local tmp timeout
-  if ((BOUNCING_HEADS)); then
-    timeout=20
-  else
-    timeout=3
+# gpu/libpopupgpu.so is gitignored, so a fresh clone (or a `make clean`) has
+# no copy of it. popupd still offers the GPU popups unconditionally, and the
+# loader error surfaces only as a stranded tray highlight, so build it here
+# rather than leaving it to whoever remembers `make -C gpu`.
+build_popup_gpu() {
+  [[ -f "$REPO_DIR/gpu/Makefile" ]] || return 0
+  echo "==> Building the GPU popup library"
+  if ! make -C "$REPO_DIR/gpu" >/dev/null; then
+    echo "warning: libpopupgpu.so build failed; GPU popups will not open" >&2
   fi
-  tmp="$(mktemp)"
-  sed "s|__LOCK_IDLE_TIMEOUT__|$timeout|g" \
-    "$REPO_DIR/config/local-bin/swayidle-lock" > "$tmp"
-  backup_target "$HOME/.local/bin/swayidle-lock"
-  install -Dm755 "$tmp" "$HOME/.local/bin/swayidle-lock"
-  rm -f "$tmp"
-}
-
-# ~/.local/bin precedes /usr/bin on PATH, so dropping the patched binary there
-# shadows the packaged swaylock for every bare `swaylock` call. Copy rather
-# than symlink: a `ninja clean` must not be able to break the lock screen.
-install_lockscreen() {
-  local target="$HOME/.local/bin/swaylock"
-
-  if ((! BOUNCING_HEADS)); then
-    rm -f "$target"
-    return 0
-  fi
-
-  echo "==> Building the bouncing-heads lock screen"
-  if ! "$REPO_DIR/lockscreen/build.sh" >/dev/null; then
-    # Never leave the session without a working locker.
-    rm -f "$target"
-    echo "warning: lockscreen build failed; keeping the packaged swaylock" >&2
-    return 0
-  fi
-  install -Dm755 "$REPO_DIR/lockscreen/swaylock/build/swaylock" "$target"
 }
 
 install_desktop() {
   if ((INSTALL_PACKAGES)); then
     install_packages
   fi
+
+  build_popup_gpu
 
   refresh_install_root
 
@@ -333,12 +299,6 @@ install_desktop() {
     : > "$SESSION_RESTORE_FLAG"
   else
     rm -f "$SESSION_RESTORE_FLAG"
-  fi
-
-  if ((BOUNCING_HEADS)); then
-    : > "$BOUNCING_HEADS_FLAG"
-  else
-    rm -f "$BOUNCING_HEADS_FLAG"
   fi
 
   render_template "$REPO_DIR/config/sway/config" "$HOME/.config/sway/config" 644
@@ -356,14 +316,14 @@ install_desktop() {
   install_plain "$REPO_DIR/config/waybar/window-name-overrides.json" "$HOME/.config/waybar/window-name-overrides.json" 644
 
   install_plain "$REPO_DIR/config/dunst/dunstrc" "$HOME/.config/dunst/dunstrc" 644
-  render_template "$REPO_DIR/config/swaylock/config" "$HOME/.config/swaylock/config" 644
+  install_plain "$REPO_DIR/config/swaylock/config" "$HOME/.config/swaylock/config" 644
   install_plain "$REPO_DIR/config/wofi/config" "$HOME/.config/wofi/config" 644
   install_plain "$REPO_DIR/config/wofi/style.css" "$HOME/.config/wofi/style.css" 644
   install_plain "$REPO_DIR/config/foot/foot.ini" "$HOME/.config/foot/foot.ini" 644
   render_template "$REPO_DIR/config/tmux/tmux.conf" "$HOME/.tmux.conf" 644
   install_plain "$REPO_DIR/config/apps/battery-saver.json" "$HOME/.config/battery-saver.json" 644
   install_plain "$REPO_DIR/config/apps/keepass-popup.json" "$HOME/.config/keepass-popup.json" 644
-  install_swayidle_lock
+  install_plain "$REPO_DIR/config/local-bin/swayidle-lock" "$HOME/.local/bin/swayidle-lock" 755
   install_plain "$REPO_DIR/assets/wallpapers/catppuccin_wallpaper_1.png" "$HOME/.img/wallpapers/catppuccin_wallpaper_1.png" 644
 
   if [[ ! -e "$HOME/.local/share/keepass/dummy.kdbx" ]]; then
@@ -371,8 +331,6 @@ install_desktop() {
   fi
 
   install_cpu_reserve_units
-
-  install_lockscreen
 
   if ((SESSION_RESTORE)); then
     "$REPO_DIR/chromium_session/bin/install" --browser chromium >/dev/null
@@ -433,16 +391,19 @@ restart_live_desktop() {
       sleep 0.05
     done
   fi
-  if pgrep -x waybar >/dev/null 2>&1; then
-    # A sway-tracked bar is live: reload it in place to pick up the new config.
-    pkill -USR2 -x waybar 2>/dev/null || true
-  elif swaymsg -t get_version >/dev/null 2>&1; then
-    # No bar left running: ask sway to respawn its bar { } blocks as tracked
-    # children. `swaymsg reload` restarts both mainbar and bottombar. (The old
-    # `swaymsg bar mainbar swaybar_command waybar` here was rejected by sway at
-    # runtime -- "Can only be used in the config file" -- so it silently did
-    # nothing, and it only ever named mainbar, never bottombar.)
+  # `swaymsg reload` is the only thing that makes sway re-read its own config,
+  # and it respawns every bar { } block as a tracked child on the way through.
+  # It used to sit in the fallback branch of a "are all the bars still alive?"
+  # check, so a healthy desktop only ever got waybar's in-place USR2 reload:
+  # build.sh would write the new sway config and sway would keep running the
+  # one it read at login, leaving gaps/borders/bindings stale until logout.
+  # Reload unconditionally -- that covers the bar respawn too, including a
+  # bottombar whose process died.
+  if swaymsg -t get_version >/dev/null 2>&1; then
     swaymsg reload >/dev/null 2>&1 || true
+  elif pgrep -x waybar >/dev/null 2>&1; then
+    # No sway to ask, so a bar running standalone reloads in place instead.
+    pkill -USR2 -x waybar 2>/dev/null || true
   fi
   sleep 0.3
 
@@ -490,10 +451,5 @@ if ((SESSION_RESTORE)); then
   echo "Session restore: ENABLED (experimental)"
 else
   echo "Session restore: disabled"
-fi
-if ((BOUNCING_HEADS)); then
-  echo "Bouncing heads: ENABLED (patched swaylock in ~/.local/bin)"
-else
-  echo "Bouncing heads: disabled (packaged swaylock)"
 fi
 echo "Waybar log: $WAYBAR_LOG"

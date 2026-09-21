@@ -22,6 +22,7 @@ usage() {
   echo "  $0 warm" >&2
   echo "  $0 close-all" >&2
   echo "  $0 bar {show|hide|toggle}" >&2
+  echo "  $0 desktop-picker | desktop-key N | desktop-release | desktop-cancel" >&2
   echo "  $0 daemon {start|stop|restart|status}" >&2
   echo "  $0 codex {start|stop|restart|status}   # compat alias for daemon" >&2
   exit 1
@@ -38,12 +39,46 @@ valid_popup() {
 # popupd lifecycle
 # ---------------------------------------------------------------------------
 
-popupd_pid() {
-  [[ -f "$POPUPD_PID_FILE" ]] || return 1
-  local pid
-  pid="$(cat "$POPUPD_PID_FILE" 2>/dev/null || true)"
-  [[ -n "$pid" ]] || return 1
+is_popupd_pid() {
+  local pid="$1" arg
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  [[ -O "/proc/$pid" && -r "/proc/$pid/cmdline" ]] || return 1
   kill -0 "$pid" 2>/dev/null || return 1
+  while IFS= read -r -d '' arg; do
+    [[ "$arg" == */popupd.py || "$arg" == popupd.py ]] && return 0
+  done < "/proc/$pid/cmdline"
+  return 1
+}
+
+find_popupd_pid() {
+  local proc pid
+  for proc in /proc/[0-9]*; do
+    pid="${proc##*/}"
+    if is_popupd_pid "$pid"; then
+      printf '%s\n' "$pid"
+      return 0
+    fi
+  done
+  return 1
+}
+
+popupd_pid() {
+  local pid=""
+  if [[ -f "$POPUPD_PID_FILE" ]]; then
+    pid="$(<"$POPUPD_PID_FILE")"
+    if is_popupd_pid "$pid"; then
+      printf '%s\n' "$pid"
+      return 0
+    fi
+  fi
+
+  # Recover an already-running daemon whose pid file was lost. Without this,
+  # every keybinding tries to launch a duplicate; the duplicate correctly
+  # refuses to start, but popupctl never reaches the FIFO write, so the key
+  # appears dead even though direct FIFO commands work.
+  pid="$(find_popupd_pid || true)"
+  [[ -n "$pid" ]] || return 1
+  printf '%s\n' "$pid" > "$POPUPD_PID_FILE" 2>/dev/null || true
   printf '%s\n' "$pid"
 }
 
@@ -204,6 +239,15 @@ main() {
         toggle) bar_toggle ;;
         *) usage ;;
       esac
+      ;;
+    desktop-picker|desktop-release|desktop-cancel)
+      send "$cmd"
+      ;;
+    # One verb for every digit of the chord: the first picks a desktop,
+    # the next picks a tab inside it. popupd owns which stage it is on.
+    desktop-key|desktop-select|desktop-tab)   # -select/-tab: older configs
+      [[ "${2:-}" =~ ^([1-9]|10)$ ]] || usage
+      send desktop-key "$2"
       ;;
     daemon|launcher-daemon|codex)  # compat aliases for older deployed configs
       case "${2:-}" in

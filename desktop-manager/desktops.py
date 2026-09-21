@@ -187,3 +187,18 @@ def bar_slots(entries, slots: int = BAND) -> tuple:
             classes.append("urgent")
         out.append((local, classes))
     return out, ytmcli
+
+
+def desktop_groups(entries, reserved=()) -> list:
+    """``[(desktop, [local slots...]), ...]`` for the desktop picker."""
+    entries = [e for e in entries if isinstance(e, dict)]
+    nums = [e.get("num") for e in entries
+            if isinstance(e.get("num"), int) and e["num"] >= 1]
+    groups = []
+    for desktop in visible_desktops(nums, reserved):
+        locals_here = sorted({local_of(num) for num in nums
+                              if desktop_of(num) == desktop})
+        # A reserved empty desktop has a real landing place even though sway
+        # will not materialise it until selected.
+        groups.append((desktop, locals_here or [1]))
+    return groups
