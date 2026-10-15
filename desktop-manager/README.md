@@ -10,6 +10,7 @@ together.
 - `clipboard/`: the standalone clipboard popup daemon used by the sway bindings.
 - repo root: popup runtime, session restore code, Chromium native-host tooling, tests, and vendored `tmux-resurrect`.
 - `assets/`: wallpaper assets referenced by the installed config.
+- `docs/`: detailed subsystem documentation, including [session restoration](docs/session-restore.md).
 
 ## Build
 

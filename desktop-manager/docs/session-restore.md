@@ -256,10 +256,11 @@ the plugin again, and Sway records completed adapter phases. A missing snapshot
 is a successful no-op. A failed transactional Sway restore retains its pending
 snapshot and detailed report for diagnosis.
 
-## Verification
+## Testing
 
-The reproducible commands, measured results, evidence hashes and screenshots
-are recorded in [`proof/VERIFICATION.md`](proof/VERIFICATION.md). The key
-automated result is **50 passed**. GUI proofs use isolated Chromium/tmux state
-except for the explicitly requested, non-destructive scoped capture of the live
-Temporary Chat on workspace 8.
+Run the non-GUI regression suite from the repository root:
+
+```sh
+python3 -m pytest -q
+node --check chromium_session/extension/service_worker.js
+```

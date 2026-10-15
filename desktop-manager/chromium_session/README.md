@@ -103,8 +103,7 @@ with an empty page.
 The archive is a visually faithful, searchable, read-only page. If the site has
 not exposed a durable conversation identifier, it cannot become the same
 interactive server conversation. Use suspend/hibernate for exact renderer and
-connection continuity. `proof/run_chatgpt_temporary_proof.py` validates this
-behavior without reloading or closing the source window.
+connection continuity.
 
 ## Fast rolling checkpoints
 
@@ -153,27 +152,6 @@ The integration test runs a real Unix broker with a fake extension, streams an
 MHTML artifact and a partially filled field, verifies neither secret occurs in
 the persistent file, authenticates/decrypts it, restores the latest snapshot,
 and verifies the offline MHTML URL and duplicate semantics.
-
-For GUI proof, serve `proof/form.html` over loopback, open `?mode=regular` and
-`?mode=incognito`, then invoke `fillWifiPopupProof("REGULAR")` or
-`fillWifiPopupProof("INCOGNITO")` in the isolated test browser. After save and
-duplicate/restore, `readWifiPopupProof()` returns the visible field, storage and
-scroll evidence. The deterministic labels also make it possible to verify that
-the decrypted in-memory MHTML contains the materialized form text.
-
-The complete isolated GUI proof is automated:
-
-```sh
-python3 proof/run_browser_proof.py
-```
-
-It launches a disposable regular/Incognito profile, fills both forms plus a
-standalone popup/app-style window, captures and encrypts them, completely
-closes that Chromium process, restores and duplicates all three windows, stops
-the loopback origin, then proves all three offline MHTML pages still render. It
-records JSON checks and screenshots under
-`proof/artifacts/browser-*`. It detects the user's pre-existing Chromium PID
-set and verifies that those processes remain untouched.
 
 ## Honest boundary
 
