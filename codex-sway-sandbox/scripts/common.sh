@@ -12,11 +12,13 @@ ANDROID_IMAGE_NAME="${ANDROID_IMAGE_NAME:-${IMAGE_NAME%:*}:android}"
 # Built by `./scripts/build --ios`: same image with the iOS SDK and signing
 # tools baked in, selected at boot by `./sandbox --ios`.
 IOS_IMAGE_NAME="${IOS_IMAGE_NAME:-${IMAGE_NAME%:*}:ios}"
-HOST_HOME="${HOST_HOME:-/home/ccw100}"
-DESKTOP_MANAGER_DIR="${DESKTOP_MANAGER_DIR:-$HOST_HOME/repos/desktop-manager}"
-# Self-hosted Forgejo git server (see ~/repos/git-server). Used by `scripts/open`
-# to clone a repo into a sandbox and let the agent push/open PRs.
-GIT_SERVER_SECRETS="${GIT_SERVER_SECRETS:-$HOST_HOME/repos/git-server/.secrets}"
+HOST_HOME="${HOST_HOME:-$HOME}"
+# These projects are siblings both in the arch-utils monorepo and in the
+# original standalone checkout layout.
+DESKTOP_MANAGER_DIR="${DESKTOP_MANAGER_DIR:-$ROOT_DIR/../desktop-manager}"
+# The secret file stays local and ignored; only the git-server tooling is
+# versioned alongside the sandbox.
+GIT_SERVER_SECRETS="${GIT_SERVER_SECRETS:-$ROOT_DIR/../git-server/.secrets}"
 FORGE_HOST_URL="${FORGE_HOST_URL:-http://localhost:3000}"                       # reachable from the host
 FORGE_CONTAINER_URL="${FORGE_CONTAINER_URL:-http://127.0.0.1:31337}"            # per-instance broker inside the sandbox
 FORGE_OWNER="${FORGE_OWNER:-xeenoon}"
@@ -37,6 +39,7 @@ PACKAGE_SKIP=(
   linux
   linux-firmware
   poweralertd
+  steam
   zram-generator
 )
 

@@ -67,7 +67,7 @@ for HOST_REPO in "${HOST_REPOS[@]}"; do
   if ! curl -sf -H "Authorization: token $TOKEN" \
        "$FORGE_HOST_URL/api/v1/repos/$owner/$reponame" >/dev/null; then
     echo "'$owner/$reponame' is not on the git server ($FORGE_HOST_URL)." >&2
-    echo "Import it first (see ~/repos/git-server/scripts/import-repos.sh)." >&2
+    echo "Import it first (see ../git-server/scripts/import-repos.sh)." >&2
     exit 1
   fi
 

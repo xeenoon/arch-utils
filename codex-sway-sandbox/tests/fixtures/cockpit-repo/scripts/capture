@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+set -euo pipefail
+echo "capture is not available in the isolated fixture" >&2
+exit 1

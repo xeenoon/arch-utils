@@ -352,6 +352,7 @@ COPY container/sandbox-url.sh /usr/local/bin/sandbox-url
 COPY container/sandbox-help.sh /usr/local/bin/sandbox
 COPY container/sandbox-view.sh /usr/local/bin/sandbox-view
 COPY container/forge-relay.py /usr/local/libexec/forge-relay
+COPY container/agent-event.sh /usr/local/libexec/agent-event
 COPY container/sandbox-controller.sh /usr/local/bin/sandbox-controller
 COPY container/close-bashrc.sh /etc/sandbox/close-bashrc.sh
 COPY --from=tools /build/wlpointer /usr/local/bin/wlpointer
@@ -373,7 +374,7 @@ RUN ln -sf /usr/local/share/codex-sway-sandbox/ui.py /usr/local/bin/ui \
  && chmod 755 /usr/local/bin/entrypoint.sh /usr/local/bin/codex /usr/local/bin/claude /usr/local/bin/sandbox-url /usr/local/bin/sandbox /usr/local/bin/sandbox-view /usr/local/bin/sandbox-controller /usr/local/bin/wlpointer \
       /usr/local/bin/wlkeyboard /usr/local/bin/ui /usr/local/bin/ui-vision \
       /usr/local/share/codex-sway-sandbox/ui.py /usr/local/share/codex-sway-sandbox/ui_vision.py \
-      /usr/local/libexec/forge-relay \
+      /usr/local/libexec/forge-relay /usr/local/libexec/agent-event \
  && chmod 644 /etc/ssh/sshd_config /etc/sway/config.template /etc/sway/headless-overlay.template \
       /etc/waybar/config.jsonc /etc/waybar/style.css /etc/sandbox/close-bashrc.sh \
  && chown -R sandbox:sandbox /home/sandbox /workspace /opt/desktop-manager

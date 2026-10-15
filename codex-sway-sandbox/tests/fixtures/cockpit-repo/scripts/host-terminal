@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+printf '\033[34mFAKE_HOST_SSH_READY\033[0m\r\n'
+stty size | sed 's/^/HOST_PTY_SIZE:/'
+while IFS= read -r line; do
+  case "$line" in
+    TEST_NVIM_INSERT)
+      printf '\033[?1049h\033[2J\033[Hsample.txt\r\n-- INSERT --'
+      ;;
+    *TEST_NVIM_EXIT)
+      printf '\033[?1049l'
+      ;;
+    *)
+      printf 'HOST_ECHO:%s\r\n' "$line"
+      ;;
+  esac
+done

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+target="${COCKPIT_TARGET:-http://127.0.0.1:5173}"
+https_port="${COCKPIT_HTTPS_PORT:-443}"
+
+command -v tailscale >/dev/null 2>&1 \
+  || { echo "tailscale is not installed" >&2; exit 1; }
+status_json="$(tailscale status --json)" \
+  || { echo "tailscaled is not running or this host is not logged in" >&2; exit 1; }
+dns_name="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' <<<"$status_json")"
+[[ -n "$dns_name" ]] || { echo "Tailscale did not report a MagicDNS name" >&2; exit 1; }
+
+# Serve, unlike Funnel, is reachable only by identities allowed onto the tailnet.
+if ! serve_output="$(timeout 60 tailscale serve --yes --bg --https="$https_port" "$target" 2>&1)"; then
+  if [[ "$serve_output" == *"Access denied"* ]]; then
+    echo "$serve_output" >&2
+    echo "One-time fix: sudo tailscale set --operator=\"$USER\"" >&2
+  else
+    echo "${serve_output:-tailscale serve failed}" >&2
+  fi
+  exit 1
+fi
+printf 'cockpit=https://%s%s/\n' "$dns_name" "$([[ "$https_port" == 443 ]] || printf ':%s' "$https_port")"
+printf 'local=%s/\n' "$target"

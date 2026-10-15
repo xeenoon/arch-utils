@@ -25,8 +25,20 @@ for arg in "$@"; do
   esac
 done
 
-if [[ "$inject" == 1 ]]; then
-  exec node "$CODEX_ROOT/bin/codex.js" --dangerously-bypass-approvals-and-sandbox "$@"
-fi
+agent_event() {
+  /usr/local/libexec/agent-event "$1" codex "${2:-0}" >/dev/null 2>&1 || true
+}
 
-exec node "$CODEX_ROOT/bin/codex.js" "$@"
+agent_event started
+rc=0
+if [[ "$inject" == 1 ]]; then
+  node "$CODEX_ROOT/bin/codex.js" --dangerously-bypass-approvals-and-sandbox "$@" || rc=$?
+else
+  node "$CODEX_ROOT/bin/codex.js" "$@" || rc=$?
+fi
+if [[ "$rc" -eq 0 ]]; then
+  agent_event task_complete "$rc"
+else
+  agent_event agent_died "$rc"
+fi
+exit "$rc"

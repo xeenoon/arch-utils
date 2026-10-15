@@ -2,8 +2,8 @@
 
 Self-hosted [Forgejo](https://forgejo.org/) instance that serves every repo under
 `~/repos`. Runs as a rootless Podman container wired into user systemd, so it
-starts on boot. This repo *is* the server: its config is version-controlled and
-hosted by the very instance it defines.
+starts on boot. This directory can run from the `arch-utils` monorepo or as a
+standalone checkout; install scripts resolve their paths from their own location.
 
 ## Layout
 

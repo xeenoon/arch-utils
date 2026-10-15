@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Emit the complete sandbox catalog as versioned JSON.
+
+The implementation deliberately performs one Podman query and treats the
+validated instance records as the source of truth for stopped sandboxes.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import sys
+
+
+ROOT = Path(__file__).resolve().parent.parent
+INSTANCES = ROOT / "instances"
+STATE_TOOL = ROOT / "scripts" / "instance-state"
+
+
+def load_record(path: Path) -> dict[str, object]:
+    completed = subprocess.run(
+        [str(STATE_TOOL), "export", str(path)],
+        check=True,
+        stdout=subprocess.PIPE,
+    )
+    parts = completed.stdout.split(b"\0")
+    if parts and parts[-1] == b"":
+        parts.pop()
+    return {
+        parts[index].decode(): parts[index + 1].decode()
+        for index in range(0, len(parts), 2)
+    }
+
+
+def container_states() -> dict[str, str]:
+    podman_root = os.environ.get("PODMAN_ROOT", str(ROOT / ".local" / "podman" / "root"))
+    podman_runroot = os.environ.get("PODMAN_RUNROOT", str(ROOT / ".local" / "podman" / "runroot"))
+    podman_runtime = os.environ.get(
+        "PODMAN_XDG_RUNTIME_DIR", str(ROOT / ".local" / "podman" / "xdg-runtime")
+    )
+    command = [
+        os.environ.get("SANDBOX_PODMAN", "podman"),
+        "--root", podman_root,
+        "--runroot", podman_runroot,
+        "ps", "-a", "--filter", "label=io.ccw100.sway-sandbox=1",
+        "--format",
+        '{{.Label "io.ccw100.sway-sandbox.instance"}}\\t{{.State}}',
+    ]
+    try:
+        completed = subprocess.run(
+            command,
+            check=True,
+            env={**os.environ, "XDG_RUNTIME_DIR": podman_runtime},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=15,
+        )
+    except FileNotFoundError:
+        return {}
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+        detail = getattr(error, "stderr", "") or str(error)
+        raise RuntimeError(f"could not query Podman: {detail.strip()}") from error
+
+    result: dict[str, str] = {}
+    for line in completed.stdout.splitlines():
+        name, separator, state = line.partition("\t")
+        if separator and name:
+            result[name] = "paused" if state == "paused" else (
+                "running" if state == "running" else "stopped"
+            )
+    return result
+
+
+def memory_bytes() -> int:
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
+            if line.startswith("MemTotal:"):
+                return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return 0
+
+
+def main() -> int:
+    try:
+        states = container_states()
+        sandboxes: list[dict[str, object]] = []
+        if INSTANCES.is_dir():
+            records = sorted(INSTANCES.glob("*/meta/instance.json"))
+            for record_path in records:
+                try:
+                    record = load_record(record_path)
+                except (subprocess.CalledProcessError, UnicodeDecodeError) as error:
+                    print(f"catalog: skipping invalid {record_path}: {error}", file=sys.stderr)
+                    continue
+                name = str(record["INSTANCE_NAME"])
+                variant = "android" if record["ANDROID"] == "1" else (
+                    "ios" if record["IOS"] == "1" else (
+                        "wine" if record["WINE"] == "1" else "baseline"
+                    )
+                )
+                sandboxes.append({
+                    "name": name,
+                    "state": states.get(name, "stopped"),
+                    "variant": variant,
+                    "profile": record["PROFILE"],
+                    "displaySize": record["DISPLAY_SIZE"],
+                    "attachedDevice": None,
+                    "viewAvailable": record["PROFILE"] != "minimal",
+                })
+
+        json.dump({
+            "version": 1,
+            "host": {
+                "name": socket.gethostname(),
+                "capacity": {
+                    "memoryBytes": memory_bytes(),
+                    "cpuCount": os.cpu_count() or 1,
+                },
+            },
+            "sandboxes": sandboxes,
+        }, sys.stdout, separators=(",", ":"))
+        sys.stdout.write("\n")
+        return 0
+    except RuntimeError as error:
+        print(f"catalog: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

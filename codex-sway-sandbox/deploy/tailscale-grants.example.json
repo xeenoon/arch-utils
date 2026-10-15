@@ -1,0 +1,9 @@
+{
+  "grants": [
+    {
+      "src": ["autogroup:member"],
+      "dst": ["tag:sandbox-host"],
+      "ip": ["tcp:443"]
+    }
+  ]
+}

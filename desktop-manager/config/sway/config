@@ -15,12 +15,13 @@ set $term __REPO_DIR__/terminal-launch
 set $term foot
 #__SR_END__
 
-# Browser launcher. Default is plain Chromium; with ./build.sh --session-restore
-# it launches Chromium with the session-checkpoint extension loaded.
+# Browser launcher. Always open a new Work-profile window so launching Chromium
+# never dismisses the profile picker merely to focus an existing window.
+# With ./build.sh --session-restore, also load the session-checkpoint extension.
 #__SR_BEGIN__
-set $browser __REPO_DIR__/chromium_session/bin/chromium-with-session
+set $browser __REPO_DIR__/chromium_session/bin/chromium-with-session --profile-directory=Default --new-window
 #__SR_ELSE__
-set $browser chromium
+set $browser chromium --profile-directory=Default --new-window
 #__SR_END__
 
 # Your preferred application launcher
@@ -252,12 +253,12 @@ exec_always sh __REPO_DIR__/workspace_compactor_ctl
 exec_always ~/.config/sway/scripts/waybar-reveal.sh listen
 exec_always python3 __REPO_DIR__/ytmcli_workspace.py
 # Inside the sandbox (its user is literally "sandbox") the whole binding map
-# shifts onto Ctrl+Alt: native hold-to-show waybar, new windows
-# (Ctrl+Alt+Return / Ctrl+Alt+C)
-# and workspace switching (Ctrl+Alt+1..9) — with the Mod4 equivalents unbound,
+# shifts onto Alt: native hold-to-show waybar, new windows
+# (Alt+Return / Alt+C)
+# and workspace switching (Alt+1..9) — with the Mod4 equivalents unbound,
 # because an attached sandbox's Mod4 chords are swallowed by the host
-# compositor. On a real machine this is a no-op: Ctrl+Alt is commonly claimed
-# by other things (IME/layout switching, terminal emulators, ...), so there
+# compositor. On a real machine this is a no-op: Alt is commonly claimed
+# by other things (menus, readline, terminal emulators, ...), so there
 # the bar stays on holding $mod alone (see the `bar { modifier $mod }` blocks
 # below) and every Mod4 binding above stays live.
 exec_always ~/.config/sway/scripts/sandbox-bindings.sh '$term' '$browser'

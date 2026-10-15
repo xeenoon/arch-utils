@@ -19,6 +19,14 @@ usage:
                                    open an agent on one or more git repos: fresh
                                    sandbox, clone each, inject AGENTS.md into each,
                                    ssh in and pick claude/codex
+  ./sandbox open-folder <dir>     open an agent on ANY host folder (no forge, no PR
+                                   workflow): copy it into a fresh sandbox, direct
+                                   mode. The agent runs `propose-changes` when done;
+                                   apply with `changes`/`accept`. Non-home dirs need sudo.
+  ./sandbox changes               list pending change requests raised by plain sandboxes
+  ./sandbox accept <name>         review the diff and mirror a plain sandbox's copy
+                                   back over the real folder (rsync --delete, sudo)
+  ./sandbox reject <name>         discard a pending change request
   ./sandbox [options] [instance]  create/reuse a named sandbox and ssh in
   ./sandbox attach [instance]     put the sandbox desktop in a monitor-filling native
                                    window, no VNC (--output <name> to pick
@@ -31,6 +39,7 @@ usage:
   ./sandbox resume [instance]     resume a sandbox paused with `sandbox pause`
   ./sandbox state [instance]      print running, paused, or stopped
   ./sandbox states                print all instance states for fast UI refreshes
+  ./sandbox catalog --json        print the versioned machine-readable host catalog
   ./sandbox kill [instance|all]   stop and remove a sandbox instance (or all of them)
   ./sandbox list                  list known sandbox instances
   ./sandbox logs [instance]       tail the container logs for an instance
@@ -86,6 +95,7 @@ wine_opt=""
 android_opt=""
 ios_opt=""
 attach_output_opt=""
+json_opt=""
 args=()
 
 while [[ $# -gt 0 ]]; do
@@ -109,6 +119,7 @@ while [[ $# -gt 0 ]]; do
     --ios) ios_opt=1; shift ;;
     --output=*) attach_output_opt="${1#*=}"; shift ;;
     --output) attach_output_opt="${2:?--output requires a value}"; shift 2 ;;
+    --json) json_opt=1; shift ;;
     -h|--help) usage; exit 0 ;;
     --) shift; args+=("$@"); break ;;
     -*) echo "unknown option: $1" >&2; usage >&2; exit 1 ;;
@@ -116,6 +127,11 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 set -- "${args[@]}"
+
+if [[ -n "$json_opt" && "${1:-}" != catalog && "${1:-}" != changes ]]; then
+  echo "--json is supported only by 'sandbox catalog' and 'sandbox changes'" >&2
+  exit 2
+fi
 
 if (( ${#wine_opt} + ${#android_opt} + ${#ios_opt} > 1 )); then
   echo "error: --wine, --android, and --ios are mutually exclusive" >&2
@@ -161,6 +177,28 @@ case "${1:-default}" in
   list)
     find "$ROOT_DIR/instances" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort
     exit 0
+    ;;
+  open-folder)
+    shift
+    exec "$SCRIPT_DIR/open-folder" "$@"
+    ;;
+  changes)
+    shift
+    if [[ -n "$json_opt" ]]; then
+      exec "$SCRIPT_DIR/changes" list --json
+    fi
+    exec "$SCRIPT_DIR/changes" list "$@"
+    ;;
+  accept|reject)
+    action="$1"
+    shift
+    exec "$SCRIPT_DIR/changes" "$action" "$@"
+    ;;
+  catalog)
+    shift
+    [[ -n "$json_opt" && $# -eq 0 ]] \
+      || { echo "usage: ./sandbox catalog --json" >&2; exit 2; }
+    exec "$SCRIPT_DIR/catalog"
     ;;
   logs)
     shift

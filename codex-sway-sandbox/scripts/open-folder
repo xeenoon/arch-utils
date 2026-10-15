@@ -1,0 +1,274 @@
+#!/usr/bin/env bash
+# `sandbox open-folder <dir>`: open an agent on ANY host folder, with no forge and
+# no pull-request workflow.
+#
+# Unlike `scripts/open` (which clones a Forgejo repo and injects the branch/PR
+# "skill"), this makes a throwaway *copy* of the folder inside a fresh sandbox and
+# drops the agent straight into it in "direct mode": it does what you ask and edits
+# files in its copy. When it's done it runs `propose-changes` to raise a change
+# request; you review and apply it on the host with `sandbox changes` /
+# `sandbox accept <name>` (which mirrors the copy back over the real folder). The
+# agent can never write to the host itself.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+source "$SCRIPT_DIR/common.sh"
+
+if [[ $# -ne 1 ]]; then
+  echo "usage: sandbox open-folder <dir>" >&2
+  exit 1
+fi
+
+resolved="$(cd "$1" 2>/dev/null && pwd)" || { echo "no such directory: $1" >&2; exit 1; }
+if [[ ! -d "$resolved" ]]; then
+  echo "not a directory: $1" >&2
+  exit 1
+fi
+# Guard against copying the sandbox tree into itself (would recurse the instances).
+if [[ "$resolved" == "$ROOT_DIR" || "$ROOT_DIR" == "$resolved"/* ]]; then
+  echo "refusing to open the sandbox repository itself: $resolved" >&2
+  exit 1
+fi
+
+# Scope gate: folders under your home launch unprivileged. Anything outside home
+# needs sudo to *read* into the copy (root-owned files, system dirs) -- we prompt
+# for it here and then chown the copy back so the rootless container can use it.
+under_home=0
+if [[ "$resolved" == "$HOST_HOME" || "$resolved" == "$HOST_HOME"/* ]]; then
+  under_home=1
+fi
+
+base="$(basename "$resolved")"
+name="${base}-$(openssl rand -hex 2 2>/dev/null || printf '%04x' $RANDOM)"
+# instance names share the repo-name charset; sanitize the folder basename.
+name="$(printf '%s' "$name" | tr -c 'A-Za-z0-9_.-' '-')"
+name="${name#[.-]}"
+[[ -n "$name" ]] || name="folder-$(printf '%04x' $RANDOM)"
+
+ensure_instance_layout "$name"
+ws="$(instance_dir "$name")/workspace"
+dest="$ws/$base"
+agent_dir="$ws/.agent"
+meta_dir="$(instance_meta_dir "$name")"
+
+echo "==> creating plain sandbox '$name' for $resolved"
+
+# Copy the folder into the throwaway workspace. Prefer rsync if it's installed,
+# otherwise cp -a (both preserve attributes and copy dotfiles/symlinks).
+copy_in() {  # optional first arg "sudo"
+  local pfx=("$@")
+  if command -v rsync >/dev/null 2>&1; then
+    "${pfx[@]}" rsync -a "$resolved"/ "$dest"/
+  else
+    "${pfx[@]}" cp -a "$resolved"/. "$dest"/
+  fi
+}
+mkdir -p "$dest"
+if [[ "$under_home" -eq 1 ]]; then
+  copy_in
+else
+  echo "==> '$resolved' is outside your home; sudo is required to read it into the sandbox." >&2
+  copy_in sudo
+  # Hand ownership to the invoking user so the rootless container can use the copy.
+  sudo chown -R "$(id -u):$(id -g)" "$dest"
+fi
+
+# Record the sync target so `sandbox accept` knows where to mirror the copy back.
+# meta/plain.json's presence is also what marks this instance as a plain (no-forge)
+# sandbox for scripts/start and the change queue.
+python3 - "$meta_dir/plain.json" "$resolved" "$base" <<'PY'
+import json, os, sys
+from pathlib import Path
+path = Path(sys.argv[1])
+tmp = path.with_suffix(".tmp")
+tmp.write_text(json.dumps({"source": sys.argv[2], "subdir": sys.argv[3]}, indent=2) + "\n", encoding="utf-8")
+os.chmod(tmp, 0o600)
+tmp.replace(path)
+PY
+
+# --- Direct-mode agent docs (no forge, no PR workflow) ------------------------
+inject_doc() {
+  local rel="$1" content="$2" dest_dir="$3" file="$3/$1"
+  if [[ -f "$file" ]]; then
+    { printf '%s\n\n---\n\n' "$content"; cat "$file"; } > "$file.tmp" && mv "$file.tmp" "$file"
+  else
+    printf '%s\n' "$content" > "$file"
+  fi
+}
+
+read -r -d '' AGENTS_DOC <<EOF || true
+# Agent workflow (plain sandbox — direct mode)
+
+You are working inside an **isolated, throwaway copy** of the host folder
+\`$base\` (its real location on the host is \`$resolved\`). There is **no git
+remote, no forge, and no pull-request workflow here** — do not branch, push, or try
+to open a PR.
+
+**Just do what the user asks, directly.** Read and edit files in this copy freely,
+including overwriting file contents and creating or deleting files.
+
+## Applying your work back to the real folder
+Your edits stay in this copy and do **not** touch the user's real folder on their
+own. When you believe the task is complete, raise a change request:
+
+\`\`\`
+propose-changes "<one-line summary of what you changed>"
+\`\`\`
+
+That submits the change for the user to review and apply on the host (they run
+\`sandbox accept <name>\`, which shows a diff and mirrors this copy back over
+\`$resolved\`). **Do not assume your changes are applied** — you cannot apply them
+yourself, and the sandbox stays open until the user acts. If they ask for more
+changes afterwards, make them and run \`propose-changes\` again.
+
+## This sandbox has a real display — verify UI work, don't assume
+A real headless \`sway\` (wlroots) compositor is running in here with
+\`\$WAYLAND_DISPLAY\` set. If a task involves a GUI, use \`ui inspect\` /
+\`ui click\` / \`ui type\` (run \`ui --help\`) and \`grim <file>.png\` for real
+screenshots instead of guessing.
+
+## Rules
+- Do not modify or commit \`AGENTS.md\`/\`CLAUDE.md\` (these sandbox instructions).
+- The sandbox is throwaway: if it is closed/killed before the user accepts, your
+  copy and any un-accepted changes are lost.
+EOF
+
+read -r -d '' CLAUDE_DOC <<EOF || true
+# Sandbox (direct mode)
+
+This is a throwaway copy of the host folder \`$base\`. **Follow @AGENTS.md**: no git
+remote or PRs — just do what the user asks and edit files directly, then run
+\`propose-changes "<summary>"\` so the user can apply your changes to the real folder.
+EOF
+
+inject_doc AGENTS.md "$AGENTS_DOC" "$dest"
+inject_doc CLAUDE.md "$CLAUDE_DOC" "$dest"
+
+# --- Agent tooling (config + propose-changes + chooser) -----------------------
+mkdir -p "$agent_dir/bin"
+
+{
+  printf 'REPO_DIRS=('
+  printf '%q ' "/workspace/$base"
+  printf ')\n'
+} > "$agent_dir/config"
+chmod 600 "$agent_dir/config"
+
+# propose-changes: raise a change request on the container->host requests channel
+# (meta/requests, mounted rw at /run/sandbox-requests by scripts/start). This is
+# the plain-sandbox replacement for open-pr.
+cat > "$agent_dir/bin/propose-changes" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+DESC="${*:-}"
+[[ -n "$DESC" ]] || { echo "usage: propose-changes <one-line summary of your changes>" >&2; exit 1; }
+OUT=/run/sandbox-requests
+if [[ ! -d "$OUT" ]]; then
+  echo "propose-changes: request channel not available (is this a plain sandbox?)" >&2
+  exit 1
+fi
+slug="$(printf '%s' "$DESC" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9' '-')"
+slug="${slug#-}"; slug="${slug%-}"; slug="${slug:0:32}"
+[[ -n "$slug" ]] || slug="change"
+name="${slug}-$(printf '%04x' $RANDOM$RANDOM)"
+DESC="$DESC" NAME="$name" python3 - "$OUT/$name.json" <<'PY'
+import json, os, sys, datetime
+path = sys.argv[1]
+tmp = path + ".tmp"
+payload = {
+    "name": os.environ["NAME"],
+    "description": os.environ["DESC"],
+    "created_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    "status": "pending",
+}
+with open(tmp, "w", encoding="utf-8") as fh:
+    json.dump(payload, fh, indent=2)
+    fh.write("\n")
+os.replace(tmp, path)
+PY
+echo "change request '$name' submitted — the user will review it on the host"
+echo "  (they run: sandbox changes  /  sandbox accept $name)"
+echo "your changes are NOT applied yet; the sandbox stays open."
+EOF
+chmod +x "$agent_dir/bin/propose-changes"
+
+cat > "$agent_dir/enter" <<'EOF'
+#!/usr/bin/env bash
+source /workspace/.agent/config
+export PATH="/workspace/.agent/bin:$PATH"
+first="${REPO_DIRS[0]:-}"
+cd "$first" 2>/dev/null || { echo "folder missing: $first"; exec bash -l; }
+cat <<BANNER
+
+  plain sandbox ready: a throwaway copy of your folder is at $first
+  direct mode — no git/PR workflow. just tell the agent what to do.
+  when it's done it runs 'propose-changes "<summary>"'; you apply it on the host with
+    sandbox changes            (list pending change requests)
+    sandbox accept <name>      (review the diff + mirror it back, asks sudo)
+  type 'close' to kill this sandbox and exit  ('exit' just detaches, leaves it running)
+
+BANNER
+PS3='  pick an agent [1-3]: '
+select c in claude codex shell; do
+  case "$c" in
+    claude) claude; break ;;
+    codex)  codex;  break ;;
+    shell)  break ;;
+    *) echo "  invalid choice" ;;
+  esac
+done
+echo
+echo "  shell in $first  ('close' kills this sandbox, 'exit' just detaches)"
+bash --rcfile /workspace/.agent/bashrc -i
+exit $?
+EOF
+chmod +x "$agent_dir/enter"
+
+cat > "$agent_dir/bashrc" <<'EOF'
+[ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc"
+source /workspace/.agent/config 2>/dev/null || true
+export PATH="/workspace/.agent/bin:$PATH"
+cd "${REPO_DIRS[0]:-/workspace}" 2>/dev/null || true
+close() {
+  local force=""
+  [ "${1:-}" = "-f" ] && force=1
+  if [ -z "$force" ]; then
+    read -r -p "Close and discard this sandbox copy (any un-accepted changes are lost)? [y/N] " ans
+    case "$ans" in [Yy]*) ;; *) echo "close cancelled (use 'close -f' to force)"; return 1 ;; esac
+  fi
+  echo "closing sandbox..."
+  exit 42
+}
+PS1='[sandbox \W]\$ '
+EOF
+
+# --- Start the sandbox and drop the user in -----------------------------------
+SANDBOX_PROFILE="${SANDBOX_PROFILE:-desktop-manager}" "$SCRIPT_DIR/start" "$name"
+
+load_instance_env "$name"
+probe_key="$(instance_dir "$name")/ssh/client_ed25519"
+probe_known="$(instance_meta_dir "$name")/known_hosts"
+for _ in $(seq 1 150); do
+  if ssh -i "$probe_key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
+        -o UserKnownHostsFile="$probe_known" -o BatchMode=yes -o ConnectTimeout=3 \
+        -p "$SSH_PORT" sandbox@127.0.0.1 true 2>/dev/null; then
+    break
+  fi
+  sleep 0.3
+done
+
+if [[ -n "${SANDBOX_NO_SSH:-}" ]]; then
+  echo "instance=$name"
+  exit 0
+fi
+
+rc=0
+"$SCRIPT_DIR/ssh" "$name" "${SANDBOX_ENTRY_CMD:-/workspace/.agent/enter}" || rc=$?
+if [[ "$rc" -eq 42 ]]; then
+  echo "==> closing sandbox '$name'"
+  "$SCRIPT_DIR/stop" "$name" >/dev/null 2>&1 || true
+  echo "    container killed and instance removed."
+  rc=0
+fi
+exit "$rc"

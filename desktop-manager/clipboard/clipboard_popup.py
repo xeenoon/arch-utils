@@ -90,9 +90,12 @@ TERMINAL_APP_IDS = (
     "contour",
 )
 
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+_SIBLING_SANDBOX = _REPO_ROOT.parent / "codex-sway-sandbox"
 SANDBOX_MANAGER_DIR = Path(os.environ.get(
     "SANDBOX_MANAGER_DIR",
-    Path.home() / "repos" / "codex-sway-sandbox",
+    _SIBLING_SANDBOX if _SIBLING_SANDBOX.is_dir()
+    else Path.home() / "repos" / "codex-sway-sandbox",
 ))
 
 

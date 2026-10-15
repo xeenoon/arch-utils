@@ -12,8 +12,12 @@ AutoUpdate=registry
 # is all you carry to a real server later.
 Volume=forgejo-data:/data
 
-PublishPort=3000:3000
-PublishPort=2222:2222
+# Host networking: lets Forgejo reach the webhook listener (see
+# scripts/webhook-listener.py) on localhost without crossing rootless
+# Podman's pasta NAT, which drops container->host traffic to unpublished
+# ports under this host's firewall. Ports below are bound directly, same as
+# before, so nothing else about the setup changes.
+Network=host
 
 # --- Headless config (no web installer) via FORGEJO__section__KEY env vars ---
 Environment=USER_UID=1000
@@ -30,6 +34,10 @@ Environment=FORGEJO__server__SSH_PORT=2222
 Environment=FORGEJO__server__SSH_LISTEN_PORT=2222
 Environment=FORGEJO__service__DISABLE_REGISTRATION=true
 Environment=FORGEJO__repository__DEFAULT_BRANCH=main
+# SSRF guard on outgoing webhooks blocks loopback targets by default; the
+# auto-sync listener (scripts/webhook-listener.py) intentionally lives on
+# localhost, so allow that class of target explicitly.
+Environment=FORGEJO__webhook__ALLOWED_HOST_LIST=loopback
 
 [Service]
 Restart=always

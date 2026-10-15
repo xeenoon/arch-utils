@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+source "$SCRIPT_DIR/common.sh"
+
+usage() {
+  cat <<'EOF'
+usage:
+  ./scripts/complete commands <--host|instance>
+
+`commands` prints the executable/keyword names available on the target shell
+(via bash `compgen -c`), one per line. The host target is the laptop; a sandbox
+target is reached over the instance's SSH channel. Used by the cockpit's smart
+completion bar to augment its bundled command list with what's really installed.
+EOF
+}
+
+ACTION="${1:-}"
+TARGET="${2:-}"
+
+# Non-PTY SSH into a sandbox, matching scripts/clip.
+sandbox_ssh() {
+  local name="$1"
+  shift
+  ssh -T \
+    -i "$(instance_dir "$name")/ssh/client_ed25519" \
+    -o BatchMode=yes \
+    -o ConnectTimeout=4 \
+    -o IdentitiesOnly=yes \
+    -o StrictHostKeyChecking=accept-new \
+    -o "UserKnownHostsFile=$(instance_meta_dir "$name")/known_hosts" \
+    -p "$SSH_PORT" \
+    sandbox@127.0.0.1 "$@"
+}
+
+# `compgen -c` lists commands, builtins, aliases, functions and reserved words.
+COMPGEN='compgen -c 2>/dev/null | sort -u'
+
+list_commands() {
+  if [[ "$TARGET" == "--host" ]]; then
+    bash -c "$COMPGEN" || true
+  else
+    load_instance_env "$TARGET"
+    sandbox_ssh "$TARGET" "bash -c '$COMPGEN' || true"
+  fi
+}
+
+case "$ACTION" in
+  commands)
+    [[ -n "$TARGET" ]] || { usage >&2; exit 1; }
+    list_commands
+    ;;
+  -h|--help|help)
+    usage
+    ;;
+  *)
+    usage >&2
+    exit 1
+    ;;
+esac

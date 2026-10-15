@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+  <meta name="theme-color" content="#07100e">
+  <title>Sandbox Cockpit</title>
+  <link rel="stylesheet" href="/vendor/xterm/xterm.css">
+  <link rel="stylesheet" href="/css/app.css">
+  <script defer src="/vendor/xterm/xterm.js"></script>
+  <script defer src="/vendor/xterm/addon-fit.js"></script>
+  <script defer src="/js/keyboard.js"></script>
+  <script defer src="/js/complete.js"></script>
+  <script defer src="/js/app.js"></script>
+</head>
+<body>
+  <main class="phone-shell" id="app" aria-label="Sandbox Cockpit">
+    <header class="app-header">
+      <div>
+        <p class="eyebrow">TAILNET / HOST</p>
+        <h1>Sandbox Cockpit</h1>
+      </div>
+      <button class="icon-button tooltip" id="refresh" aria-label="Refresh sandboxes" title="Refresh sandboxes" data-tooltip="Refresh">↻</button>
+    </header>
+
+    <section class="connection-strip" aria-live="polite">
+      <span class="status-dot" id="connection-dot"></span>
+      <span id="connection-status">Connecting through Tailscale…</span>
+      <span class="host-pill" id="host-name">—</span>
+    </section>
+
+    <section class="page active" id="dashboard-page" aria-labelledby="dashboard-title">
+      <div class="section-title">
+        <div><p class="eyebrow">CONTROL PLANE</p><h2 id="dashboard-title">Sandboxes</h2></div>
+        <button class="small-button" id="show-create">+ New</button>
+      </div>
+      <div class="capacity" id="capacity"></div>
+      <article class="host-terminal-card" id="host-terminal-card">
+        <div class="card-head">
+          <div class="sandbox-icon">~</div>
+          <div class="card-title"><h3>Laptop SSH</h3><p class="card-meta" id="host-terminal-meta">Direct host shell · no sandbox</p></div>
+          <span class="state-badge running">TAILNET</span>
+        </div>
+        <p class="owner hidden" id="host-terminal-owner"></p>
+        <button class="primary-button" id="open-host-terminal" type="button">Open laptop terminal</button>
+      </article>
+      <div class="change-requests" id="change-requests" aria-live="polite"></div>
+      <div class="operation-error hidden" id="operation-error" role="alert">
+        <span id="operation-error-message"></span>
+        <button type="button" id="dismiss-operation-error" aria-label="Dismiss error">×</button>
+      </div>
+      <div class="sandbox-list" id="sandbox-list" aria-live="polite"></div>
+      <div class="empty-state hidden" id="empty-state">
+        <span class="empty-glyph">▱</span>
+        <h3>No sandboxes yet</h3>
+        <p>Create one here or run <code>./sandbox --no-ssh NAME</code> on the host.</p>
+      </div>
+    </section>
+
+    <section class="page terminal-page" id="terminal-page" aria-labelledby="terminal-title">
+      <div class="terminal-toolbar">
+        <button class="back-button tooltip" id="terminal-back" aria-label="Detach terminal and return to sandboxes" title="Detach terminal" data-tooltip="Detach">←</button>
+        <div class="terminal-heading">
+          <div class="terminal-label"><p class="eyebrow">SSH / TAILSCALE</p><span class="terminal-state" id="terminal-state">Disconnected</span></div>
+          <h2 id="terminal-title">—</h2>
+        </div>
+        <button class="icon-button tooltip terminal-keyboard-button" id="terminal-keyboard" aria-label="Hide the terminal key toolbar" title="Show or hide the key toolbar" data-tooltip="Keys" aria-pressed="true">⌨</button>
+        <button class="icon-button tooltip" id="terminal-reconnect" aria-label="Reconnect terminal" title="Reconnect terminal" data-tooltip="Reconnect">↻</button>
+      </div>
+      <div id="terminal" class="tools-open" role="application" aria-label="Terminal output; tap to type with your keyboard"></div>
+      <div class="terminal-input-tools" id="terminal-input-tools">
+        <div class="completion-bar hidden" id="completion-bar" aria-label="Command completions"></div>
+        <div class="key-bar" aria-label="Terminal keys">
+          <button data-terminal-key="escape">Esc</button><button data-terminal-key="control">Ctrl</button>
+          <button data-terminal-key="tab">Tab</button><button data-terminal-key="left">←</button>
+          <button data-terminal-key="up">↑</button><button data-terminal-key="down">↓</button>
+          <button data-terminal-key="right">→</button><button id="paste-key">Paste</button>
+          <button id="copy-key" title="Copy the active clipboard to this phone">Copy</button>
+          <button id="ss-key" title="Send a phone screenshot to the active clipboard">ss</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="page" id="notifications-page" aria-labelledby="notifications-title">
+      <div class="section-title">
+        <div><p class="eyebrow">SERVER HISTORY</p><h2 id="notifications-title">Notifications</h2></div>
+        <button class="small-button" id="enable-notifications">Enable alerts</button>
+      </div>
+      <div class="notification-list" id="notification-list"></div>
+    </section>
+
+    <section class="page" id="keyboard-page" aria-labelledby="keyboard-title">
+      <div class="section-title"><div><p class="eyebrow">NO SANDBOX REQUIRED</p><h2 id="keyboard-title">Swipe lab</h2></div></div>
+      <p class="muted">Test and label swipe paths against a mock terminal context. Personal samples stay in this browser.</p>
+      <label class="field">Intended token<input id="lab-label" value="sandbox" autocomplete="off"></label>
+      <textarea id="lab-output" rows="4" placeholder="Swipe or tap below…"></textarea>
+      <div class="prediction-bar" id="lab-predictions"></div>
+      <div class="keyboard-panel lab-keyboard-panel">
+        <canvas id="lab-swipe-trace" aria-hidden="true"></canvas>
+        <div class="keyboard" id="lab-keyboard" aria-label="Swipe keyboard test surface"></div>
+      </div>
+      <div class="lab-metrics" id="lab-metrics">No labelled samples yet.</div>
+      <button class="primary-button" id="save-sample">Save labelled sample</button>
+    </section>
+
+    <dialog id="create-dialog">
+      <form method="dialog" id="create-form">
+        <h2>New sandbox</h2>
+        <label class="field">Open a host folder <small>Plain mode — no forge, no PR workflow</small>
+          <input name="folderPath" id="folder-path" placeholder="~/repos/project" autocomplete="off" spellcheck="false">
+          <small class="folder-warning hidden" id="folder-warning">⚠ Outside your home folder — launch it from the Laptop terminal with sudo.</small>
+        </label>
+        <p class="field-or">— or pick forge repositories —</p>
+        <fieldset class="repository-field">
+          <legend>Git repositories</legend>
+          <p>Select one or more host repositories to clone into a fresh sandbox.</p>
+          <div class="repository-list" id="repository-list"><span class="muted">Loading repositories…</span></div>
+        </fieldset>
+        <label class="field">Name <small id="name-help">Required only for an empty sandbox</small><input name="name" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_.-]{0,63}" autocomplete="off"></label>
+        <label class="field">Variant<select name="variant"><option>baseline</option><option>wine</option><option>android</option><option>ios</option></select></label>
+        <label class="field">Profile<select name="profile"><option>desktop-manager</option><option>minimal</option></select></label>
+        <div class="dialog-actions"><button type="submit" value="cancel" formnovalidate>Cancel</button><button type="submit" class="primary-button" value="create">Create</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="takeover-dialog">
+      <form method="dialog">
+        <h2>Sandbox already attached</h2>
+        <p id="takeover-message"></p>
+        <div class="dialog-actions"><button value="cancel">Cancel</button><button class="danger-button" value="takeover">Kick device and connect</button></div>
+      </form>
+    </dialog>
+
+    <dialog id="capture-dialog" class="capture-dialog">
+      <form method="dialog"><button class="capture-close" value="close" aria-label="Close screenshot">×</button></form>
+      <img id="capture-image" alt="Current sandbox desktop screenshot">
+    </dialog>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+    <nav class="bottom-nav" aria-label="Main navigation">
+      <button class="active" data-page="dashboard"><span>▦</span>Sandboxes</button>
+      <button data-page="notifications"><span>◉</span>Alerts</button>
+      <button data-page="keyboard"><span>⌁</span>Swipe lab</button>
+    </nav>
+  </main>
+</body>
+</html>

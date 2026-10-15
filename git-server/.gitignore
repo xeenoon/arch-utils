@@ -1,4 +1,9 @@
 # Never commit credentials
 .secrets
+.env
 *.token
+*.crt
+*.key
+*.pem
 data/
+.claude/

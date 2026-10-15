@@ -17,4 +17,3 @@ function markDirty() {
 document.addEventListener("input", markDirty, { capture: true, passive: true });
 document.addEventListener("change", markDirty, { capture: true, passive: true });
 document.addEventListener("scroll", markDirty, { capture: true, passive: true });
-

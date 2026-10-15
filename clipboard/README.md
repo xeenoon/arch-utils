@@ -2,17 +2,19 @@
 
 A small Wayland-first clipboard history popup in two files:
 
-- [clipboard_popup.py](/home/ccw100/Downloads/clipboard/clipboard_popup.py) — CLI entry point, daemon plumbing, history store. Deliberately GTK-free so the `toggle` keybinding and the per-copy `capture-hook` start in ~15 ms instead of paying the ~120 ms GTK import.
-- [clipboard_gui.py](/home/ccw100/Downloads/clipboard/clipboard_gui.py) — all GTK code; imported only by the long-running daemon.
+- [clipboard_popup.py](clipboard_popup.py) — CLI entry point, daemon plumbing, history store. Deliberately GTK-free so the `toggle` keybinding and the per-copy `capture-hook` start in ~15 ms instead of paying the ~120 ms GTK import.
+- [clipboard_gui.py](clipboard_gui.py) — all GTK code; imported only by the long-running daemon.
 
 What it does:
 
 - keeps clipboard history for the current login session
 - watches both text and `image/png` clipboard content
-- shows a popup with scrollable boxes, previews, and timestamps
-- supports search from a box anchored at the bottom
+- shows a popup with scrollable boxes, previews, timestamps, and a per-entry delete button
+- caps the list at 50 entries per page; a Prev/Page/Next bar sits at the bottom of the scroll list and the popup always reopens on page 1
+- supports search from a box anchored at the bottom (search results are paged the same way)
 - restores the chosen item to the clipboard on click
 - pastes immediately on click if `wtype` or `ydotool` is installed
+- opens in under 50 ms from the keybind: the toggle client is a pure socket send, the daemon pre-builds the widget tree, and the overlay surface stays mapped (inert: no input region, no keyboard grab) so a show never pays a compositor map/configure round trip
 
 ## Why this shape
 
@@ -33,19 +35,20 @@ The simplest workable approach is:
 Start the daemon:
 
 ```bash
-python3 /home/ccw100/Downloads/clipboard/clipboard_popup.py daemon
+cd clipboard
+python3 clipboard_popup.py daemon
 ```
 
 Toggle the popup:
 
 ```bash
-python3 /home/ccw100/Downloads/clipboard/clipboard_popup.py toggle
+python3 clipboard_popup.py toggle
 ```
 
 Check daemon state:
 
 ```bash
-python3 /home/ccw100/Downloads/clipboard/clipboard_popup.py status
+python3 clipboard_popup.py status
 ```
 
 ## Sway binding
@@ -53,8 +56,9 @@ python3 /home/ccw100/Downloads/clipboard/clipboard_popup.py status
 Add this to your Sway config:
 
 ```conf
-bindsym $mod+v exec python3 /home/ccw100/Downloads/clipboard/clipboard_popup.py toggle
-exec_always python3 /home/ccw100/Downloads/clipboard/clipboard_popup.py daemon >/dev/null 2>&1
+set $clipboard_popup /absolute/path/to/arch-utils/clipboard/clipboard_popup.py
+bindsym $mod+v exec python3 $clipboard_popup toggle
+exec_always python3 $clipboard_popup daemon >/dev/null 2>&1
 ```
 
 In the current Sway config, `$mod+v` now opens the clipboard popup and vertical split moved to `$mod+Shift+v`.
@@ -81,3 +85,19 @@ sudo pacman -S --needed wtype
 
 - State is stored under `~/.local/state/clipboard-popup`.
 - Runtime logs are written to `~/.local/state/clipboard-popup/clipboard-popup.log`.
+
+## Perf test
+
+`tests/perf_boot.py` proves the ≤50 ms boot budget. It spawns the exact
+command the sway binding executes (`sh -c "python3 … toggle"`), and measures
+until the daemon logs `popup frame-visible` — the frame painted at its final
+on-screen position. Each iteration first injects a real key event (like the
+physical mod+v press) because this machine powers the panel off after 10 s
+idle; panel resume is not popup boot time.
+
+```bash
+python3 tests/perf_boot.py                 # against the live daemon
+python3 tests/perf_boot.py --isolated      # throwaway daemon, 200 seeded entries
+```
+
+Fails (exit 1) if any run exceeds the budget (default 50 ms, `--budget-ms`).

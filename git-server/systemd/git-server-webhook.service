@@ -1,0 +1,16 @@
+[Unit]
+Description=Forgejo webhook listener (auto fast-forwards local repos' main on merge)
+After=forgejo.service
+Wants=forgejo.service
+
+[Service]
+EnvironmentFile=__REPO_DIR__/.secrets
+Environment=REPOS_DIR=%h/repos
+Environment=FORGE_HOST_URL=http://localhost:3000
+Environment=WEBHOOK_PORT=9001
+ExecStart=/usr/bin/python3 __REPO_DIR__/scripts/webhook-listener.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

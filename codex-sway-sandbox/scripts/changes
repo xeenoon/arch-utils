@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# Host-side change-request queue for plain (open-folder) sandboxes.
+#
+#   sandbox changes [--json]     list pending change requests
+#   sandbox accept <name>        review the diff and mirror the sandbox copy back
+#                                over the real folder (rsync -a --delete, sudo)
+#   sandbox reject <name>        discard a pending change request
+#
+# A plain sandbox's agent raises requests with `propose-changes`; they land in
+# instances/<instance>/meta/requests/<name>.json. Acceptance runs here on the host
+# (outside the container) behind an interactive sudo, so the agent can never apply
+# its own changes.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+source "$SCRIPT_DIR/common.sh"
+
+INSTANCES_DIR="$ROOT_DIR/instances"
+
+# Emit "instance<TAB>requestfile" for every pending request, newest last.
+pending_requests() {
+  local file instance status
+  while IFS= read -r -d '' file; do
+    status="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("status",""))' "$file" 2>/dev/null || true)"
+    [[ "$status" == "pending" ]] || continue
+    instance="${file#"$INSTANCES_DIR"/}"; instance="${instance%%/*}"
+    printf '%s\t%s\n' "$instance" "$file"
+  done < <(find "$INSTANCES_DIR" -mindepth 4 -maxdepth 4 -type f \
+             -path '*/meta/requests/*.json' -print0 2>/dev/null | sort -z)
+}
+
+# Resolve a request name to "instance<TAB>requestfile<TAB>source<TAB>copydir",
+# or exit non-zero if it is unknown or its instance is not a plain sandbox.
+resolve_request() {
+  local want="$1" instance file plain source subdir
+  while IFS=$'\t' read -r instance file; do
+    [[ -n "$file" ]] || continue
+    if [[ "$(basename "$file" .json)" == "$want" ]]; then
+      plain="$(instance_meta_dir "$instance")/plain.json"
+      [[ -f "$plain" ]] || { echo "instance '$instance' is not a plain sandbox" >&2; return 1; }
+      source="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["source"])' "$plain")"
+      subdir="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["subdir"])' "$plain")"
+      printf '%s\t%s\t%s\t%s\n' "$instance" "$file" "$source" "$(instance_dir "$instance")/workspace/$subdir"
+      return 0
+    fi
+  done < <(pending_requests)
+  echo "no pending change request named '$want'" >&2
+  return 1
+}
+
+set_status() {
+  local file="$1" status="$2"
+  STATUS="$status" python3 - "$file" <<'PY'
+import json, os, sys
+path = sys.argv[1]
+data = json.load(open(path))
+data["status"] = os.environ["STATUS"]
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as fh:
+    json.dump(data, fh, indent=2); fh.write("\n")
+os.replace(tmp, path)
+PY
+}
+
+cmd_list() {
+  local as_json="" arg
+  for arg in "$@"; do
+    [[ "$arg" == "--json" ]] && as_json=1
+  done
+  if [[ -n "$as_json" ]]; then
+    INSTANCES_DIR="$INSTANCES_DIR" python3 - <<'PY'
+import json, os, glob
+base = os.environ["INSTANCES_DIR"]
+out = []
+for f in sorted(glob.glob(os.path.join(base, "*", "meta", "requests", "*.json"))):
+    try:
+        d = json.load(open(f))
+    except Exception:
+        continue
+    if d.get("status") != "pending":
+        continue
+    instance = os.path.relpath(f, base).split(os.sep)[0]
+    plain = os.path.join(base, instance, "meta", "plain.json")
+    folder = ""
+    try:
+        folder = json.load(open(plain)).get("source", "")
+    except Exception:
+        pass
+    out.append({
+        "name": d.get("name", os.path.splitext(os.path.basename(f))[0]),
+        "instance": instance,
+        "folder": folder,
+        "description": d.get("description", ""),
+        "createdAt": d.get("created_at", ""),
+    })
+print(json.dumps({"requests": out}))
+PY
+    return
+  fi
+
+  local any="" instance file name desc source
+  while IFS=$'\t' read -r instance file; do
+    [[ -n "$file" ]] || continue
+    any=1
+    name="$(basename "$file" .json)"
+    desc="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("description",""))' "$file" 2>/dev/null || true)"
+    source="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("source",""))' "$(instance_meta_dir "$instance")/plain.json" 2>/dev/null || true)"
+    printf '%s\n  instance: %s\n  folder:   %s\n  summary:  %s\n  accept:   sandbox accept %s\n\n' \
+      "$name" "$instance" "$source" "$desc" "$name"
+  done < <(pending_requests)
+  [[ -n "$any" ]] || echo "no pending change requests"
+}
+
+cmd_accept() {
+  local want="${1:?usage: sandbox accept <name>}"
+  local instance file source copydir
+  IFS=$'\t' read -r instance file source copydir < <(resolve_request "$want") || exit 1
+  [[ -d "$copydir" ]] || { echo "sandbox copy is gone: $copydir (was the sandbox closed?)" >&2; exit 1; }
+  [[ -d "$source" ]] || { echo "host folder no longer exists: $source" >&2; exit 1; }
+
+  # The sandbox-injected agent docs live inside the copy; never sync them back.
+  local excludes=(AGENTS.md CLAUDE.md)
+  echo "== change request '$want' (instance $instance)"
+  echo "== would mirror  $copydir/  ->  $source/  (exact mirror, deletions included)"
+  echo "== diff (host  vs  sandbox copy):"
+  echo
+  diff -ruN --exclude=AGENTS.md --exclude=CLAUDE.md "$source" "$copydir" || true
+  echo
+  read -r -p "Apply this to $source, overwriting it? [y/N] " ans
+  case "$ans" in [Yy]*) ;; *) echo "not applied."; exit 1 ;; esac
+
+  echo "== applying (sudo may prompt for your password) ..."
+  if command -v rsync >/dev/null 2>&1; then
+    sudo rsync -a --delete --exclude=/AGENTS.md --exclude=/CLAUDE.md "$copydir"/ "$source"/
+  else
+    sudo python3 "$SCRIPT_DIR/mirror-tree" "$copydir" "$source" "${excludes[@]}"
+  fi
+  set_status "$file" accepted
+  echo "== applied. '$source' now mirrors the sandbox copy. The sandbox is still running."
+}
+
+cmd_reject() {
+  local want="${1:?usage: sandbox reject <name>}"
+  local instance file source copydir
+  IFS=$'\t' read -r instance file source copydir < <(resolve_request "$want") || exit 1
+  set_status "$file" rejected
+  echo "change request '$want' rejected."
+}
+
+case "${1:-list}" in
+  list) shift; cmd_list "$@" ;;
+  --json) cmd_list --json ;;
+  accept) shift; cmd_accept "${1:-}" ;;
+  reject) shift; cmd_reject "${1:-}" ;;
+  -h|--help|help)
+    sed -n '3,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    ;;
+  *) echo "unknown changes action: $1" >&2; exit 1 ;;
+esac

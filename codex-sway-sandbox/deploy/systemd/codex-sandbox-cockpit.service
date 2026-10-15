@@ -1,0 +1,18 @@
+[Unit]
+Description=Codex sandbox tailnet web cockpit
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@REPOSITORY@
+ExecStart=/usr/bin/dotnet @PUBLISH@/Sandbox.Cockpit.dll
+Environment=Cockpit__RepositoryPath=@REPOSITORY@
+Environment=Cockpit__ListenUrl=http://127.0.0.1:5173
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+UMask=0077
+
+[Install]
+WantedBy=default.target

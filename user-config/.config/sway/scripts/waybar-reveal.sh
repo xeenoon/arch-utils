@@ -1,1 +1,0 @@
-/home/ccw100/Downloads/dotfiles/curated-minimal/sway/scripts/waybar-reveal.sh

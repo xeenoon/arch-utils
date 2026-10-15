@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Mirror src -> dst exactly, like `rsync -a --delete`, with no dependencies.
+
+Every file/dir/symlink from src is copied into dst (overwriting), and anything in
+dst that is not in src is removed. Preserves mode/mtime and copies symlinks as
+symlinks. Used by `scripts/changes accept` to apply a plain sandbox's copy back
+over the real host folder on hosts without rsync installed.
+"""
+import os
+import shutil
+import sys
+
+
+def _remove(path):
+    if os.path.islink(path) or not os.path.isdir(path):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    else:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def mirror(src, dst, exclude_top=()):
+    src = os.path.abspath(src)
+    dst = os.path.abspath(dst)
+    exclude_top = set(exclude_top)
+    os.makedirs(dst, exist_ok=True)
+
+    # Copy/overwrite pass.
+    for root, dirs, files in os.walk(src):
+        rel = os.path.relpath(root, src)
+        droot = dst if rel == "." else os.path.join(dst, rel)
+        os.makedirs(droot, exist_ok=True)
+        try:
+            shutil.copystat(root, droot)
+        except OSError:
+            pass
+        # Treat symlinked directories as entries to copy, not to descend into.
+        symlink_dirs = [d for d in dirs if os.path.islink(os.path.join(root, d))]
+        entries = files + symlink_dirs
+        if rel == ".":
+            entries = [name for name in entries if name not in exclude_top]
+        for name in entries:
+            s = os.path.join(root, name)
+            d = os.path.join(droot, name)
+            if os.path.lexists(d):
+                _remove(d)
+            if os.path.islink(s):
+                os.symlink(os.readlink(s), d)
+            else:
+                shutil.copy2(s, d)
+        dirs[:] = [d for d in dirs if d not in symlink_dirs]
+
+    # Delete pass: remove anything in dst that is absent from src. Excluded
+    # top-level names are protected — neither copied nor deleted.
+    for root, dirs, files in os.walk(dst, topdown=False):
+        rel = os.path.relpath(root, dst)
+        sroot = src if rel == "." else os.path.join(src, rel)
+        for name in files:
+            if rel == "." and name in exclude_top:
+                continue
+            if not os.path.lexists(os.path.join(sroot, name)):
+                _remove(os.path.join(root, name))
+        for name in dirs:
+            if rel == "." and name in exclude_top:
+                continue
+            d = os.path.join(root, name)
+            s = os.path.join(sroot, name)
+            if os.path.islink(d):
+                if not os.path.islink(s):
+                    _remove(d)
+            elif not os.path.isdir(s) or os.path.islink(s):
+                _remove(d)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 3:
+        sys.exit("usage: mirror-tree <src> <dst> [exclude-top-name ...]")
+    mirror(sys.argv[1], sys.argv[2], sys.argv[3:])

@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# OpenSSH carries TERM with a requested PTY but does not forward COLORTERM by
+# default. Keep truecolor detection consistent with the host's Foot terminal.
+export COLORTERM="${COLORTERM:-truecolor}"
+
 if [[ $# -gt 0 && "$1" == "--" ]]; then
   shift
 fi

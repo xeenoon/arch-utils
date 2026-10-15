@@ -168,7 +168,7 @@ listen() {
 
 case "${1:-}" in
     ping)
-        # Sandbox bars use Sway's native Control+Mod1 hold state. A deadline
+        # Sandbox bars use Sway's Alt press/release hold state. A deadline
         # worker would leave them visible after the modifiers are released.
         [[ "$(id -un)" == "sandbox" ]] && exit 0
         ping

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+source "$SCRIPT_DIR/common.sh"
+
+NAME="${1:-default}"
+load_instance_env "$NAME"
+container_responsive "$CONTAINER_NAME" \
+  || { echo "sandbox '$NAME' is not running" >&2; exit 1; }
+
+CLIENT_KEY="$(instance_dir "$NAME")/ssh/client_ed25519"
+KNOWN_HOSTS="$(instance_meta_dir "$NAME")/known_hosts"
+
+# A raw, non-PTY SSH channel is intentional: allocating a terminal transforms
+# line endings and corrupts PNG bytes. The controller restores the sandbox's
+# Wayland environment before grim writes the screenshot to stdout.
+exec ssh -T \
+  -i "$CLIENT_KEY" \
+  -o BatchMode=yes \
+  -o IdentitiesOnly=yes \
+  -o StrictHostKeyChecking=accept-new \
+  -o "UserKnownHostsFile=$KNOWN_HOSTS" \
+  -p "$SSH_PORT" \
+  sandbox@127.0.0.1 \
+  /usr/local/bin/sandbox-controller -- 'grim -'

@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+case "${1:-}" in
+  catalog)
+    [[ "${2:-}" == "--json" ]]
+    printf '%s\n' '{"version":1,"host":{"name":"cockpit-fixture","capacity":{"memoryBytes":17179869184,"cpuCount":8}},"sandboxes":[{"name":"web-e2e","state":"running","variant":"baseline","profile":"desktop-manager","displaySize":"1600x900","attachedDevice":null,"viewAvailable":true}]}'
+    ;;
+  pause|resume)
+    printf '%s=%s\n' "$1" "${2:-web-e2e}"
+    ;;
+  --no-ssh)
+    printf 'instance=%s\n' "${@: -1}"
+    ;;
+  *)
+    echo "unsupported fixture command: $*" >&2
+    exit 2
+    ;;
+esac

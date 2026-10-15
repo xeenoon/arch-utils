@@ -8,19 +8,20 @@ This gives you a reusable `sway` desktop sandbox inside Podman with:
 - `wtype` (keyboard) and `wlpointer` (cursor/clicks) for scripting the headless seat
 - SSH or local exec access to the sandbox shell
 - an explicit, size-bounded text/image clipboard bridge (`--clipboard`)
-- a tracked-file export of `~/repos/desktop-manager` baked into the image
+- a tracked-file export of the sibling `desktop-manager` project baked into the image
 - your host explicit Arch packages installed into the image at build time
 - host-mounted `codex` and `claude` CLIs
 - VNC/noVNC reachable only through a host-sudo-authenticated SSH forward
+- a Samsung A35-sized ASP.NET Core cockpit reachable privately through Tailscale Serve
 
 ## Open an agent on a repo
 
 ```bash
-./sandbox ~/repos/desktop-manager
+./sandbox ../desktop-manager
 ```
 
 When the argument is a directory, `sandbox` treats it as a git repo hosted on the
-self-hosted Forgejo server (see `~/repos/git-server`) and:
+self-hosted Forgejo server (see the sibling `git-server` project) and:
 
 1. spins up a **fresh** sandbox instance,
 2. clones the repo into it, with `origin` authenticated and reachable from inside
@@ -37,7 +38,7 @@ self-hosted Forgejo server (see `~/repos/git-server`) and:
 
 The agent opens a pull request against `main`; you review and merge it on the
 Forgejo web UI. Adding a dedicated bot account per agent is a later step
-(`~/repos/git-server/scripts/new-agent.sh`).
+(`../git-server/scripts/new-agent.sh`).
 
 Inside the sandbox, run **`close`** to kill the container and remove the instance
 (these `<dir>` sandboxes are throwaway, so this keeps them from piling up). It
@@ -80,6 +81,37 @@ in a fresh interactive shell.
 - `scripts/`: host-side helpers
 - `sandbox`: single entrypoint for create/reuse/kill flows
 - `instances/<name>/`: per-sandbox persistent home and workspace
+- `src/Sandbox.Cockpit/`: tailnet-only web dashboard and terminal
+
+## Phone web cockpit over Tailscale
+
+The former Termux SSH prototype has been replaced by a locally hosted .NET web
+cockpit. It provides the catalog and lifecycle controls, selectable host Git
+repositories for fresh agent sandboxes, persistent sandbox SSH/PTTY terminals,
+a direct laptop terminal, explicit device-scoped detach/takeover, desktop
+screenshots, and server-owned notification history. Terminals use the host Foot
+font, colors, and padding plus an in-app mobile keyboard with separate word and
+active-program command rows, common-English completion, mode-aware Neovim
+completions, hold-to-delete, drag scrolling, and pinch font sizing, without
+opening Android's IME. Terminal sessions hide cockpit chrome and detach with the
+browser/Android Back action.
+The rest of the cockpit uses the host's deployed Sway font, border/gap geometry,
+and Catppuccin/Waybar colors over a plain black dashboard. The browser connects
+only to Tailscale Serve;
+container listeners remain on host loopback.
+
+```bash
+./scripts/cockpit             # local 393×851 preview on 127.0.0.1:5173
+./scripts/install-cockpit     # publish and enable the unprivileged user service
+./scripts/cockpit-tailnet     # expose that loopback service with Tailscale Serve
+```
+
+See [docs/TAILSCALE_COCKPIT.md](docs/TAILSCALE_COCKPIT.md) for tailnet grants,
+headless boot, security boundaries, and the phone acceptance test.
+
+For a consolidated overview of the sandbox architecture, host/device forwarding,
+image variants, Cockpit, and the complete UI automation stack, see
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Usage
 
@@ -432,7 +464,7 @@ navigation, layout constants, or a screenshot.
 
 ## Notes
 
-- The default profile deploys a tracked-file export of `~/repos/desktop-manager`
+- The default profile deploys a tracked-file export of the sibling `desktop-manager`
   baked at image build time; ignored files such as `.env` are excluded.
 - `Mod4` bindings come from `desktop-manager/config/sway/config`.
 - `codex` and `claude` run from your host-installed Node module trees mounted read-only into the container.

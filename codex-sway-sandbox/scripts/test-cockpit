@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+PROJECT="$ROOT_DIR/src/Sandbox.Cockpit/Sandbox.Cockpit.csproj"
+OUTPUT="$ROOT_DIR/src/Sandbox.Cockpit/bin/Release/net10.0"
+PORT="${COCKPIT_TEST_PORT:-5279}"
+BASE_URL="http://127.0.0.1:$PORT"
+LOG_FILE="$(mktemp /tmp/cockpit-test-log.XXXXXX)"
+SCREENSHOT="${COCKPIT_TEST_SCREENSHOT:-/tmp/cockpit-a35.png}"
+server_pid=""
+
+cleanup() {
+  if [[ "$server_pid" =~ ^[0-9]+$ ]]; then
+    kill "$server_pid" 2>/dev/null || true
+    wait "$server_pid" 2>/dev/null || true
+  fi
+  rm -f "$LOG_FILE"
+}
+trap cleanup EXIT
+
+dotnet build "$PROJECT" -c Release
+python3 "$ROOT_DIR/tests/test_webpty.py" "$OUTPUT/webpty"
+
+"$ROOT_DIR/sandbox" catalog --json | python3 -c 'import json,sys; data=json.load(sys.stdin); assert data["version"] == 1 and isinstance(data["sandboxes"], list)'
+
+Cockpit__RepositoryPath="$ROOT_DIR/tests/fixtures/cockpit-repo" \
+Cockpit__RepositoryRoot="$ROOT_DIR/.." \
+Cockpit__ListenUrl="$BASE_URL" \
+Cockpit__NotificationPollSeconds=300 \
+dotnet "$OUTPUT/Sandbox.Cockpit.dll" >"$LOG_FILE" 2>&1 &
+server_pid=$!
+
+for _ in $(seq 1 400); do
+  curl -fsS "$BASE_URL/healthz" >/dev/null 2>&1 && break
+  sleep 0.05
+done
+if ! curl -fsS "$BASE_URL/healthz" >/dev/null 2>&1; then
+  echo "FAIL: cockpit did not start" >&2
+  sed -n '1,160p' "$LOG_FILE" >&2
+  exit 1
+fi
+curl -fsS "$BASE_URL/healthz" | python3 -c 'import json,sys; data=json.load(sys.stdin); assert data["status"] == "ok" and data["directSsh"] is False'
+curl -fsS "$BASE_URL/api/catalog" | python3 -c 'import json,sys; data=json.load(sys.stdin); assert data["version"] == 1 and isinstance(data["sandboxes"], list)'
+curl -fsS "$BASE_URL/api/repositories" | python3 -c 'import json,sys; data=json.load(sys.stdin); repos=data["repositories"]; assert any(repo["id"] == "codex-sway-sandbox" for repo in repos)'
+
+headers="$(curl -fsSI "$BASE_URL/")"
+grep -Fqi "Content-Security-Policy:" <<<"$headers"
+grep -Fqi "frame-ancestors 'none'" <<<"$headers"
+grep -Fqi "script-src 'self'" <<<"$headers"
+grep -Fqi "X-Content-Type-Options: nosniff" <<<"$headers"
+curl -fsS "$BASE_URL/vendor/xterm/xterm.js" >/dev/null
+curl -fsS "$BASE_URL/vendor/xterm/addon-fit.js" >/dev/null
+for style in regular bold italic bold-italic; do
+  curl -fsS "$BASE_URL/assets/host-foot-$style.ttf" \
+    | python3 -c 'import sys; data=sys.stdin.buffer.read(); assert data[:4] in (b"\x00\x01\x00\x00", b"OTTO")'
+done
+for style in regular italic; do
+  curl -fsS "$BASE_URL/assets/host-sway-$style.ttf" \
+    | python3 -c 'import sys; data=sys.stdin.buffer.read(); assert data[:4] in (b"\x00\x01\x00\x00", b"OTTO")'
+done
+curl -fsS "$BASE_URL/assets/host-sway-wallpaper.png" \
+  | python3 -c 'import sys; assert sys.stdin.buffer.read(8) == b"\x89PNG\r\n\x1a\n"'
+
+csrf_status="$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d '{"action":"pause"}' "$BASE_URL/api/sandboxes/invalid/lifecycle")"
+[[ "$csrf_status" == 403 ]] || { echo "FAIL: mutation without same-origin header returned $csrf_status" >&2; exit 1; }
+name_status="$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -H 'X-Cockpit-Request: 1' -d '{"action":"pause"}' "$BASE_URL/api/sandboxes/bad%24name/lifecycle")"
+[[ "$name_status" == 400 ]] || { echo "FAIL: invalid name returned $name_status" >&2; exit 1; }
+lifecycle_status="$(curl -sS -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -H 'X-Cockpit-Request: 1' -d '{"action":"pause"}' "$BASE_URL/api/sandboxes/web-e2e/lifecycle")"
+[[ "$lifecycle_status" == 200 ]] || { echo "FAIL: scoped lifecycle mutation returned $lifecycle_status" >&2; exit 1; }
+
+listener="$(ss -tlnH "sport = :$PORT")"
+grep -Fq "127.0.0.1:$PORT" <<<"$listener"
+if grep -Eq "(^|[[:space:]])(0\.0\.0\.0|\[::\]):$PORT" <<<"$listener"; then
+  echo "FAIL: cockpit test listener is not loopback-only" >&2
+  exit 1
+fi
+
+node "$ROOT_DIR/tests/cockpit-browser-test.mjs" "$BASE_URL/" "$SCREENSHOT"
+python3 - "$SCREENSHOT" <<'PY'
+import struct
+import sys
+with open(sys.argv[1], "rb") as image:
+    signature = image.read(24)
+assert signature[:8] == b"\x89PNG\r\n\x1a\n"
+assert struct.unpack(">II", signature[16:24]) == (393, 851)
+PY
+
+echo "PASS: API, security boundary, browser assets, and loopback listener"
+echo "proof=$SCREENSHOT"

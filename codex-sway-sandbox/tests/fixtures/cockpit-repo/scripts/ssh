@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+name="${1:-web-e2e}"
+printf '\033[32mFAKE_SSH_READY:%s\033[0m\r\n' "$name"
+stty size | sed 's/^/PTY_SIZE:/'
+while IFS= read -r line; do
+  printf 'ECHO:%s\r\n' "$line"
+done

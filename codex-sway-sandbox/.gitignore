@@ -1,3 +1,15 @@
 .local/
 generated/
 instances/
+**/bin/
+**/obj/
+**/node_modules/
+**/__pycache__/
+*.pyc
+.env
+*.crt
+*.key
+*.pem
+proof/
+examples/**/proof/
+examples/ios-triangle/build-ios/

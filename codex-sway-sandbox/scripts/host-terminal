@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+session="cockpit-host"
+start_directory="${HOME:?HOME is required}"
+
+if ! tmux has-session -t "$session" 2>/dev/null; then
+  tmux new-session -d -s "$session" -c "$start_directory"
+fi
+tmux set-option -t "$session" status off
+exec tmux attach-session -t "$session"

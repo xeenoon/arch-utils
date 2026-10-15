@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+source "$SCRIPT_DIR/common.sh"
+
+usage() {
+  cat <<'EOF'
+usage:
+  ./scripts/clip read <--host|instance>
+  ./scripts/clip put-image <--host|instance> <file> [mime]
+
+`read` prints the target clipboard's text. `put-image` places an image file on
+the target clipboard. The host clipboard is the laptop's Wayland selection; a
+sandbox target is reached over the instance's SSH channel.
+EOF
+}
+
+ACTION="${1:-}"
+TARGET="${2:-}"
+
+# Non-PTY SSH into a sandbox, matching scripts/capture: a TTY would mangle the
+# binary image bytes we pipe through for put-image.
+sandbox_ssh() {
+  local name="$1"
+  shift
+  ssh -T \
+    -i "$(instance_dir "$name")/ssh/client_ed25519" \
+    -o BatchMode=yes \
+    -o ConnectTimeout=4 \
+    -o IdentitiesOnly=yes \
+    -o StrictHostKeyChecking=accept-new \
+    -o "UserKnownHostsFile=$(instance_meta_dir "$name")/known_hosts" \
+    -p "$SSH_PORT" \
+    sandbox@127.0.0.1 "$@"
+}
+
+read_clipboard() {
+  if [[ "$TARGET" == "--host" ]]; then
+    wl-paste --no-newline --type text/plain 2>/dev/null \
+      || wl-paste --no-newline 2>/dev/null \
+      || true
+  else
+    load_instance_env "$TARGET"
+    sandbox_ssh "$TARGET" \
+      'wl-paste --no-newline --type text/plain 2>/dev/null || wl-paste --no-newline 2>/dev/null || true'
+  fi
+}
+
+put_image() {
+  local file="$1"
+  local mime="${2:-image/png}"
+  [[ -f "$file" ]] || { echo "image file not found: $file" >&2; exit 1; }
+
+  if [[ "$TARGET" == "--host" ]]; then
+    command -v wl-copy >/dev/null 2>&1 || { echo "wl-copy is not available on the host" >&2; exit 1; }
+    # wl-copy forks a daemon to keep serving the selection after this returns.
+    # That daemon inherits our stdout/stderr, so redirect them to /dev/null;
+    # otherwise a caller reading this script's pipes never sees EOF and hangs.
+    wl-copy --type "$mime" <"$file" >/dev/null 2>&1
+  else
+    load_instance_env "$TARGET"
+    # Push the payload straight onto the sandbox clipboard and let wl-copy keep
+    # serving it after the SSH channel closes (nohup), mirroring the copy path
+    # in scripts/clipboard.
+    sandbox_ssh "$TARGET" \
+      "tmp=\$(mktemp) || exit 1; cat >\"\$tmp\"; \
+       nohup bash -c 'wl-copy --type \"\$1\" <\"\$2\"; rm -f \"\$2\"' \
+       _ $(printf '%q' "$mime") \"\$tmp\" </dev/null >/dev/null 2>&1 &" \
+      <"$file"
+  fi
+}
+
+case "$ACTION" in
+  read)
+    [[ -n "$TARGET" ]] || { usage >&2; exit 1; }
+    read_clipboard
+    ;;
+  put-image)
+    [[ -n "$TARGET" && -n "${3:-}" ]] || { usage >&2; exit 1; }
+    put_image "$3" "${4:-image/png}"
+    ;;
+  -h|--help|help)
+    usage
+    ;;
+  *)
+    usage >&2
+    exit 1
+    ;;
+esac

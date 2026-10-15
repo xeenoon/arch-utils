@@ -26,8 +26,20 @@ for arg in "$@"; do
   esac
 done
 
-if [[ "$inject" == 1 ]]; then
-  exec "$CLAUDE_ROOT/bin/claude.exe" --dangerously-skip-permissions "$@"
-fi
+agent_event() {
+  /usr/local/libexec/agent-event "$1" claude "${2:-0}" >/dev/null 2>&1 || true
+}
 
-exec "$CLAUDE_ROOT/bin/claude.exe" "$@"
+agent_event started
+rc=0
+if [[ "$inject" == 1 ]]; then
+  "$CLAUDE_ROOT/bin/claude.exe" --dangerously-skip-permissions "$@" || rc=$?
+else
+  "$CLAUDE_ROOT/bin/claude.exe" "$@" || rc=$?
+fi
+if [[ "$rc" -eq 0 ]]; then
+  agent_event task_complete "$rc"
+else
+  agent_event agent_died "$rc"
+fi
+exit "$rc"

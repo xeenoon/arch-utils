@@ -127,6 +127,14 @@ if [[ -S "$HOST_WAYLAND_SOCKET" ]]; then
   mount_args+=(--volume "$HOST_WAYLAND_SOCKET:/run/host-wayland/wayland-host")
 fi
 
+# Plain (open-folder) sandboxes get a rw requests channel: the agent's
+# `propose-changes` writes here, the host's `sandbox changes`/`accept` reads it.
+# Kept separate from the /workspace copy so request files never sync back.
+if [[ -f "$INSTANCE_DIR/meta/plain.json" ]]; then
+  mkdir -p "$INSTANCE_DIR/meta/requests"
+  mount_args+=(--volume "$INSTANCE_DIR/meta/requests:/run/sandbox-requests")
+fi
+
 broker_started=0
 cleanup_failed_start() {
   if [[ "$broker_started" -eq 1 ]]; then

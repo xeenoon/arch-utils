@@ -10,6 +10,9 @@ import sys
 
 
 def _fast_socket_path() -> str:
+    override = os.environ.get("CLIPBOARD_POPUP_SOCK")
+    if override:
+        return override
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     if runtime:
         return os.path.join(runtime, "clipboard-popup.sock")
@@ -57,6 +60,7 @@ from typing import Optional
 
 
 MAX_ENTRIES = 200
+PAGE_SIZE = 50
 POPUP_WIDTH = 252
 POPUP_DEFAULT_HEIGHT = 260
 POPUP_EDGE_GAP = 20
@@ -100,6 +104,9 @@ def state_dir() -> Path:
 
 
 def socket_path() -> Path:
+    override = os.environ.get("CLIPBOARD_POPUP_SOCK")
+    if override:
+        return Path(override)
     runtime = os.environ.get("XDG_RUNTIME_DIR")
     if runtime:
         return Path(runtime) / "clipboard-popup.sock"
@@ -189,6 +196,22 @@ class HistoryStore:
             self._save()
             self.version += 1
             return True
+
+    def delete(self, entry_id: str) -> bool:
+        with self.lock:
+            for index, entry in enumerate(self.entries):
+                if entry.entry_id != entry_id:
+                    continue
+                removed = self.entries.pop(index)
+                if removed.image_path and not any(item.image_path == removed.image_path for item in self.entries):
+                    try:
+                        (self.root / removed.image_path).unlink(missing_ok=True)
+                    except Exception:
+                        pass
+                self._save()
+                self.version += 1
+                return True
+        return False
 
     def all(self) -> list[ClipEntry]:
         with self.lock:

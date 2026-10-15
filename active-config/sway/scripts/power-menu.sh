@@ -1,1 +1,0 @@
-/home/ccw100/Downloads/dotfiles/curated-minimal/sway/scripts/power-menu.sh

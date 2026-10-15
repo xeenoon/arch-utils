@@ -53,7 +53,8 @@ if [[ -z "${SANDBOX_HOST_TMUX_WRAPPED:-}" && -t 0 && -t 1 ]] && command -v tmux 
   tmux_status_file="$(instance_meta_dir "$NAME")/host-tmux.status"
   rm -f "$tmux_status_file"
 
-  tmux_command="unset TMUX; export SANDBOX_HOST_TMUX_WRAPPED=1; $(shell_quote "$SCRIPT_DIR/ssh")"
+  tmux set-option -t "$CONTAINER_NAME" status off >/dev/null 2>&1 || true
+  tmux_command="tmux set-option status off >/dev/null 2>&1 || true; unset TMUX; export SANDBOX_HOST_TMUX_WRAPPED=1; $(shell_quote "$SCRIPT_DIR/ssh")"
   tmux_command+=" $(shell_quote "$NAME")"
   for arg in "$@"; do
     tmux_command+=" $(shell_quote "$arg")"
@@ -77,10 +78,11 @@ if [[ $# -gt 0 ]]; then
   done
   remote_command="${remote_command# }"
   exec ssh -tt "${ssh_opts[@]}" sandbox@127.0.0.1 \
-    /usr/local/bin/sandbox-controller -- "$remote_command"
+    env COLORTERM=truecolor /usr/local/bin/sandbox-controller -- "$remote_command"
 fi
 
 # No remote command: run the controller entrypoint, whose default command is
 # the interactive sandbox shell with `close` defined, so its exit code (42
 # when the user runs `close`) propagates back to the `sandbox` launcher.
-exec ssh -tt "${ssh_opts[@]}" sandbox@127.0.0.1 /usr/local/bin/sandbox-controller
+exec ssh -tt "${ssh_opts[@]}" sandbox@127.0.0.1 \
+  env COLORTERM=truecolor /usr/local/bin/sandbox-controller

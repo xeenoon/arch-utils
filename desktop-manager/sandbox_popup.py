@@ -34,6 +34,7 @@ import subprocess
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 import cairo
 import gi
@@ -71,9 +72,12 @@ PLAY_ICON = "󰐊"
 PODMAN_BOOT_ERROR = "current system boot ID differs from cached boot ID"
 BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
 
+_REPO_ROOT = Path(__file__).resolve().parent
+_SIBLING_SANDBOX = _REPO_ROOT.parent / "codex-sway-sandbox"
 SANDBOX_DIR = os.environ.get(
     "SANDBOX_MANAGER_DIR",
-    os.path.expanduser("~/repos/codex-sway-sandbox"),
+    str(_SIBLING_SANDBOX if _SIBLING_SANDBOX.is_dir()
+        else Path.home() / "repos" / "codex-sway-sandbox"),
 )
 
 

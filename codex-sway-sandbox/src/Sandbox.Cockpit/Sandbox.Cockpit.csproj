@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- Arch's split .NET SDK omits optional framework-pruning metadata. -->
+    <AllowMissingPrunePackageData>true</AllowMissingPrunePackageData>
+    <RootNamespace>Sandbox.Cockpit</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Content Update="wwwroot/**/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="node_modules/@xterm/xterm/lib/xterm.js" Link="wwwroot/vendor/xterm/xterm.js" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="node_modules/@xterm/xterm/css/xterm.css" Link="wwwroot/vendor/xterm/xterm.css" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="node_modules/@xterm/addon-fit/lib/addon-fit.js" Link="wwwroot/vendor/xterm/addon-fit.js" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <Target Name="RestoreWebAssets" BeforeTargets="PrepareForBuild" Condition="!Exists('node_modules/@xterm/xterm/lib/xterm.js')">
+    <Exec Command="npm ci --ignore-scripts --no-audit" WorkingDirectory="$(MSBuildProjectDirectory)" />
+  </Target>
+
+  <Target Name="BuildWebPty" BeforeTargets="Build">
+    <MakeDir Directories="$(IntermediateOutputPath)native" />
+    <Exec Command="cc -O2 -Wall -Wextra -Werror &quot;$(MSBuildProjectDirectory)/Native/webpty.c&quot; -o &quot;$(IntermediateOutputPath)native/webpty&quot; -lutil" />
+  </Target>
+
+  <Target Name="CopyWebPty" AfterTargets="Build">
+    <Copy SourceFiles="$(IntermediateOutputPath)native/webpty" DestinationFolder="$(TargetDir)" />
+  </Target>
+
+  <Target Name="CopyWebPtyForPublish" AfterTargets="Publish">
+    <Copy SourceFiles="$(IntermediateOutputPath)native/webpty" DestinationFolder="$(PublishDir)" />
+  </Target>
+</Project>

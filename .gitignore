@@ -1,0 +1,25 @@
+# Credentials and host identity
+.env
+.secrets
+*.token
+*.crt
+*.key
+*.pem
+
+# Local agent/editor state
+.claude/
+**/__pycache__/
+*.pyc
+
+# Build and runtime state
+**/node_modules/
+**/.pytest_cache/
+**/generated/
+**/instances/
+**/.local/
+**/proof/
+desktop-manager/gpu/libpopupgpu.so
+desktop-manager/gpu/gen/
+codex-sway-sandbox/src/**/bin/
+codex-sway-sandbox/src/**/obj/
+codex-sway-sandbox/examples/ios-triangle/build-ios/
