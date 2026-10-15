@@ -1,0 +1,63 @@
+{
+  "name": "OmniParser dense multi-page PNG navigation",
+  "comment": "Every page is one PNG with 56 manually hit-tested regions and no accessible controls. Vision must inspect at least 50 controls per page, traverse two page-specific targets, then find and activate the final target.",
+  "steps": [
+    {
+      "do": "exec",
+      "cmd": "python3 examples/ui-demo/vision-pages.py",
+      "wait_window": "Vision Pages Lab",
+      "timeout": 15
+    },
+    {
+      "do": "vision-wait",
+      "label": "ATLAS HOME",
+      "app": "Vision Pages Lab",
+      "annotation": "proof/ui-vision-pages-home.png",
+      "min_elements": 50,
+      "min_interactive": 50,
+      "timeout": 15
+    },
+    {
+      "do": "vision-click",
+      "target": "Fleet Registry",
+      "app": "Vision Pages Lab"
+    },
+    {
+      "do": "vision-wait",
+      "label": "ATLAS INVENTORY",
+      "app": "Vision Pages Lab",
+      "annotation": "proof/ui-vision-pages-inventory.png",
+      "min_elements": 50,
+      "min_interactive": 50,
+      "timeout": 15
+    },
+    {
+      "do": "vision-click",
+      "target": "Security Review",
+      "app": "Vision Pages Lab"
+    },
+    {
+      "do": "vision-wait",
+      "label": "ATLAS SECURITY",
+      "app": "Vision Pages Lab",
+      "annotation": "proof/ui-vision-pages-security.png",
+      "min_elements": 50,
+      "min_interactive": 50,
+      "timeout": 15
+    },
+    {
+      "do": "vision-click",
+      "target": "Rotate Vault Key",
+      "app": "Vision Pages Lab"
+    },
+    {
+      "do": "vision-wait",
+      "label": "STATUS VAULT KEY ROTATED",
+      "app": "Vision Pages Lab",
+      "annotation": "proof/ui-vision-pages-complete.png",
+      "min_elements": 50,
+      "min_interactive": 50,
+      "timeout": 15
+    }
+  ]
+}

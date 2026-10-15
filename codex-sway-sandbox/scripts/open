@@ -1,0 +1,459 @@
+#!/usr/bin/env bash
+# `sandbox <dir> [<dir>...]`: open an agent on one or more git repositories.
+#
+# Creates a fresh sandbox instance, clones each repo (from the git server) into
+# it, injects AGENTS.md with the branch/commit/push/PR workflow, drops an
+# `open-pr` helper, then ssh's you in landing in the first repo with a
+# claude/codex chooser. Each clone's `origin` is authenticated and reachable
+# from inside the sandbox, so the agent can push a wip branch and open a PR
+# for your review.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+source "$SCRIPT_DIR/common.sh"
+
+if [[ $# -lt 1 ]]; then
+  echo "usage: sandbox <dir> [<dir>...]" >&2
+  exit 1
+fi
+
+HOST_REPOS=()
+for arg in "$@"; do
+  resolved="$(cd "$arg" && pwd)" || { echo "no such directory: $arg" >&2; exit 1; }
+  if ! git -C "$resolved" rev-parse --git-dir >/dev/null 2>&1; then
+    echo "not a git repository: $resolved" >&2
+    exit 1
+  fi
+  HOST_REPOS+=("$resolved")
+done
+
+# --- Token + git server secrets (shared across all repos) ---------------------
+if [[ ! -f "$GIT_SERVER_SECRETS" ]]; then
+  echo "git server secrets not found at $GIT_SERVER_SECRETS" >&2
+  exit 1
+fi
+# shellcheck disable=SC1090
+source "$GIT_SERVER_SECRETS"
+TOKEN="${FORGE_TOKEN:?FORGE_TOKEN missing from $GIT_SERVER_SECRETS}"
+FORGE_AUTH_HEADER="Authorization: Basic $(printf '%s' "$FORGE_OWNER:$TOKEN" | base64 -w0)"
+
+effective_forge_url="$(container_forge_url)"
+cont_hostport="${effective_forge_url#*://}"
+host_hostport="${FORGE_HOST_URL#*://}"
+
+# --- Resolve, validate, and sync every repo to the forge -----------------------
+OWNERS=()
+REPONAMES=()
+SYNC_URLS=()
+CONTAINER_ORIGINS=()
+
+for HOST_REPO in "${HOST_REPOS[@]}"; do
+  origin="$(git -C "$HOST_REPO" remote get-url origin 2>/dev/null || true)"
+  if [[ "$origin" == *"://"*"/"* ]] && [[ "$origin" == *:3000/* || "$origin" == *"$FORGE_OWNER"/* ]]; then
+    path="${origin#*://}"; path="${path#*@}"; path="${path#*/}"; path="${path%.git}"
+    owner="${path%%/*}"; reponame="${path##*/}"
+  else
+    owner="$FORGE_OWNER"; reponame="$(basename "$HOST_REPO")"
+  fi
+
+  for existing in ${REPONAMES[@]+"${REPONAMES[@]}"}; do
+    if [[ "$existing" == "$reponame" ]]; then
+      echo "duplicate repo name '$reponame' (from $HOST_REPO) -- rename one of the directories" >&2
+      exit 1
+    fi
+  done
+
+  if ! curl -sf -H "Authorization: token $TOKEN" \
+       "$FORGE_HOST_URL/api/v1/repos/$owner/$reponame" >/dev/null; then
+    echo "'$owner/$reponame' is not on the git server ($FORGE_HOST_URL)." >&2
+    echo "Import it first (see ~/repos/git-server/scripts/import-repos.sh)." >&2
+    exit 1
+  fi
+
+  # The forge's git storage is a separate copy (podman volume), not a bind-mount
+  # of $HOST_REPO -- local commits are invisible to it (and thus to the sandbox)
+  # until pushed. Push the current branch (fast-forward only; never --force
+  # here, so we never clobber history someone else pushed to the forge) so the
+  # clone below is never stale.
+  sync_url="http://${host_hostport}/${owner}/${reponame}.git"
+  host_branch="$(git -C "$HOST_REPO" symbolic-ref --quiet --short HEAD || true)"
+  if [[ -n "$host_branch" ]]; then
+    echo "==> syncing $host_branch ($reponame) to the forge"
+    if ! GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader \
+         GIT_CONFIG_VALUE_0="$FORGE_AUTH_HEADER" \
+         git -C "$HOST_REPO" push -q "$sync_url" "HEAD:refs/heads/$host_branch" 2>&1; then
+      echo "warning: couldn't fast-forward '$host_branch' on the forge for $reponame (diverged?)." >&2
+      echo "  the sandbox may not see your latest local commits. Resolve with:" >&2
+      echo "    git -C \"$HOST_REPO\" pull, then re-run sandbox" >&2
+    fi
+  else
+    echo "warning: $HOST_REPO is in detached HEAD; skipping pre-sandbox sync for $reponame." >&2
+  fi
+
+  container_origin="http://${cont_hostport}/${owner}/${reponame}.git"
+
+  OWNERS+=("$owner")
+  REPONAMES+=("$reponame")
+  SYNC_URLS+=("$sync_url")
+  CONTAINER_ORIGINS+=("$container_origin")
+done
+
+# --- Fresh instance -----------------------------------------------------------
+name="${REPONAMES[0]}-$(openssl rand -hex 2 2>/dev/null || printf '%04x' $RANDOM)"
+ensure_instance_layout "$name"
+ws="$(instance_dir "$name")/workspace"
+agent_dir="$ws/.agent"
+host_private_dir="$(instance_meta_dir "$name")/host-private"
+mkdir -p "$host_private_dir"
+chmod 700 "$host_private_dir"
+policy_args=()
+for i in "${!REPONAMES[@]}"; do
+  policy_args+=("${OWNERS[$i]}" "${REPONAMES[$i]}")
+done
+FORGE_TOKEN="$TOKEN" python3 - "$host_private_dir/forge.json" \
+  "$FORGE_HOST_URL" "$FORGE_OWNER" "${policy_args[@]}" <<'PY'
+import json
+import os
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+pairs = sys.argv[4:]
+if len(pairs) % 2:
+    raise SystemExit("invalid Forge repository policy")
+payload = {
+    "base_url": sys.argv[2],
+    "username": sys.argv[3],
+    "token": os.environ["FORGE_TOKEN"],
+    "repos": [{"owner": pairs[i], "repo": pairs[i + 1]}
+              for i in range(0, len(pairs), 2)],
+}
+temporary = path.with_suffix(".tmp")
+temporary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+os.chmod(temporary, 0o600)
+temporary.replace(path)
+PY
+
+repo_list=""
+for i in "${!REPONAMES[@]}"; do
+  repo_list+="${repo_list:+, }${OWNERS[$i]}/${REPONAMES[$i]}"
+done
+echo "==> creating sandbox '$name' for $repo_list"
+
+# --- Inject the agent docs (kept OUT of commits so they never reach the PR) ---
+inject_doc() {
+  local rel="$1" content="$2" dest="$3" file="$dest/$1"
+  if [[ -f "$file" ]]; then
+    { printf '%s\n\n---\n\n' "$content"; cat "$file"; } > "$file.tmp" && mv "$file.tmp" "$file"
+  else
+    printf '%s\n' "$content" > "$file"
+  fi
+  if git -C "$dest" ls-files --error-unmatch "$rel" >/dev/null 2>&1; then
+    git -C "$dest" update-index --skip-worktree "$rel"   # tracked: hide our prepend
+  else
+    grep -qxF "/$rel" "$dest/.git/info/exclude" 2>/dev/null || echo "/$rel" >> "$dest/.git/info/exclude"
+  fi
+}
+
+REPO_DIRS=()
+for i in "${!REPONAMES[@]}"; do
+  reponame="${REPONAMES[$i]}"
+  dest="$ws/$reponame"
+
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader \
+    GIT_CONFIG_VALUE_0="$FORGE_AUTH_HEADER" \
+    git clone -q "${SYNC_URLS[$i]}" "$dest"
+  git -C "$dest" remote set-url origin "${CONTAINER_ORIGINS[$i]}"   # reachable from inside the sandbox
+  REPO_DIRS+=("/workspace/$reponame")
+
+  # /workspace is bind-mounted, so an image-baked .venv would be hidden at
+  # runtime. Expose the image's system-site-packages environment per checkout,
+  # unless the repository already supplies or creates its own .venv.
+  if [[ ! -e "$dest/.venv" && ! -L "$dest/.venv" ]]; then
+    ln -s /opt/sandbox-venv "$dest/.venv"
+    grep -qxF '/.venv' "$dest/.git/info/exclude" 2>/dev/null \
+      || echo '/.venv' >> "$dest/.git/info/exclude"
+  fi
+
+  read -r -d '' AGENTS_DOC <<EOF || true
+# Agent workflow (sandbox)
+
+You are working in an **isolated, throwaway sandbox clone** of the \`$reponame\`
+repository. \`origin\` points at the team's self-hosted git server (Forgejo) and is
+already authenticated. Your job is to make a change and open a **pull request** for
+review — never commit to \`main\` directly.
+$(if [[ "${#REPONAMES[@]}" -gt 1 ]]; then
+  echo
+  echo "This sandbox has multiple repos checked out under /workspace: ${REPONAMES[*]}."
+  echo "\`new-task\` and \`open-pr\` operate on whichever repo your current directory is inside."
+fi)
+
+## Steps for every task
+1. **Start the task:** \`new-task <short-description>\`
+   This fetches \`origin\`, fast-forwards local \`main\` to match it (so any of
+   your earlier PRs that were merged on Forgejo in the meantime are picked
+   up), then creates \`wip/<short-description>\` off that synced \`main\`. Always
+   use this instead of a raw \`git checkout -b\` — branching off a stale local
+   \`main\` risks redoing already-merged work or missing conflicts.
+2. **Work:** make focused changes for the task.
+3. **Verify:** actually build/run/test the change and capture the command(s) and
+   their output — you must put this proof in the PR.
+4. **Commit** in clear, logical steps.
+5. **Push:** \`git push -u origin wip/<short-description>\`
+6. **Open the PR** into \`main\` with the provided helper (PR body on stdin):
+
+   \`\`\`
+   open-pr wip/<short-description> "Concise title" <<'BODY'
+   ## Changes
+   - <file>: what changed and why
+   ## Proof it works
+   - <exact command you ran>  ->  <its actual output / result>
+   BODY
+   \`\`\`
+   It prints the PR URL.
+
+## The PR description is mandatory and MUST contain
+- **All changes:** a complete, file-by-file list of what you changed and why.
+- **Proof it works:** the exact commands you ran to verify the change and their
+  real output (build logs, test results, a run of the program). A reviewer must be
+  able to trust the change **without re-running it**. No proof = not ready.
+
+## This sandbox has a real display -- verify UI/sway changes, don't assume
+This is not a headless CI shell with no display. A real \`sway\` (wlroots)
+compositor is already running headlessly in here, with \`\$WAYLAND_DISPLAY\`
+set and \`waybar\`/\`wayvnc\` alongside it. If you're touching UI, layer-shell
+popups, or sway config, check the live environment instead of assuming from
+general knowledge that it can't show you anything:
+
+- \`swaymsg -t get_outputs\` / \`get_tree\` / \`get_bar_config\` talk to a live
+  compositor here, not stubs.
+- GTK layer-shell (\`GtkLayerShell.init_for_window()\`) really maps a
+  wlr-layer-shell surface, because this is a genuine wlroots compositor -- the
+  same protocol a real sway/Hyprland desktop uses, not an emulation.
+- \`wlpointer move-click X Y\` injects real pointer motion/clicks through
+  \`zwlr_virtual_pointer_manager_v1\` via sway's normal input path -- including
+  click-to-focus on layer-shell popups (the headless seat has no real input
+  devices otherwise, which is why this exists).
+- \`wlkeyboard\` injects key combos (\`ctrl+a\`, \`BackSpace\`, arrows) and
+  \`wtype\` types unicode text into whichever surface holds focus.
+- \`grim <file>.png\` takes a real screenshot of the rendered output -- attach
+  one as proof in your PR that a UI change actually rendered, not just that it
+  type-checked or imported cleanly.
+
+Layer-shell popups don't show up in \`swaymsg -t get_tree\` (they aren't
+regular windows). If the popup layout supplies its frame origin, combine it
+with semantic widget geometry via \`ui click 'selector' --origin X Y\`;
+otherwise get click targets from layout constants or a \`grim\` screenshot.
+
+## Driving app UIs: use \`ui\`, and hand over a re-runnable flow
+For clicking/typing inside application windows, **do not guess pixel
+coordinates from screenshots**. The \`ui\` tool merges sway's window geometry
+with the AT-SPI accessibility tree so widgets are addressed semantically --
+run \`ui --help\` for the full guide, and start every UI task with
+\`ui inspect\` (it prints the exact selector and center of every widget):
+
+- \`ui click 'button:Submit'\`, \`ui type 'text' --clear\`, \`ui key ctrl+z\`,
+  \`ui slider 'slider:Volume' 75\`, \`ui drag 'canvas+52,52' --to 'canvas+345,235'\`
+- \`ui wait --label 'Saved'\` / \`--window app\` / \`--focused 'text:Name'\`
+  instead of \`sleep\`; verify results with \`ui inspect\` (labels show live text).
+
+**Deliverable rule:** once you have worked out a sequence of UI actions, you
+MUST hand it over as a re-runnable test case: record it (\`ui record start
+flow.json\` ... \`ui record stop\`, or write the flow JSON by hand), replay it
+with \`ui run flow.json\`, and put the flow file plus its PASS transcript in
+the PR (the flow file committed where the repo keeps tests/examples, the
+transcript in the PR's proof section). A UI change without a passing
+\`ui run\` flow is not ready for review.
+
+## Rules
+- Never commit on or push to \`main\`. All work goes through a \`wip/*\` branch + PR.
+- Do not modify or commit \`AGENTS.md\` or \`CLAUDE.md\` (these sandbox instructions).
+- Do not commit \`/skills\` or other agent files.
+EOF
+
+  read -r -d '' CLAUDE_DOC <<EOF || true
+# Sandbox
+
+This repo is checked out in an autonomous agent sandbox. **Follow the workflow in
+@AGENTS.md** — branch, commit, push, and open a pull request via \`open-pr\`, with a
+PR description that lists all changes and proves they work.
+EOF
+
+  inject_doc AGENTS.md "$AGENTS_DOC" "$dest"
+  inject_doc CLAUDE.md "$CLAUDE_DOC" "$dest"
+done
+
+# --- Agent tooling in the workspace (config + open-pr + new-task + chooser) ---
+mkdir -p "$agent_dir/bin"
+
+{
+  printf 'REPO_DIRS=('
+  for d in "${REPO_DIRS[@]}"; do printf '%q ' "$d"; done
+  printf ')\n'
+} > "$agent_dir/config"
+chmod 600 "$agent_dir/config"
+
+cat > "$agent_dir/bin/open-pr" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+BRANCH="${1:?usage: open-pr <branch> <title>   (PR body on stdin)}"
+TITLE="${2:?usage: open-pr <branch> <title>   (PR body on stdin)}"
+BODY="$(cat)"
+
+repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" || {
+  echo "open-pr: not inside a git repo -- cd into one of the repos under /workspace" >&2
+  exit 1
+}
+origin_url="$(git -C "$repo_root" remote get-url origin)"
+scheme="${origin_url%%://*}"
+rest="${origin_url#*://}"
+hostpath="${rest#*@}"
+host="${hostpath%%/*}"
+path="${hostpath#*/}"
+path="${path%.git}"
+owner="${path%%/*}"
+repo="${path##*/}"
+
+FORGE_URL="$scheme://$host" FORGE_OWNER="$owner" FORGE_REPO="$repo" \
+PR_BRANCH="$BRANCH" PR_TITLE="$TITLE" PR_BODY="$BODY" \
+python3 - <<'PY'
+import os, json, sys, urllib.request, urllib.error
+e = os.environ
+url = f"{e['FORGE_URL']}/api/v1/repos/{e['FORGE_OWNER']}/{e['FORGE_REPO']}/pulls"
+data = json.dumps({"head": e["PR_BRANCH"], "base": "main",
+                   "title": e["PR_TITLE"], "body": e["PR_BODY"]}).encode()
+req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+try:
+    print(json.load(urllib.request.urlopen(req))["html_url"])
+except urllib.error.HTTPError as ex:
+    sys.exit(f"PR failed ({ex.code}): {ex.read().decode()}")
+PY
+EOF
+chmod +x "$agent_dir/bin/open-pr"
+
+cat > "$agent_dir/bin/new-task" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+DESC="${1:?usage: new-task <short-description>}"
+repo_root="$(git rev-parse --show-toplevel 2>/dev/null)" || {
+  source /workspace/.agent/config 2>/dev/null || true
+  echo "new-task: not inside a git repo -- cd into one of: ${REPO_DIRS[*]:-/workspace/*}" >&2
+  exit 1
+}
+# Sync main with origin before branching, so a PR merged on Forgejo since this
+# sandbox was created (or since your last task in it) is actually reflected --
+# a raw `git checkout -b` off a stale local main would miss that.
+git -C "$repo_root" fetch origin main --quiet
+git -C "$repo_root" checkout main --quiet
+git -C "$repo_root" merge --ff-only origin/main --quiet
+git -C "$repo_root" checkout -b "wip/$DESC"
+EOF
+chmod +x "$agent_dir/bin/new-task"
+
+cat > "$agent_dir/enter" <<'EOF'
+#!/usr/bin/env bash
+source /workspace/.agent/config
+export PATH="/workspace/.agent/bin:$PATH"
+first="${REPO_DIRS[0]:-}"
+cd "$first" 2>/dev/null || { echo "repo dir missing: $first"; exec bash -l; }
+cat <<BANNER
+
+  sandbox ready: ${#REPO_DIRS[@]} repo(s) under /workspace
+$(printf '    - %s\n' "${REPO_DIRS[@]}")
+  workflow is in each repo's AGENTS.md  ->  cd into a repo, new-task <desc>, commit, push, then: open-pr
+  type 'close' to kill this sandbox and exit  ('exit' just detaches, leaves it running)
+  run 'sandbox --help' for a list of commands available in here
+
+BANNER
+PS3='  pick an agent [1-3]: '
+select c in claude codex shell; do
+  case "$c" in
+    claude) claude; break ;;
+    codex)  codex;  break ;;
+    shell)  break ;;
+    *) echo "  invalid choice" ;;
+  esac
+done
+echo
+echo "  shell in $first  ('close' kills this sandbox, 'exit' just detaches)"
+# Interactive shell with our rc so `close` is defined. Not exec'd, so its exit
+# code (42 when the user runs `close`) propagates out to the host launcher.
+bash --rcfile /workspace/.agent/bashrc -i
+exit $?
+EOF
+chmod +x "$agent_dir/enter"
+
+# rc for the sandbox's interactive shell: defines `close`, which exits with 42
+# (the host launcher tears the instance down on that code).
+cat > "$agent_dir/bashrc" <<'EOF'
+[ -f "$HOME/.bashrc" ] && . "$HOME/.bashrc"
+source /workspace/.agent/config 2>/dev/null || true
+export PATH="/workspace/.agent/bin:$PATH"
+cd "${REPO_DIRS[0]:-/workspace}" 2>/dev/null || true
+close() {
+  local force=""
+  [ "${1:-}" = "-f" ] && force=1
+  if [ -z "$force" ]; then
+    local dirty=()
+    local d
+    for d in "${REPO_DIRS[@]}"; do
+      if [ -n "$(git -C "$d" status --porcelain 2>/dev/null)" ] \
+          || [ -n "$(git -C "$d" log --branches --not --remotes --oneline 2>/dev/null)" ]; then
+        dirty+=("$d")
+      fi
+    done
+    if [ "${#dirty[@]}" -gt 0 ]; then
+      echo "You have uncommitted changes or unpushed commits in:"
+      printf '  %s\n' "${dirty[@]}"
+      read -r -p "Close and discard this sandbox anyway? [y/N] " ans
+      case "$ans" in [Yy]*) ;; *) echo "close cancelled (use 'close -f' to force)"; return 1 ;; esac
+    fi
+  fi
+  echo "closing sandbox..."
+  exit 42
+}
+PS1='[sandbox \W]\$ '
+EOF
+
+# --- Start the sandbox and drop the user in -----------------------------------
+# Use the desktop-manager profile so the agent's sandbox gets the real
+# deployed configs (sway bindings, waybar, tmux, ...), not the bare templates.
+SANDBOX_PROFILE="${SANDBOX_PROFILE:-desktop-manager}" "$SCRIPT_DIR/start" "$name"
+
+# Wait until sshd inside the container actually completes a handshake. A plain
+# TCP check is not enough: rootless Podman's port forwarder accepts the
+# connection immediately and resets it until the container's sshd is really up.
+load_instance_env "$name"
+probe_key="$(instance_dir "$name")/ssh/client_ed25519"
+probe_known="$(instance_meta_dir "$name")/known_hosts"
+for _ in $(seq 1 150); do
+  if ssh -i "$probe_key" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new \
+        -o UserKnownHostsFile="$probe_known" -o BatchMode=yes -o ConnectTimeout=3 \
+        -p "$SSH_PORT" sandbox@127.0.0.1 true 2>/dev/null; then
+    break
+  fi
+  sleep 0.3
+done
+
+# SANDBOX_NO_SSH=1 provisions + starts the instance but skips the interactive
+# ssh (prints the instance name) — handy for scripting/testing.
+if [[ -n "${SANDBOX_NO_SSH:-}" ]]; then
+  echo "instance=$name"
+  exit 0
+fi
+
+# `|| rc=$?` so `set -e` doesn't abort on the session's non-zero exit (42 = close).
+rc=0
+"$SCRIPT_DIR/ssh" "$name" "${SANDBOX_ENTRY_CMD:-/workspace/.agent/enter}" || rc=$?
+
+# `close` inside the sandbox exits the session with code 42 -> tear it all down
+# so throwaway instances don't pile up. Plain `exit`/disconnect leaves it running.
+# `stop` removes both the container and the instance directory.
+if [[ "$rc" -eq 42 ]]; then
+  echo "==> closing sandbox '$name'"
+  "$SCRIPT_DIR/stop" "$name" >/dev/null 2>&1 || true
+  echo "    container killed and instance removed."
+  rc=0
+fi
+exit "$rc"

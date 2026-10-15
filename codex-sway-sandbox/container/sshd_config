@@ -1,0 +1,15 @@
+Port 2222
+ListenAddress 0.0.0.0
+HostKey /tmp/ssh-host-keys/ssh_host_ed25519_key
+AuthorizedKeysFile .ssh/authorized_keys
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+ChallengeResponseAuthentication no
+UsePAM no
+PermitRootLogin no
+PermitUserEnvironment yes
+PubkeyAuthentication yes
+PidFile /tmp/sshd.pid
+PrintMotd no
+Subsystem sftp internal-sftp
+AllowUsers sandbox

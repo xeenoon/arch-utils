@@ -1,0 +1,262 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+source "$SCRIPT_DIR/common.sh"
+
+NAME="${1:-default}"
+
+load_instance_env "$NAME"
+validate_image_variant_selection
+ensure_instance_keys "$NAME"
+prepare_instance_auth_seed "$NAME"
+scrub_instance_remote_credentials "$NAME"
+
+if [[ $# -ge 2 ]]; then
+  WEB_PORT="$2"
+fi
+if [[ $# -ge 3 ]]; then
+  VNC_PORT="$3"
+fi
+if [[ $# -ge 4 ]]; then
+  SSH_PORT="$4"
+fi
+# SANDBOX_{WEB,VNC,SSH}_PORT let `./sandbox --web-port=... ` etc. override the
+# instance's allocated ports without needing positional args to this script.
+if [[ -n "${SANDBOX_WEB_PORT:-}" ]]; then
+  WEB_PORT="$SANDBOX_WEB_PORT"
+fi
+if [[ -n "${SANDBOX_VNC_PORT:-}" ]]; then
+  VNC_PORT="$SANDBOX_VNC_PORT"
+fi
+if [[ -n "${SANDBOX_SSH_PORT:-}" ]]; then
+  SSH_PORT="$SANDBOX_SSH_PORT"
+fi
+if [[ -n "${SWAY_DISPLAY_SIZE:-}" ]]; then
+  DISPLAY_SIZE="$SWAY_DISPLAY_SIZE"
+fi
+if [[ -n "${SANDBOX_PROFILE:-}" ]]; then
+  PROFILE="$SANDBOX_PROFILE"
+fi
+if [[ -n "${SANDBOX_SHM_SIZE:-}" ]]; then
+  SHM_SIZE="$SANDBOX_SHM_SIZE"
+elif android_enabled && [[ "$SHM_SIZE" == 1g ]]; then
+  SHM_SIZE=2g
+fi
+SANDBOX_HOST_DISPLAY=0
+SANDBOX_BLUETOOTH=0
+SANDBOX_WIFI=0
+save_instance_env "$NAME"
+prepare_instance_vnc_config "$NAME"
+
+INSTANCE_DIR="$(instance_dir "$NAME")"
+SEED_AUTH_DIR="$INSTANCE_DIR/meta/seed-auth"
+CLIENT_KEY="$INSTANCE_DIR/ssh/client_ed25519"
+HOST_KEY="$INSTANCE_DIR/ssh/host_ed25519_key"
+CONTROL_DIR="$INSTANCE_DIR/meta/control"
+CONTAINER_STATUS="$(container_status "$CONTAINER_NAME")"
+PODMAN_USERNS_MODE=keep-id
+CONTAINER_USER=1000:1000
+NETWORK_MODE="$(sandbox_network_mode)"
+SERVICE_LISTEN_ADDRESS=0.0.0.0
+REQUESTED_VARIANT="$(selected_image_variant)"
+TARGET_IMAGE="$(selected_image_name)"
+HOST_XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+if [[ -n "${WAYLAND_DISPLAY:-}" && "$WAYLAND_DISPLAY" = /* ]]; then
+  HOST_WAYLAND_SOCKET="$WAYLAND_DISPLAY"
+else
+  HOST_WAYLAND_SOCKET="$HOST_XDG_RUNTIME_DIR/${WAYLAND_DISPLAY:-wayland-0}"
+fi
+if [[ "$REQUESTED_VARIANT" != baseline ]]; then
+  if ! podman_cmd image exists "$TARGET_IMAGE"; then
+    echo "error: --$REQUESTED_VARIANT needs the '$TARGET_IMAGE' image; build it first with:" >&2
+    echo "  ./scripts/build --$REQUESTED_VARIANT" >&2
+    exit 1
+  fi
+fi
+
+if android_enabled; then
+  if [[ ! -c /dev/kvm || ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+    echo "error: --android requires readable and writable host device /dev/kvm" >&2
+    exit 1
+  fi
+fi
+
+# Reuse the existing container only when it is genuinely alive. An unclean host
+# shutdown can leave it marked "running" in podman's database while its process
+# is dead; container_responsive probes it rather than trusting that state, so a
+# stale container is recovered instead of being handed back as if healthy.
+container_security_version="$(podman_cmd inspect -f '{{index .Config.Labels "io.ccw100.sway-sandbox.security-version"}}' "$CONTAINER_NAME" 2>/dev/null || true)"
+container_variant="$(podman_cmd inspect -f '{{index .Config.Labels "io.ccw100.sway-sandbox.variant"}}' "$CONTAINER_NAME" 2>/dev/null || true)"
+if container_responsive "$CONTAINER_NAME" \
+    && [[ "$container_security_version" == "$SECURITY_VERSION" ]] \
+    && [[ "$container_variant" == "$REQUESTED_VARIANT" ]]; then
+  if [[ -f "$(instance_dir "$NAME")/meta/host-private/forge.json" ]]; then
+    "$SCRIPT_DIR/host-broker" start "$NAME"
+  fi
+  if truthy "${SANDBOX_CLIPBOARD:-0}"; then
+    "$SCRIPT_DIR/clipboard" start "$NAME"
+  fi
+  "$SCRIPT_DIR/session-control" start "$NAME"
+  printf 'instance=%s\nview=./sandbox view %s\nssh=sandbox@127.0.0.1:%s\n' \
+    "$INSTANCE_NAME" "$INSTANCE_NAME" "$SSH_PORT"
+  exit 0
+fi
+
+# No healthy container: clear any leftover (a fresh instance has none; a stale
+# one from an unclean shutdown does) before recreating it below.
+if [[ -n "$CONTAINER_STATUS" ]]; then
+  printf 'instance %s: container was left in state "%s"; recovering\n' \
+    "$INSTANCE_NAME" "$CONTAINER_STATUS" >&2
+fi
+reset_stale_container "$CONTAINER_NAME" "$NAME"
+
+mount_args=(
+  --volume "$INSTANCE_DIR/home:/home/sandbox"
+  --volume "$INSTANCE_DIR/workspace:/workspace"
+  --volume "/usr/lib/node_modules/@openai:/opt/host-node-modules/@openai:ro"
+  --volume "/usr/lib/node_modules/@anthropic-ai:/opt/host-node-modules/@anthropic-ai:ro"
+  --volume "$CLIENT_KEY.pub:/run/sandbox-client-key.pub:ro"
+  --volume "$HOST_KEY:/run/sandbox-ssh/host_ed25519_key:ro"
+  --volume "$HOST_KEY.pub:/run/sandbox-ssh/host_ed25519_key.pub:ro"
+  --volume "$INSTANCE_DIR/meta/wayvnc.conf:/run/sandbox-vnc/config:ro"
+)
+
+if [[ -S "$HOST_WAYLAND_SOCKET" ]]; then
+  mount_args+=(--volume "$HOST_WAYLAND_SOCKET:/run/host-wayland/wayland-host")
+fi
+
+broker_started=0
+cleanup_failed_start() {
+  if [[ "$broker_started" -eq 1 ]]; then
+    "$SCRIPT_DIR/host-broker" stop "$NAME" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup_failed_start EXIT
+if [[ -f "$INSTANCE_DIR/meta/host-private/forge.json" ]]; then
+  "$SCRIPT_DIR/host-broker" start "$NAME"
+  broker_started=1
+  mount_args+=(--volume "$CONTROL_DIR:/run/host-control:ro")
+fi
+"$SCRIPT_DIR/device-control" list "$NAME" >/dev/null
+mount_args+=(--volume "$INSTANCE_DIR/meta/device-manifest.json:/run/sandbox-devices/devices.json:ro")
+device_args=()
+while IFS= read -r -d '' argument; do
+  device_args+=("$argument")
+done < <("$SCRIPT_DIR/device-control" podman-args "$NAME")
+if android_enabled; then
+  device_args+=(--device /dev/kvm:/dev/kvm:rw --group-add keep-groups)
+fi
+
+if [[ -f "$SEED_AUTH_DIR/gitconfig" ]]; then
+  mount_args+=(--volume "$SEED_AUTH_DIR/gitconfig:/run/host-auth/gitconfig:ro")
+fi
+if [[ -f "$SEED_AUTH_DIR/auth.json" ]]; then
+  mount_args+=(--volume "$SEED_AUTH_DIR/auth.json:/run/host-auth/codex-auth.json:ro")
+fi
+if [[ -f "$SEED_AUTH_DIR/claude-credentials.json" ]]; then
+  mount_args+=(--volume "$SEED_AUTH_DIR/claude-credentials.json:/run/host-auth/claude-credentials.json:ro")
+fi
+if [[ -f "$SEED_AUTH_DIR/claude-identity.json" ]]; then
+  mount_args+=(--volume "$SEED_AUTH_DIR/claude-identity.json:/run/host-auth/claude-identity.json:ro")
+fi
+
+# Opt-in host device passthrough (--audio/--bluetooth/--wifi/--battery), off by
+# default. Mounted at staging paths under /run/sandbox-* -- entrypoint.sh
+# picks them up if present rather than us relying on paths it creates itself.
+if audio_enabled; then
+  HOST_XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+  if [[ -S "$HOST_XDG_RUNTIME_DIR/pipewire-0" ]]; then
+    mount_args+=(--volume "$HOST_XDG_RUNTIME_DIR/pipewire-0:/run/sandbox-audio/pipewire-0")
+  else
+    echo "warning: --audio requested but no pipewire socket at $HOST_XDG_RUNTIME_DIR/pipewire-0" >&2
+  fi
+  if [[ -S "$HOST_XDG_RUNTIME_DIR/pulse/native" ]]; then
+    mount_args+=(--volume "$HOST_XDG_RUNTIME_DIR/pulse:/run/sandbox-audio/pulse")
+  fi
+fi
+if battery_enabled; then
+  if [[ -d /sys/class/power_supply ]]; then
+    mount_args+=(--volume /sys/class/power_supply:/sys/class/power_supply:ro)
+  else
+    echo "warning: --battery requested but /sys/class/power_supply not found" >&2
+  fi
+fi
+
+run_args=(
+  --detach
+  --replace
+  # Podman's default /dev/shm is 64m. Chromium (and Electron) allocate wl_shm
+  # display buffers and renderer transport buffers there; with the software
+  # renderer a single ordinary page load exhausts 64m and the browser dies with
+  # SIGTRAP ("Trace/breakpoint trap", GPU process exit_code=133). The default
+  # ("auto") sizes it like a real machine: half of RAM, allocated lazily.
+  --shm-size "$(resolve_shm_size "$SHM_SIZE")"
+  --name "$CONTAINER_NAME"
+  --label io.ccw100.sway-sandbox=1
+  --label "io.ccw100.sway-sandbox.instance=$INSTANCE_NAME"
+  --label "io.ccw100.sway-sandbox.security-version=$SECURITY_VERSION"
+  --label "io.ccw100.sway-sandbox.variant=$REQUESTED_VARIANT"
+)
+run_args+=("${device_args[@]}")
+run_args+=(
+  --cap-drop NET_ADMIN
+  --cap-drop NET_RAW
+  --cap-drop MKNOD
+  --security-opt mask=/sys/bus/usb/devices
+  --security-opt mask=/sys/class/tty
+  --security-opt mask=/sys/class/video4linux
+  --security-opt mask=/sys/class/drm
+)
+
+if [[ -n "$NETWORK_MODE" ]]; then
+  run_args+=(--network "$NETWORK_MODE")
+fi
+run_args+=(--publish "127.0.0.1:$SSH_PORT:$SSH_PORT")
+
+# Bound the easiest host-denial paths while leaving enough room for browsers,
+# builds and language servers. Callers can tighten or raise these values.
+host_cpus="$(nproc)"
+default_cpu_limit="$(( (host_cpus + 1) / 2 ))"
+run_args+=(
+  --memory "${SANDBOX_MEMORY_LIMIT:-8g}"
+  --memory-swap "${SANDBOX_MEMORY_SWAP_LIMIT:-8g}"
+  --pids-limit "${SANDBOX_PIDS_LIMIT:-4096}"
+  --cpus "${SANDBOX_CPU_LIMIT:-$default_cpu_limit}"
+  --ulimit "nofile=65536:65536"
+  --ulimit "nproc=4096:4096"
+)
+
+if [[ -n "$PODMAN_USERNS_MODE" && "$PODMAN_USERNS_MODE" != "disabled" ]]; then
+  run_args+=(--userns "$PODMAN_USERNS_MODE")
+fi
+if [[ -n "$CONTAINER_USER" && "$CONTAINER_USER" != "disabled" ]]; then
+  run_args+=(--user "$CONTAINER_USER")
+fi
+
+podman_cmd run \
+  "${run_args[@]}" \
+  "${mount_args[@]}" \
+  --env SANDBOX_DESKTOP_MANAGER_DIR=/opt/desktop-manager \
+  --env SANDBOX_PROFILE="$PROFILE" \
+  --env SANDBOX_SESSION=1 \
+  --env SANDBOX_CONTAINER_NAME="$CONTAINER_NAME" \
+  --env SANDBOX_BATTERY="${SANDBOX_BATTERY:-0}" \
+  --env SANDBOX_WIFI="${SANDBOX_WIFI:-0}" \
+  --env SANDBOX_WEB_LISTEN_PORT="$WEB_PORT" \
+  --env SANDBOX_VNC_LISTEN_PORT="$VNC_PORT" \
+  --env SANDBOX_SSH_LISTEN_PORT="$SSH_PORT" \
+  --env SANDBOX_SERVICE_LISTEN_ADDRESS="$SERVICE_LISTEN_ADDRESS" \
+  --env SWAY_DISPLAY_SIZE="$DISPLAY_SIZE" \
+  "$TARGET_IMAGE"
+broker_started=0
+trap - EXIT
+
+if truthy "${SANDBOX_CLIPBOARD:-0}"; then
+  "$SCRIPT_DIR/clipboard" start "$NAME"
+fi
+"$SCRIPT_DIR/session-control" start "$NAME"
+
+printf 'instance=%s\nview=./sandbox view %s\nssh=sandbox@127.0.0.1:%s\n' \
+  "$INSTANCE_NAME" "$INSTANCE_NAME" "$SSH_PORT"

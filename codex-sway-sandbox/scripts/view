@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+source "$SCRIPT_DIR/common.sh"
+
+ACTION="${1:-start}"
+NAME="${2:-default}"
+load_instance_env "$NAME"
+
+META_DIR="$(instance_meta_dir "$NAME")"
+PID_FILE="$META_DIR/view-tunnel.pid"
+LOG_FILE="$META_DIR/view-tunnel.log"
+CLIENT_KEY="$(instance_dir "$NAME")/ssh/client_ed25519"
+KNOWN_HOSTS="$META_DIR/known_hosts"
+
+tunnel_pid() {
+  [[ -f "$PID_FILE" ]] && cat "$PID_FILE" 2>/dev/null || true
+}
+
+tunnel_running() {
+  local pid cmdline
+  pid="$(tunnel_pid)"
+  [[ "$pid" =~ ^[0-9]+$ && -r "/proc/$pid/cmdline" ]] || return 1
+  cmdline="$(tr '\0' ' ' < "/proc/$pid/cmdline")"
+  [[ "$cmdline" == *"ssh "* && "$cmdline" == *"sandbox@127.0.0.1"* \
+    && "$cmdline" == *"127.0.0.1:$WEB_PORT:127.0.0.1:$WEB_PORT"* \
+    && "$cmdline" == *"127.0.0.1:$VNC_PORT:127.0.0.1:$VNC_PORT"* ]] \
+    && kill -0 "$pid" 2>/dev/null
+}
+
+stop_tunnel() {
+  local pid
+  if tunnel_running; then
+    pid="$(tunnel_pid)"
+    kill "$pid" 2>/dev/null || true
+    for _ in $(seq 1 30); do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.05
+    done
+  fi
+  rm -f "$PID_FILE"
+}
+
+start_tunnel() {
+  local ttl="${SANDBOX_VIEW_TTL_SECONDS:-3600}"
+  [[ "$ttl" =~ ^[0-9]+$ && "$ttl" -ge 1 && "$ttl" -le 86400 ]] \
+    || { echo "SANDBOX_VIEW_TTL_SECONDS must be 1..86400" >&2; return 1; }
+  container_responsive "$CONTAINER_NAME" \
+    || { echo "sandbox '$NAME' is not running" >&2; return 1; }
+  if tunnel_running; then
+    return 0
+  fi
+  stop_tunnel
+
+  # Authentication happens in the trusted host sudo process. The password is
+  # never passed to WayVNC, noVNC, the container, or a container-mounted socket.
+  sudo -k
+  sudo -v
+
+  nohup setsid timeout --foreground "$ttl" ssh \
+    -N -T \
+    -i "$CLIENT_KEY" \
+    -o BatchMode=yes \
+    -o ExitOnForwardFailure=yes \
+    -o IdentitiesOnly=yes \
+    -o ServerAliveInterval=15 \
+    -o ServerAliveCountMax=2 \
+    -o StrictHostKeyChecking=accept-new \
+    -o UserKnownHostsFile="$KNOWN_HOSTS" \
+    -p "$SSH_PORT" \
+    -L "127.0.0.1:$WEB_PORT:127.0.0.1:$WEB_PORT" \
+    -L "127.0.0.1:$VNC_PORT:127.0.0.1:$VNC_PORT" \
+    sandbox@127.0.0.1 >>"$LOG_FILE" 2>&1 </dev/null &
+  printf '%s\n' "$!" > "$PID_FILE"
+  chmod 600 "$PID_FILE"
+
+  for _ in $(seq 1 100); do
+    tunnel_running && return 0
+    sleep 0.02
+  done
+  echo "view tunnel failed to start; see $LOG_FILE" >&2
+  stop_tunnel
+  return 1
+}
+
+case "$ACTION" in
+  start)
+    start_tunnel
+    printf 'browser=http://127.0.0.1:%s/vnc.html?autoconnect=true&resize=scale\n' "$WEB_PORT"
+    printf 'vnc=127.0.0.1:%s\n' "$VNC_PORT"
+    ;;
+  stop)
+    stop_tunnel
+    ;;
+  status)
+    if tunnel_running; then echo running; else echo stopped; fi
+    ;;
+  *)
+    echo "usage: $0 start|stop|status [instance]" >&2
+    exit 1
+    ;;
+esac

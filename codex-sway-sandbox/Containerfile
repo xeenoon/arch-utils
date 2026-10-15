@@ -1,0 +1,399 @@
+# --- build stage: compile the virtual input helpers -------------------------
+# wlpointer injects cursor motion, clicks, drags and scroll through
+# zwlr_virtual_pointer_manager_v1; wlkeyboard injects key combos through
+# zwp_virtual_keyboard_manager_v1 with a full XKB keymap (wtype's minimal
+# per-invocation keymaps lose non-character keysyms like BackSpace/Tab/arrows
+# in sway). Together they let the headless seat (which has no real input
+# devices) be driven programmatically. They are built here and only the
+# resulting binaries are copied into the final image, keeping the compiler
+# and protocol sources out of the runtime layer.
+FROM archlinux@sha256:9edcc183d2505745a1da7a18bf12833dde174734610c72a5978031191504af1f AS tools
+
+SHELL ["/usr/bin/bash", "-o", "pipefail", "-c"]
+
+RUN pacman -Sy --noconfirm --needed gcc pkgconf wayland wlr-protocols libxkbcommon
+COPY container/wlpointer.c container/wlkeyboard.c \
+     container/virtual-keyboard-unstable-v1.xml /build/
+RUN cd /build \
+ && XML=/usr/share/wlr-protocols/unstable/wlr-virtual-pointer-unstable-v1.xml \
+ && wayland-scanner client-header "$XML" wlr-virtual-pointer-unstable-v1-client-protocol.h \
+ && wayland-scanner private-code  "$XML" wlr-virtual-pointer-unstable-v1-protocol.c \
+ && cc -Wall -Wextra -O2 -o wlpointer wlpointer.c \
+      wlr-virtual-pointer-unstable-v1-protocol.c \
+      $(pkg-config --cflags --libs wayland-client) \
+ && XML=/build/virtual-keyboard-unstable-v1.xml \
+ && wayland-scanner client-header "$XML" virtual-keyboard-unstable-v1-client-protocol.h \
+ && wayland-scanner private-code  "$XML" virtual-keyboard-unstable-v1-protocol.c \
+ && cc -Wall -Wextra -O2 -o wlkeyboard wlkeyboard.c \
+      virtual-keyboard-unstable-v1-protocol.c \
+      $(pkg-config --cflags --libs wayland-client xkbcommon)
+
+# --- build stage: nested Wayland HiDPI fix ----------------------------------
+# wlroots 0.20 attaches its nested output framebuffer without a wl_surface
+# buffer scale. On a fractionally scaled host output Sway must then interpolate
+# that framebuffer to the fullscreen surface, which makes otherwise native
+# text visibly soft. Build the exact packaged ABI with a small Wayland-backend
+# patch that presents a 2x buffer at buffer_scale=2.
+FROM archlinux@sha256:9edcc183d2505745a1da7a18bf12833dde174734610c72a5978031191504af1f AS wlroots-hidpi
+
+SHELL ["/usr/bin/bash", "-o", "pipefail", "-c"]
+
+ARG WLROOTS_VERSION=0.20.2
+ARG WLROOTS_SHA256=972c7ac44b17828f4702bfae7cd8347346a3fb5b2c1076cfa2c3fcedac5ec343
+
+RUN pacman -Syu --noconfirm --needed \
+      base-devel curl git meson ninja sway wayland-protocols xorg-xwayland
+COPY container/wlroots-wayland-hidpi.patch /tmp/wlroots-wayland-hidpi.patch
+RUN mkdir -p /build \
+ && curl -L --fail --retry 3 \
+      "https://gitlab.freedesktop.org/wlroots/wlroots/-/archive/${WLROOTS_VERSION}/wlroots-${WLROOTS_VERSION}.tar.gz" \
+      -o /tmp/wlroots.tar.gz \
+ && echo "${WLROOTS_SHA256}  /tmp/wlroots.tar.gz" | sha256sum -c - \
+ && tar -xzf /tmp/wlroots.tar.gz -C /build \
+ && cd "/build/wlroots-${WLROOTS_VERSION}" \
+ && git apply --recount /tmp/wlroots-wayland-hidpi.patch \
+ && meson setup build -Dexamples=false \
+ && ninja -C build libwlroots-0.20.so
+
+# --- runtime image ----------------------------------------------------------
+FROM archlinux@sha256:9edcc183d2505745a1da7a18bf12833dde174734610c72a5978031191504af1f
+
+SHELL ["/usr/bin/bash", "-o", "pipefail", "-c"]
+
+ARG EXTERNAL_PKG_CACHE=0
+# Set by `./scripts/build --wine` to bake Wine into this image at build time
+# instead of installing it at container boot (see entrypoint.sh) -- avoids
+# paying the ~1GB install cost on every freshly-created --wine container.
+ARG SANDBOX_WITH_WINE=0
+# Set by `./scripts/build --android` to bake the official Google SDK and the
+# API 36 AOSP ATD emulator image into an opt-in image. It is deliberately
+# separate from Wine so the project maintains three, not four, combinations.
+ARG SANDBOX_WITH_ANDROID=0
+# Set by `./scripts/build --ios` to bake the iPhoneOS SDK and rcodesign into
+# an opt-in image. Keep it independent so an iOS toolchain issue cannot block
+# Android image builds.
+ARG SANDBOX_WITH_IOS=0
+ARG OMNIPARSER_REPO=https://huggingface.co/microsoft/OmniParser-v2.0/resolve/main
+ARG FLORENCE_REPO=https://huggingface.co/microsoft/Florence-2-base/resolve/main
+ARG OMNIPARSER_DETECT_SHA256=dab3d4351ad00b035db829909a4db98354d5a90f6990e4ac00222a9a95d4bf57
+ARG OMNIPARSER_CAPTION_SHA256=01b934b0fe2d07b181e2d07752f16ae27c9d0ea88ddffe13a9a003aa9680f233
+
+COPY generated/host-explicit-packages.txt /tmp/host-explicit-packages.txt
+COPY generated/desktop-manager-packages.txt /tmp/desktop-manager-packages.txt
+COPY generated/foreign-packages/ /tmp/foreign-packages/
+COPY generated/desktop-manager/ /opt/desktop-manager/
+COPY container/sandbox-usb-devices.py /opt/desktop-manager/usb_devices.py
+COPY container/android-sdk-packages.txt /etc/sandbox/android-sdk-packages.txt
+COPY container/android /tmp/android
+
+RUN pacman-key --init \
+ && pacman-key --populate archlinux
+
+# A persistent host-mounted package cache is used during builds (see scripts/build).
+# Some cached packages can be mode 600 and unreadable to the rootless build user.
+# Drop only those unreadable entries so pacman re-downloads them into the
+# persistent cache with usable permissions for later runs.
+# Prefer rustup below if the host package snapshot contains the conflicting
+# unversioned `rust` package; the sandbox pins its toolchain independently.
+RUN mapfile -t packages < <( \
+      { \
+        printf '%s\n' \
+          bluez-utils \
+          clang \
+          dbus \
+          foot \
+          git \
+          grim \
+          jack2 \
+          libcap \
+          libpulse \
+          lld \
+          llvm \
+          nodejs \
+          npm \
+          openssh \
+          pipewire \
+          pipewire-pulse \
+          python \
+          python-pillow \
+          python-pip \
+          crun \
+          curl \
+          rustup \
+          sdl3 \
+          sudo \
+          sway \
+          tesseract-data-eng \
+          tk \
+          tmux \
+          ttf-dejavu \
+          waybar \
+          wayvnc \
+          wmenu \
+          wtype \
+          python-matplotlib \
+          python-pandas \
+          python-pytorch-opt \
+          python-pytesseract \
+          python-scipy \
+          python-torchvision \
+          xorg-xwayland; \
+        if [[ "$SANDBOX_WITH_WINE" == 1 ]]; then \
+          printf '%s\n' wine wine-mono wine-gecko winetricks cabextract; \
+        fi; \
+        if [[ "$SANDBOX_WITH_ANDROID" == 1 ]]; then \
+          printf '%s\n' \
+            ca-certificates curl git jdk17-openjdk unzip zip \
+            glibc gcc-libs zlib bzip2 ncurses \
+            alsa-lib fontconfig freetype2 libglvnd libpulse mesa nss \
+            vulkan-icd-loader \
+            libx11 libxcb libxcomposite libxcursor libxdamage libxext \
+            libxfixes libxi libxkbcommon libxrandr libxrender libxtst \
+            xcb-util-cursor dbus xorg-xwayland; \
+        fi; \
+        cat /tmp/host-explicit-packages.txt /tmp/desktop-manager-packages.txt; \
+      } | sed '/^[[:space:]]*#/d;/^[[:space:]]*$/d;/^rust$/d' | sort -u \
+    ) \
+ && if [[ "$SANDBOX_WITH_ANDROID" == 1 ]]; then \
+      mapfile -t packages < <(printf '%s\n' "${packages[@]}" | grep -vxE \
+        'android-tools|android-emulator|gradle|kotlin|qemu-base|qemu-desktop|libvirt|dnsmasq|bridge-utils|linux-headers|android-studio'); \
+    fi \
+ && { find /var/cache/pacman/pkg -maxdepth 1 -type f ! -readable -delete 2>/dev/null || true; } \
+ && pacman -Syu --noconfirm "${packages[@]}" \
+ && if compgen -G "/tmp/foreign-packages/*.pkg.tar.zst" >/dev/null; then \
+      pacman -U --noconfirm /tmp/foreign-packages/*.pkg.tar.zst; \
+    fi \
+ && setcap -r /usr/bin/sway \
+ && if [[ "$EXTERNAL_PKG_CACHE" != 1 ]]; then rm -rf /var/cache/pacman/pkg/*; fi \
+ && rm -rf /var/lib/pacman/sync/*
+
+# --- opt-in Android SDK -----------------------------------------------------
+# sdkmanager accepts floating identifiers for emulator and platform-tools.
+# Their resolved revisions are therefore checked against the reviewed manifest
+# so an upstream update cannot silently change this image. The system image is
+# immutable under /opt; only per-AVD data under persistent ~/.android changes.
+ARG ANDROID_COMMANDLINE_TOOLS=commandlinetools-linux-15859902_latest.zip
+ARG ANDROID_COMMANDLINE_TOOLS_SHA256=4e4c464f145a7512b57d088ac6c278c03c9eea610886b35a5e0804e74eedf583
+RUN if [[ "$SANDBOX_WITH_ANDROID" == 1 ]]; then \
+      install -d /opt/android-sdk/cmdline-tools /usr/local/bin; \
+      curl -L --fail --retry 3 \
+        "https://dl.google.com/android/repository/${ANDROID_COMMANDLINE_TOOLS}" \
+        -o /tmp/android-commandline-tools.zip; \
+      echo "${ANDROID_COMMANDLINE_TOOLS_SHA256}  /tmp/android-commandline-tools.zip" \
+        | sha256sum -c -; \
+      unzip -q /tmp/android-commandline-tools.zip -d /opt/android-sdk/cmdline-tools; \
+      mv /opt/android-sdk/cmdline-tools/cmdline-tools \
+        /opt/android-sdk/cmdline-tools/latest; \
+      rm /tmp/android-commandline-tools.zip; \
+      mapfile -t sdk_packages < <(awk -F'|' '!/^#/ && NF && $4 != "manual" {print $1}' \
+        /etc/sandbox/android-sdk-packages.txt); \
+      yes | /opt/android-sdk/cmdline-tools/latest/bin/sdkmanager \
+        --sdk_root=/opt/android-sdk --licenses >/dev/null \
+        || test "${PIPESTATUS[1]}" -eq 0; \
+      /opt/android-sdk/cmdline-tools/latest/bin/sdkmanager \
+        --sdk_root=/opt/android-sdk --install "${sdk_packages[@]}"; \
+      while IFS='|' read -r component expected properties install_mode; do \
+        [[ -n "$component" && "$component" != \#* ]] || continue; \
+        actual="$(sed -n 's/^Pkg.Revision=//p' "/opt/android-sdk/$properties")"; \
+        if [[ "$actual" != "$expected" ]]; then \
+          printf 'Android SDK lock mismatch: %s expected %s, installed %s\n' \
+            "$component" "$expected" "$actual" >&2; \
+          exit 1; \
+        fi; \
+      done < /etc/sandbox/android-sdk-packages.txt; \
+      install -m 755 /tmp/android /usr/local/bin/android; \
+      test "$(/usr/lib/jvm/java-17-openjdk/bin/java -version 2>&1 | \
+        sed -n '1s/.*version "\([0-9]*\).*/\1/p')" = 17; \
+      /opt/android-sdk/platform-tools/adb version; \
+      /opt/android-sdk/emulator/emulator -version; \
+      /opt/android-sdk/build-tools/36.0.0/aapt2 version; \
+      for forbidden in android-tools android-emulator gradle kotlin qemu-base \
+          qemu-desktop libvirt dnsmasq bridge-utils linux-headers android-studio; do \
+        ! pacman -Q "$forbidden" >/dev/null 2>&1; \
+      done; \
+    else \
+      rm -f /tmp/android /etc/sandbox/android-sdk-packages.txt; \
+    fi
+
+# --- Apple/iOS cross-compilation toolchain ----------------------------------
+# The sandbox can build iOS (arm64-apple-ios) binaries natively: clang targets
+# Apple platforms out of the box and lld ships ld64.lld, LLVM's Mach-O linker
+# (both installed above; llvm supplies llvm-objdump/llvm-otool for inspecting
+# the results). What stock Linux packages cannot provide are Apple's platform
+# headers and .tbd link stubs, so a community-repacked iPhoneOS SDK
+# (github.com/theos/sdks, pinned by commit) is baked into /opt/ios-toolchain --
+# sparse-cloned so only the one SDK is fetched, .git stripped from the layer.
+# rcodesign (from apple-platform-rs, prebuilt musl binary, pinned by sha256)
+# codesigns and verifies Mach-O bundles/IPAs from Linux, the step between
+# "binary cross-compiles" and "installable on a device". The layer ends by
+# actually linking an arm64-apple-ios executable against the SDK's libSystem
+# stubs, so a broken toolchain fails the image build, not the first user.
+# examples/ios-triangle consumes all of this via $IOS_TOOLCHAIN_DIR.
+ARG IOS_SDKS_COMMIT=0222fd5413cf4b9af096f37b4621afa2688572f7
+ARG IOS_SDK_NAME=iPhoneOS16.5.sdk
+ARG RCODESIGN_VERSION=0.29.0
+ARG RCODESIGN_SHA256=dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002
+ENV IOS_TOOLCHAIN_DIR=/opt/ios-toolchain
+RUN if [[ "$SANDBOX_WITH_IOS" == 1 ]]; then \
+      git init /tmp/ios-sdks \
+ && git -C /tmp/ios-sdks remote add origin https://github.com/theos/sdks \
+ && git -C /tmp/ios-sdks fetch --depth=1 origin "$IOS_SDKS_COMMIT" \
+ && git -C /tmp/ios-sdks checkout --detach FETCH_HEAD \
+ && git -C /tmp/ios-sdks sparse-checkout set "$IOS_SDK_NAME" \
+ && install -d "$IOS_TOOLCHAIN_DIR/sdks" \
+ && mv "/tmp/ios-sdks/$IOS_SDK_NAME" "$IOS_TOOLCHAIN_DIR/sdks/$IOS_SDK_NAME" \
+ && rm -rf /tmp/ios-sdks \
+ && curl -L --fail --retry 3 \
+      "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign/${RCODESIGN_VERSION}/apple-codesign-${RCODESIGN_VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+      -o /tmp/rcodesign.tar.gz \
+ && echo "${RCODESIGN_SHA256}  /tmp/rcodesign.tar.gz" | sha256sum -c - \
+ && tar -xzf /tmp/rcodesign.tar.gz -C /tmp \
+ && install -m 755 "/tmp/apple-codesign-${RCODESIGN_VERSION}-x86_64-unknown-linux-musl/rcodesign" \
+      /usr/local/bin/rcodesign \
+ && rm -rf /tmp/rcodesign.tar.gz "/tmp/apple-codesign-${RCODESIGN_VERSION}-x86_64-unknown-linux-musl" \
+ && printf 'int main(void){return 0;}\n' > /tmp/ios-smoke.c \
+ && clang -target arm64-apple-ios15.0 \
+      -isysroot "$IOS_TOOLCHAIN_DIR/sdks/$IOS_SDK_NAME" -fuse-ld=lld \
+      /tmp/ios-smoke.c -o /tmp/ios-smoke \
+ && llvm-objdump --macho --private-header /tmp/ios-smoke | grep ARM64 >/dev/null \
+ && rcodesign sign --config-file /dev/null /tmp/ios-smoke \
+ && rcodesign print-signature-info --config-file /dev/null /tmp/ios-smoke | grep CodeDirectory >/dev/null \
+ && rm /tmp/ios-smoke.c /tmp/ios-smoke; \
+    fi
+
+# Keep the baseline Python and Rust development environments outside /home and
+# /workspace: both are bind-mounted at runtime, so tooling installed there in
+# the image would disappear when a sandbox boots.  The venv deliberately sees
+# Arch's GTK/Pillow packages; repo sandboxes expose it as an ignored .venv when
+# the checkout does not provide its own environment.
+ENV RUSTUP_HOME=/opt/rustup
+ARG RUST_TOOLCHAIN=1.88.0
+RUN python -m venv --system-site-packages /opt/sandbox-venv \
+ && rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal \
+ && rustup default "$RUST_TOOLCHAIN" \
+ && /opt/sandbox-venv/bin/python -c 'import gi, PIL' \
+ && rustc --version \
+ && cargo --version
+
+# OmniParser is deliberately local and one-frame-at-a-time. PyTorch comes from
+# Arch so it supports the image's current Python ABI; pure/abi3 Python packages
+# are pinned here because Arch does not package Ultralytics or Transformers.
+# --no-deps prevents pip from replacing Arch's tested numerical stack.
+RUN python -m pip install --break-system-packages --no-cache-dir --no-deps \
+      einops==0.8.0 \
+      huggingface-hub==0.29.3 \
+      opencv-python-headless==4.13.0.92 \
+      psutil==7.2.2 \
+      regex==2026.7.10 \
+      safetensors==0.8.0 \
+      timm==1.0.28 \
+      tokenizers==0.21.4 \
+      tqdm==4.67.1 \
+      transformers==4.49.0 \
+      ultralytics==8.3.70 \
+      ultralytics-thop==2.0.20 \
+ && python -c 'import huggingface_hub, transformers, ultralytics'
+
+# Detector + OCR + icon captioning all work offline at runtime. Keep the model
+# licenses beside the checkpoints: the YOLO-derived detector is AGPL-3.0 and
+# the Florence icon-caption checkpoint is MIT.
+RUN install -d /opt/omniparser-v2/icon_detect \
+               /opt/omniparser-v2/icon_caption \
+               /usr/share/licenses/omniparser-v2 \
+ && curl -L --fail --retry 3 \
+      "${OMNIPARSER_REPO}/icon_detect/model.pt?download=true" \
+      -o /opt/omniparser-v2/icon_detect/model.pt \
+ && echo "${OMNIPARSER_DETECT_SHA256}  /opt/omniparser-v2/icon_detect/model.pt" \
+      | sha256sum -c - \
+ && curl -L --fail --retry 3 \
+      "${OMNIPARSER_REPO}/icon_caption/model.safetensors?download=true" \
+      -o /opt/omniparser-v2/icon_caption/model.safetensors \
+ && echo "${OMNIPARSER_CAPTION_SHA256}  /opt/omniparser-v2/icon_caption/model.safetensors" \
+      | sha256sum -c - \
+ && for file in config.json generation_config.json; do \
+      curl -L --fail --retry 3 \
+        "${OMNIPARSER_REPO}/icon_caption/${file}" \
+        -o "/opt/omniparser-v2/icon_caption/${file}"; \
+    done \
+ && for file in configuration_florence2.py modeling_florence2.py \
+                processing_florence2.py preprocessor_config.json \
+                tokenizer.json tokenizer_config.json vocab.json; do \
+      curl -L --fail --retry 3 "${FLORENCE_REPO}/${file}" \
+        -o "/opt/omniparser-v2/icon_caption/${file}"; \
+    done \
+ && python -c 'import json; p="/opt/omniparser-v2/icon_caption/config.json"; c=json.load(open(p)); c["auto_map"]={"AutoConfig":"configuration_florence2.Florence2Config","AutoModelForCausalLM":"modeling_florence2.Florence2ForConditionalGeneration"}; open(p,"w").write(json.dumps(c,indent=2)+"\n")'
+RUN curl -L --fail --retry 3 "${OMNIPARSER_REPO}/icon_detect/LICENSE" \
+      -o /usr/share/licenses/omniparser-v2/detector-AGPL-3.0.txt \
+ && curl -L --fail --retry 3 "${OMNIPARSER_REPO}/icon_caption/LICENSE" \
+      -o /usr/share/licenses/omniparser-v2/caption-MIT.txt \
+ && curl -L --fail --retry 3 "${FLORENCE_REPO}/LICENSE" \
+      -o /usr/share/licenses/omniparser-v2/florence-code-MIT.txt
+
+RUN useradd -m -u 1000 -s /bin/bash sandbox \
+ && install -d -o sandbox -g sandbox /workspace /etc/sway/config.d \
+ && printf 'sandbox ALL=(ALL) NOPASSWD: ALL\nDefaults:sandbox !requiretty\n' > /etc/sudoers.d/sandbox \
+ && chmod 440 /etc/sudoers.d/sandbox
+
+ARG NOVNC_COMMIT=7c36fabe599e053c5a81e98e091ac636f6c1e174
+ARG WEBSOCKIFY_COMMIT=3dd228b81ade1ff76a27ad12eed6e78df8c6f8a6
+RUN git init /opt/noVNC \
+ && git -C /opt/noVNC fetch --depth=1 https://github.com/novnc/noVNC.git "$NOVNC_COMMIT" \
+ && git -C /opt/noVNC checkout --detach FETCH_HEAD \
+ && git init /opt/noVNC/utils/websockify \
+ && git -C /opt/noVNC/utils/websockify fetch --depth=1 https://github.com/novnc/websockify.git "$WEBSOCKIFY_COMMIT" \
+ && git -C /opt/noVNC/utils/websockify checkout --detach FETCH_HEAD \
+ && rm -rf /opt/noVNC/.git /opt/noVNC/utils/websockify/.git \
+ && ln -sf /opt/noVNC/vnc.html /opt/noVNC/index.html
+
+COPY container/entrypoint.sh /usr/local/bin/entrypoint.sh
+COPY container/host-codex.sh /usr/local/bin/codex
+COPY container/host-claude.sh /usr/local/bin/claude
+COPY container/sandbox-url.sh /usr/local/bin/sandbox-url
+COPY container/sandbox-help.sh /usr/local/bin/sandbox
+COPY container/sandbox-view.sh /usr/local/bin/sandbox-view
+COPY container/forge-relay.py /usr/local/libexec/forge-relay
+COPY container/sandbox-controller.sh /usr/local/bin/sandbox-controller
+COPY container/close-bashrc.sh /etc/sandbox/close-bashrc.sh
+COPY --from=tools /build/wlpointer /usr/local/bin/wlpointer
+COPY --from=tools /build/wlkeyboard /usr/local/bin/wlkeyboard
+COPY container/ui.py container/ui_vision.py /usr/local/share/codex-sway-sandbox/
+COPY skills/ui-tooling /usr/local/share/codex-sway-sandbox/skills/ui-tooling
+COPY --from=wlroots-hidpi /build/wlroots-0.20.2/build/libwlroots-0.20.so /usr/lib/libwlroots-0.20.so
+RUN linked="$(ldd /usr/bin/sway | awk '/libwlroots/{print $3; exit}')" \
+ && test "$linked" = /usr/lib/libwlroots-0.20.so \
+ && grep -aq sandbox-wl-buffer-scale-v1 "$linked"
+COPY container/sshd_config /etc/ssh/sshd_config
+COPY config/sway/config.template /etc/sway/config.template
+COPY config/sway/headless-overlay.template /etc/sway/headless-overlay.template
+COPY config/waybar/config.jsonc /etc/waybar/config.jsonc
+COPY config/waybar/style.css /etc/waybar/style.css
+
+RUN ln -sf /usr/local/share/codex-sway-sandbox/ui.py /usr/local/bin/ui \
+ && ln -sf /usr/local/share/codex-sway-sandbox/ui_vision.py /usr/local/bin/ui-vision \
+ && chmod 755 /usr/local/bin/entrypoint.sh /usr/local/bin/codex /usr/local/bin/claude /usr/local/bin/sandbox-url /usr/local/bin/sandbox /usr/local/bin/sandbox-view /usr/local/bin/sandbox-controller /usr/local/bin/wlpointer \
+      /usr/local/bin/wlkeyboard /usr/local/bin/ui /usr/local/bin/ui-vision \
+      /usr/local/share/codex-sway-sandbox/ui.py /usr/local/share/codex-sway-sandbox/ui_vision.py \
+      /usr/local/libexec/forge-relay \
+ && chmod 644 /etc/ssh/sshd_config /etc/sway/config.template /etc/sway/headless-overlay.template \
+      /etc/waybar/config.jsonc /etc/waybar/style.css /etc/sandbox/close-bashrc.sh \
+ && chown -R sandbox:sandbox /home/sandbox /workspace /opt/desktop-manager
+
+USER sandbox
+WORKDIR /workspace
+
+ENV HOME=/home/sandbox
+ENV ANDROID_HOME=/opt/android-sdk
+ENV ANDROID_SDK_ROOT=/opt/android-sdk
+ENV ANDROID_USER_HOME=/home/sandbox/.android
+ENV GRADLE_USER_HOME=/home/sandbox/.gradle
+ENV JAVA_HOME=/usr/lib/jvm/java-17-openjdk
+ENV PATH=/usr/local/bin:/opt/android-sdk/cmdline-tools/latest/bin:/opt/android-sdk/platform-tools:/opt/android-sdk/emulator:/opt/android-sdk/build-tools/36.0.0:$PATH
+
+RUN if [[ "$SANDBOX_WITH_ANDROID" == 1 ]]; then \
+      test "$(command -v android)" = /usr/local/bin/android; \
+      android --help | grep -q '^  doctor'; \
+    fi
+
+EXPOSE 2222 5900 6080
+
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

@@ -1,0 +1,10 @@
+{
+  "name": "clipboard image bridge mode regression",
+  "comment": "Re-runnable regression for host images pasted into a --clipboard sandbox. The exec assertion verifies explicit startup is bidirectional while detach retains bounded one-way export semantics.",
+  "steps": [
+    {
+      "do": "exec",
+      "cmd": "bash examples/clipboard/test-image-bridge-mode.sh"
+    }
+  ]
+}

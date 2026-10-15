@@ -1,0 +1,46 @@
+{
+  "name": "pixel measurement and opt-in UI profiler",
+  "comment": "Proves exact five-pixel layout assertions and captures a staged 500ms update. Run from the repo root with the repository ui.py on PATH, then inspect /tmp/ui-demo-profile.",
+  "steps": [
+    {"do": "exec", "cmd": "pkill -f '[d]emo-form.py' || true"},
+    {"do": "wait", "gone-window": "ui-demo-form", "timeout": 5},
+    {
+      "do": "exec",
+      "cmd": "rm -rf /tmp/ui-demo-profile; python3 examples/ui-demo/demo-form.py",
+      "wait_window": "ui-demo-form",
+      "timeout": 15
+    },
+    {"do": "click", "target": "page tab:Pixels"},
+    {"do": "wait", "selector": "panel:LeftPanel"},
+    {
+      "do": "measure",
+      "first": "panel:LeftPanel",
+      "second": "panel:RightPanel",
+      "expect": {
+        "first.width": 100,
+        "first.height": 80,
+        "second.width": 120,
+        "second.height": 80,
+        "gap_x": 5,
+        "top_delta": 0
+      }
+    },
+    {"do": "click", "target": "page tab:Performance"},
+    {
+      "do": "profiler",
+      "op": "on",
+      "directory": "/tmp/ui-demo-profile",
+      "app": "ui-demo-form",
+      "interval_ms": 10
+    },
+    {"do": "click", "target": "button:Run staged update"},
+    {"do": "wait", "label": "Complete", "timeout": 3},
+    {"do": "wait", "settle": 150, "timeout": 3},
+    {
+      "do": "profiler",
+      "op": "off",
+      "expect_visual": 2,
+      "expect_a11y": 4
+    }
+  ]
+}

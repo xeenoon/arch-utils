@@ -1,0 +1,15 @@
+{
+  "name": "Android API 36 headless emulator smoke",
+  "comment": "Run from the repository root inside an --android sandbox: ui run examples/android-smoke/android-smoke-flow.json --transcript /tmp/android-smoke-flow.txt. The flow drives the Android UI through the android wrapper/ADB and uses a terminal title as the bounded semantic completion signal. Use android start --window separately for ui-vision inspection of the emulator pixels.",
+  "steps": [
+    {
+      "do": "exec",
+      "cmd": "swaymsg '[title=\"android-smoke-flow\"] kill' >/dev/null; swaymsg '[title=\"ANDROID SMOKE PASS\"] kill' >/dev/null; foot --title=android-smoke-flow bash -lc 'examples/android-smoke/run-smoke.sh && printf \"\\033]0;ANDROID SMOKE PASS\\007\"; exec bash --noprofile --norc'",
+      "wait_window": "android-smoke-flow",
+      "timeout": 15
+    },
+    {"do": "wait", "window": "ANDROID SMOKE PASS", "timeout": 900},
+    {"do": "key", "combo": ["ctrl+d"]},
+    {"do": "wait", "gone-window": "ANDROID SMOKE PASS", "timeout": 15}
+  ]
+}

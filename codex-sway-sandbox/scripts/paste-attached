@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+source "$SCRIPT_DIR/common.sh"
+
+KIND="${1:-}"
+case "$KIND" in
+  text|image) ;;
+  *) echo "usage: $0 text|image" >&2; exit 1 ;;
+esac
+
+find_attached_instance() {
+  local instance con_id pid pid_file state_file
+  for instance in "$ROOT_DIR"/instances/*; do
+    [[ -d "$instance" ]] || continue
+    pid_file="$instance/meta/attach-watch.pid"
+    state_file="$instance/meta/attach.state"
+    [[ -f "$state_file" ]] || continue
+    pid="$(cat "$pid_file" 2>/dev/null || true)"
+    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+      basename "$instance"
+      return 0
+    fi
+    # Recover sessions whose watcher was reaped but whose recorded host
+    # container is still visibly attached.
+    con_id="$(sed -n 's/^CON_ID=//p' "$state_file")"
+    if [[ -n "$con_id" ]] && swaymsg "[con_id=$con_id] nop" >/dev/null 2>&1; then
+      basename "$instance"
+      return 0
+    fi
+  done
+  return 1
+}
+
+NAME="$(find_attached_instance)" || {
+  echo "no attached sandbox found" >&2
+  exit 1
+}
+load_instance_env "$NAME"
+
+ssh_opts=(
+  -i "$(instance_dir "$NAME")/ssh/client_ed25519"
+  -o BatchMode=yes
+  -o ConnectTimeout=2
+  -o IdentitiesOnly=yes
+  -o StrictHostKeyChecking=accept-new
+  -o "UserKnownHostsFile=$(instance_meta_dir "$NAME")/known_hosts"
+  -p "$SSH_PORT"
+)
+
+# The clipboard-history popup has just placed the selected payload on the host
+# clipboard. Relying on the background bridge's 300ms poll to carry it into the
+# sandbox before pasting races large images: the guest-side Ctrl+V then fires
+# against a stale clipboard and Codex reports a bad/empty image. Push the
+# payload straight onto the sandbox clipboard and confirm it landed first.
+choose_mime() {
+  local types="$1" candidate
+  for candidate in \
+    'image/png' 'image/jpeg' \
+    'text/plain;charset=utf-8' 'text/plain' 'UTF8_STRING'; do
+    grep -Fxq "$candidate" <<<"$types" && {
+      printf '%s\n' "$candidate"
+      return 0
+    }
+  done
+  return 1
+}
+
+remote_hash() {
+  local mime="$1"
+  ssh "${ssh_opts[@]}" sandbox@127.0.0.1 \
+    "set -o pipefail; wl-paste --no-newline --type $(printf '%q' "$mime") 2>/dev/null | head -c 16777216 | sha256sum | cut -d ' ' -f1" \
+    2>/dev/null
+}
+
+host_mime="$(choose_mime "$(wl-paste --list-types 2>/dev/null)" 2>/dev/null || true)"
+if [[ -n "$host_mime" ]]; then
+  host_hash="$(wl-paste --no-newline --type "$host_mime" 2>/dev/null | head -c 16777216 | sha256sum | cut -d ' ' -f1)"
+  # Copy directly rather than waiting on the bridge poll, then poll the sandbox
+  # clipboard until it actually carries this payload (or a short timeout).
+  wl-paste --no-newline --type "$host_mime" 2>/dev/null | head -c 16777216 \
+    | ssh "${ssh_opts[@]}" sandbox@127.0.0.1 \
+        "tmp=\$(mktemp) || exit 1; cat >\"\$tmp\"; \
+         nohup bash -c 'wl-copy --type \"\$1\" <\"\$2\"; rm -f \"\$2\"' \
+         _ $(printf '%q' "$host_mime") \"\$tmp\" </dev/null >/dev/null 2>&1 &" \
+        2>/dev/null || true
+  for _ in $(seq 1 30); do
+    [[ "$(remote_hash "$host_mime" || true)" == "$host_hash" ]] && break
+    sleep 0.1
+  done
+else
+  # No recognized payload on the host clipboard; fall back to the old behavior
+  # of letting the bridge catch up.
+  sleep 0.5
+fi
+
+if [[ "$KIND" == "image" ]]; then
+  command='wtype -M ctrl -k v -m ctrl'
+else
+  command='wtype -M ctrl -M shift -k v -m shift -m ctrl'
+fi
+ssh "${ssh_opts[@]}" sandbox@127.0.0.1 "$command" >/dev/null 2>&1

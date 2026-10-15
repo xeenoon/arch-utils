@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+source "$SCRIPT_DIR/common.sh"
+
+NAME="${1:-default}"
+shift || true
+# Any remaining args are run as a remote command (used by `scripts/open` to land
+# in the repo with the agent chooser). With no args this is a plain login shell.
+
+load_instance_env "$NAME"
+
+if ! command -v ssh >/dev/null 2>&1; then
+  echo "host ssh client not found; falling back to podman exec" >&2
+  exec "$SCRIPT_DIR/shell" "$NAME"
+fi
+
+shell_quote() {
+  printf '%q' "$1"
+}
+
+KNOWN_HOSTS="$(instance_meta_dir "$NAME")/known_hosts"
+CLIENT_KEY="$(instance_dir "$NAME")/ssh/client_ed25519"
+
+# An interactive SSH login is user-initiated foreground access to the sandbox,
+# just like `attach`, so enable bidirectional clipboard sharing for it. Without
+# this, plain SSH sessions have no host->sandbox clipboard channel at all, so
+# images (and text) copied on the host can never reach the sandbox clipboard for
+# Codex to paste. The call is idempotent and starts nothing when clipboard
+# prerequisites (wl-clipboard, a host display session) are missing. Skip it for
+# non-interactive remote commands (automation) which should not silently share.
+if [[ -t 1 ]]; then
+  "$SCRIPT_DIR/clipboard" share "$NAME" >/dev/null 2>&1 || true
+fi
+
+ssh_opts=(
+  -i "$CLIENT_KEY"
+  -o IdentitiesOnly=yes
+  -o StrictHostKeyChecking=accept-new
+  -o UserKnownHostsFile="$KNOWN_HOSTS"
+  -p "$SSH_PORT"
+)
+
+if [[ -z "${SANDBOX_HOST_TMUX_WRAPPED:-}" && -t 0 && -t 1 ]] && command -v tmux >/dev/null 2>&1; then
+  # tmux itself returns 0 when its last pane exits, regardless of the command's
+  # status. Pass the inner SSH status through a file so `close` can still
+  # return 42 to the launcher and trigger instance removal. Keep the file
+  # stable per instance: after a detach, a later client attaches to the
+  # existing host tmux session rather than creating the command, but it must
+  # still be able to read the status written when that session eventually ends.
+  tmux_status_file="$(instance_meta_dir "$NAME")/host-tmux.status"
+  rm -f "$tmux_status_file"
+
+  tmux_command="unset TMUX; export SANDBOX_HOST_TMUX_WRAPPED=1; $(shell_quote "$SCRIPT_DIR/ssh")"
+  tmux_command+=" $(shell_quote "$NAME")"
+  for arg in "$@"; do
+    tmux_command+=" $(shell_quote "$arg")"
+  done
+  tmux_command+="; rc=\$?; printf '%s\\n' \"\$rc\" > $(shell_quote "$tmux_status_file"); exit \"\$rc\""
+  # SSH does not forward locale variables unless both the client and server are
+  # configured for it. Force UTF-8 for this client so tmux does not replace
+  # non-ASCII characters with underscores when the host locale is absent.
+  tmux_rc=0
+  tmux -u new-session -A -s "$CONTAINER_NAME" "$tmux_command" || tmux_rc=$?
+  if [[ -f "$tmux_status_file" ]]; then
+    read -r tmux_rc < "$tmux_status_file" || tmux_rc=1
+  fi
+  exit "$tmux_rc"
+fi
+
+if [[ $# -gt 0 ]]; then
+  remote_command=""
+  for arg in "$@"; do
+    remote_command+=" $(shell_quote "$arg")"
+  done
+  remote_command="${remote_command# }"
+  exec ssh -tt "${ssh_opts[@]}" sandbox@127.0.0.1 \
+    /usr/local/bin/sandbox-controller -- "$remote_command"
+fi
+
+# No remote command: run the controller entrypoint, whose default command is
+# the interactive sandbox shell with `close` defined, so its exit code (42
+# when the user runs `close`) propagates back to the `sandbox` launcher.
+exec ssh -tt "${ssh_opts[@]}" sandbox@127.0.0.1 /usr/local/bin/sandbox-controller

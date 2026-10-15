@@ -1,0 +1,371 @@
+#!/usr/bin/env python3
+"""Discover, allowlist and grant exact host devices to sandbox instances."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+from typing import Any
+
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_POLICY = Path.home() / ".config/codex-sway-sandbox/devices.json"
+ID_RE = re.compile(r"(?:serial|camera|storage|monitor|usb):[A-Za-z0-9_.:@+-]{1,180}\Z")
+NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z")
+
+
+def policy_path() -> Path:
+    return Path(os.environ.get("SANDBOX_DEVICE_POLICY", DEFAULT_POLICY))
+
+
+def validate_instance(instance: str) -> None:
+    if not NAME_RE.fullmatch(instance) or instance in {"all", ".", ".."}:
+        raise ValueError(f"invalid instance name: {instance!r}")
+
+
+def grants_path(instance: str) -> Path:
+    validate_instance(instance)
+    return ROOT / "instances" / instance / "meta" / "devices.json"
+
+
+def manifest_path(instance: str) -> Path:
+    validate_instance(instance)
+    return ROOT / "instances" / instance / "meta" / "device-manifest.json"
+
+
+def load(path: Path, default: dict[str, Any]) -> dict[str, Any]:
+    try:
+        with path.open(encoding="utf-8") as stream:
+            value = json.load(stream)
+    except FileNotFoundError:
+        return default
+    if not isinstance(value, dict):
+        raise ValueError(f"{path} must contain a JSON object")
+    return value
+
+
+def atomic_write(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(payload, stream, indent=2, sort_keys=True)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+
+
+def symlink_devices(directory: Path, kind: str, container_prefix: str) -> list[dict[str, Any]]:
+    devices = []
+    if not directory.is_dir():
+        return devices
+    for link in sorted(directory.iterdir()):
+        if not link.is_symlink():
+            continue
+        target = link.resolve()
+        if not target.exists():
+            continue
+        safe_name = re.sub(r"[^A-Za-z0-9_.-]", "-", link.name)
+        devices.append({
+            "id": f"{kind}:{link.name}",
+            "kind": kind,
+            "name": link.name.replace("_", " "),
+            "host_paths": [str(link)],
+            "container_paths": [f"{container_prefix}{safe_name}"],
+            # Rootless Podman cannot enforce device-cgroup read-only access,
+            # and a read-only bind mount does not restrict special-file I/O.
+            "modes": ["rw"],
+        })
+    return devices
+
+
+def discover_storage() -> list[dict[str, Any]]:
+    result = subprocess.run(
+        ["lsblk", "--json", "-o", "PATH,TYPE,FSTYPE,LABEL,MOUNTPOINTS,UUID,RM,HOTPLUG,TRAN"],
+        capture_output=True, text=True, check=False,
+    )
+    if result.returncode != 0:
+        return []
+
+    def flatten(nodes):
+        for node in nodes:
+            yield node
+            yield from flatten(node.get("children") or [])
+
+    devices = []
+    try:
+        nodes = json.loads(result.stdout).get("blockdevices", [])
+    except json.JSONDecodeError:
+        return []
+    for node in flatten(nodes):
+        if not (node.get("rm") or node.get("hotplug") or node.get("tran") == "usb"):
+            continue
+        uuid = str(node.get("uuid") or "")
+        mounts = [str(value) for value in (node.get("mountpoints") or []) if value]
+        if not uuid or not mounts:
+            continue
+        label = str(node.get("label") or uuid[:8])
+        devices.append({
+            "id": f"storage:{uuid}", "kind": "storage", "name": label,
+            "host_paths": [mounts[0]],
+            "container_paths": [f"/media/{re.sub(r'[^A-Za-z0-9_.-]', '-', label)}-{uuid[:8]}"],
+            "modes": ["ro", "rw"],
+            "detail": f"{node.get('fstype') or 'filesystem'} at {mounts[0]}",
+        })
+    return devices
+
+
+def discover_monitors() -> list[dict[str, Any]]:
+    result = subprocess.run(["swaymsg", "-t", "get_outputs", "-r"], capture_output=True, text=True, check=False)
+    if result.returncode != 0:
+        return []
+    try:
+        outputs = json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return []
+    return [{
+        "id": f"monitor:{output['name']}", "kind": "monitor",
+        "name": f"Display {output['name']}", "host_paths": [], "container_paths": [],
+        "modes": ["attach"],
+        "detail": f"{output.get('make', '')} {output.get('model', '')}".strip(),
+    } for output in outputs if output.get("active") and output.get("name")]
+
+
+def discover_usb() -> list[dict[str, Any]]:
+    devices = []
+    for path in sorted(Path("/sys/bus/usb/devices").glob("[0-9]*-[0-9]*")):
+        try:
+            vid = (path / "idVendor").read_text().strip()
+            pid = (path / "idProduct").read_text().strip()
+            bus = int((path / "busnum").read_text())
+            number = int((path / "devnum").read_text())
+        except (OSError, ValueError):
+            continue
+        serial = product = ""
+        try:
+            serial = (path / "serial").read_text(errors="replace").strip()
+        except OSError:
+            pass
+        try:
+            product = (path / "product").read_text(errors="replace").strip()
+        except OSError:
+            pass
+        identity = re.sub(r"[^A-Za-z0-9_.@+-]", "-", serial or path.name)
+        devnode = Path(f"/dev/bus/usb/{bus:03d}/{number:03d}")
+        if devnode.exists():
+            devices.append({
+                "id": f"usb:{vid}:{pid}:{identity}", "kind": "usb",
+                "name": product or f"USB {vid}:{pid}", "host_paths": [str(devnode)],
+                "container_paths": [str(devnode)], "modes": ["rw"],
+            })
+    return devices
+
+
+def discover() -> list[dict[str, Any]]:
+    fixture = os.environ.get("SANDBOX_DEVICE_DISCOVERY_FILE")
+    if fixture:
+        payload = load(Path(fixture), {"devices": []})
+        return [validate_device(row) for row in payload.get("devices") or []]
+    rows = []
+    rows.extend(symlink_devices(Path("/dev/serial/by-id"), "serial", "/dev/ttySandbox-"))
+    rows.extend(symlink_devices(Path("/dev/v4l/by-id"), "camera", "/dev/videoSandbox-"))
+    rows.extend(discover_storage())
+    rows.extend(discover_monitors())
+    rows.extend(discover_usb())
+    unique = {row["id"]: row for row in rows}
+    return [unique[key] for key in sorted(unique)]
+
+
+def validate_device(device: dict[str, Any]) -> dict[str, Any]:
+    device_id = str(device.get("id", ""))
+    if not ID_RE.fullmatch(device_id):
+        raise ValueError(f"invalid device id: {device_id!r}")
+    kind = str(device.get("kind", ""))
+    if kind not in {"serial", "camera", "storage", "monitor", "usb"}:
+        raise ValueError(f"invalid device kind: {kind!r}")
+    host_paths = [str(Path(value)) for value in device.get("host_paths", [])]
+    container_paths = [str(Path(value)) for value in device.get("container_paths", [])]
+    if len(host_paths) != len(container_paths):
+        raise ValueError("host and container path counts differ")
+    for path in host_paths:
+        if not Path(path).is_absolute() or ".." in Path(path).parts:
+            raise ValueError(f"unsafe host path: {path!r}")
+    container_patterns = (
+        re.compile(r"/dev/ttySandbox-[A-Za-z0-9_.-]+\Z"),
+        re.compile(r"/dev/videoSandbox-[A-Za-z0-9_.-]+\Z"),
+        re.compile(r"/dev/bus/usb/[0-9]{3}/[0-9]{3}\Z"),
+        re.compile(r"/media/[A-Za-z0-9_.-]+\Z"),
+    )
+    for path in container_paths:
+        if not any(pattern.fullmatch(path) for pattern in container_patterns):
+            raise ValueError(f"unsafe container path: {path!r}")
+    modes = list(device.get("modes") or [])
+    if not modes or not set(modes) <= {"ro", "rw", "attach"}:
+        raise ValueError("invalid device modes")
+    return {
+        "id": device_id, "kind": kind, "name": str(device.get("name") or device_id)[:200],
+        "detail": str(device.get("detail") or "")[:500], "host_paths": host_paths,
+        "container_paths": container_paths, "modes": modes,
+    }
+
+
+def allowed_devices() -> dict[str, dict[str, Any]]:
+    policy = load(policy_path(), {"devices": []})
+    return {row["id"]: row for row in map(validate_device, policy.get("devices") or [])}
+
+
+def grants(instance: str) -> list[dict[str, str]]:
+    payload = load(grants_path(instance), {"grants": []})
+    result = []
+    for grant in payload.get("grants") or []:
+        device_id, mode = str(grant.get("id", "")), str(grant.get("mode", ""))
+        if not ID_RE.fullmatch(device_id) or mode not in {"ro", "rw", "attach"}:
+            raise ValueError("invalid saved device grant")
+        result.append({"id": device_id, "mode": mode})
+    return result
+
+
+def resolved_grants(instance: str) -> list[tuple[dict[str, Any], str]]:
+    policy = allowed_devices()
+    present = {row["id"]: row for row in discover()}
+    result = []
+    for grant in grants(instance):
+        allowed, current = policy.get(grant["id"]), present.get(grant["id"])
+        if (not allowed or not current
+                or grant["mode"] not in allowed["modes"]
+                or grant["mode"] not in current["modes"]):
+            continue
+        current["container_paths"] = allowed["container_paths"]
+        result.append((validate_device(current), grant["mode"]))
+    return result
+
+
+def write_manifest(instance: str) -> None:
+    rows = [{
+        "id": device["id"], "kind": device["kind"], "name": device["name"],
+        "detail": device["detail"], "paths": device["container_paths"], "mode": mode,
+    } for device, mode in resolved_grants(instance)]
+    atomic_write(manifest_path(instance), {"devices": rows})
+
+
+def command_discover(_args) -> int:
+    json.dump({"devices": discover()}, sys.stdout, indent=2)
+    print()
+    return 0
+
+
+def command_allow(args) -> int:
+    available = {row["id"]: row for row in discover()}
+    if args.device not in available:
+        raise ValueError(f"device is not currently present: {args.device}")
+    policy = load(policy_path(), {"devices": []})
+    rows = {row["id"]: validate_device(row) for row in policy.get("devices") or []}
+    rows[args.device] = validate_device(available[args.device])
+    atomic_write(policy_path(), {"devices": [rows[key] for key in sorted(rows)]})
+    print(f"allowed={args.device}")
+    return 0
+
+
+def command_grant(args) -> int:
+    device = allowed_devices().get(args.device)
+    if not device:
+        raise ValueError(f"device is not allowlisted: {args.device}")
+    if args.mode not in device["modes"]:
+        raise ValueError(f"mode {args.mode!r} is not allowed for {args.device}")
+    current = {row["id"]: row for row in discover()}.get(args.device)
+    if not current:
+        raise ValueError(f"device is not currently present: {args.device}")
+    if args.mode not in current["modes"]:
+        raise ValueError(f"mode {args.mode!r} is not enforceable for {args.device}")
+    saved = {row["id"]: row for row in grants(args.instance)}
+    saved[args.device] = {"id": args.device, "mode": args.mode}
+    atomic_write(grants_path(args.instance), {"grants": [saved[key] for key in sorted(saved)]})
+    write_manifest(args.instance)
+    print(f"granted={args.device} mode={args.mode}")
+    return 0
+
+
+def command_revoke(args) -> int:
+    saved = {row["id"]: row for row in grants(args.instance)}
+    saved.pop(args.device, None)
+    atomic_write(grants_path(args.instance), {"grants": [saved[key] for key in sorted(saved)]})
+    write_manifest(args.instance)
+    print(f"revoked={args.device}")
+    return 0
+
+
+def command_list(args) -> int:
+    write_manifest(args.instance)
+    print(manifest_path(args.instance).read_text(), end="")
+    return 0
+
+
+def command_podman_args(args) -> int:
+    write_manifest(args.instance)
+    output, found = sys.stdout.buffer, resolved_grants(args.instance)
+    if any(device["host_paths"] for device, _mode in found):
+        output.write(b"--group-add\0keep-groups\0")
+    for device, mode in found:
+        if device["kind"] == "monitor":
+            continue
+        for host_path, container_path in zip(device["host_paths"], device["container_paths"]):
+            if device["kind"] == "storage":
+                options = "ro,nodev,nosuid,noexec" if mode == "ro" else "rw,nodev,nosuid,noexec"
+                arguments = ("--volume", f"{host_path}:{container_path}:{options}")
+            else:
+                arguments = ("--device", f"{host_path}:{container_path}:{'r' if mode == 'ro' else 'rw'}")
+            for argument in arguments:
+                output.write(argument.encode() + b"\0")
+    return 0
+
+
+def command_has_monitor(args) -> int:
+    wanted = f"monitor:{args.output}"
+    return 0 if any(device["id"] == wanted and mode == "attach"
+                    for device, mode in resolved_grants(args.instance)) else 1
+
+
+def command_has_monitor_grant(args) -> int:
+    return 0 if any(device["kind"] == "monitor" and mode == "attach"
+                    for device, mode in resolved_grants(args.instance)) else 1
+
+
+def parser() -> argparse.ArgumentParser:
+    result = argparse.ArgumentParser()
+    sub = result.add_subparsers(dest="command", required=True)
+    item = sub.add_parser("discover"); item.set_defaults(func=command_discover)
+    item = sub.add_parser("allow"); item.add_argument("device"); item.set_defaults(func=command_allow)
+    item = sub.add_parser("grant"); item.add_argument("instance"); item.add_argument("device"); item.add_argument("mode", choices=("ro", "rw", "attach")); item.set_defaults(func=command_grant)
+    item = sub.add_parser("revoke"); item.add_argument("instance"); item.add_argument("device"); item.set_defaults(func=command_revoke)
+    item = sub.add_parser("list"); item.add_argument("instance"); item.set_defaults(func=command_list)
+    item = sub.add_parser("podman-args"); item.add_argument("instance"); item.set_defaults(func=command_podman_args)
+    item = sub.add_parser("has-monitor"); item.add_argument("instance"); item.add_argument("output"); item.set_defaults(func=command_has_monitor)
+    item = sub.add_parser("has-monitor-grant"); item.add_argument("instance"); item.set_defaults(func=command_has_monitor_grant)
+    return result
+
+
+def main() -> int:
+    args = parser().parse_args()
+    try:
+        return args.func(args)
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        print(f"device-control: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

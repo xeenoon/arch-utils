@@ -1,0 +1,3 @@
+./sandbox kill all
+./sandbox fulldesktop
+SANDBOX_PROFILE=minimal ./sandbox clean

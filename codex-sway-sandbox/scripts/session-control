@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+source "$SCRIPT_DIR/common.sh"
+
+ACTION="${1:-start}"
+NAME="${2:-default}"
+INSTANCE_DIR="$(instance_dir "$NAME")"
+META_DIR="$(instance_meta_dir "$NAME")"
+PID_FILE="$META_DIR/session-control.pid"
+LOG_FILE="$META_DIR/session-control.log"
+REQUEST_FILE="$INSTANCE_DIR/home/.sandbox/session-request"
+
+watch_running() {
+  local pid=""
+  [[ -f "$PID_FILE" ]] && pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  [[ -r "/proc/$pid/cmdline" ]] || return 1
+  tr '\0' ' ' < "/proc/$pid/cmdline" | grep -Fq "$0 __watch $NAME" \
+    && kill -0 "$pid" 2>/dev/null
+}
+
+notify_host_waybar() {
+  pkill -RTMIN+9 -x waybar >/dev/null 2>&1 || true
+}
+
+run_watch() {
+  local instance_id request current_pid
+  instance_id="$(stat -Lc '%d:%i' "$INSTANCE_DIR")"
+  trap '
+    current_pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+    if [[ "$current_pid" == "$$" ]]; then
+      rm -f "$PID_FILE"
+    fi
+  ' EXIT
+
+  while [[ -d "$INSTANCE_DIR" ]] \
+      && [[ "$(stat -Lc '%d:%i' "$INSTANCE_DIR" 2>/dev/null || true)" == "$instance_id" ]]; do
+    if [[ -f "$REQUEST_FILE" ]]; then
+      request="$(sed -n '1p' "$REQUEST_FILE" 2>/dev/null || true)"
+      rm -f "$REQUEST_FILE"
+      case "$request" in
+        pause)
+          if "$SCRIPT_DIR/lifecycle" pause "$NAME"; then
+            notify_host_waybar
+          else
+            echo "session-control: could not pause $NAME" >&2
+          fi
+          ;;
+        close)
+          "$SCRIPT_DIR/stop" "$NAME"
+          notify_host_waybar
+          return 0
+          ;;
+        *)
+          echo "session-control: ignored unknown request '$request' for $NAME" >&2
+          ;;
+      esac
+    fi
+    sleep 0.2
+  done
+}
+
+case "$ACTION" in
+  start)
+    [[ -d "$INSTANCE_DIR" ]] || exit 0
+    mkdir -p "$META_DIR"
+    if watch_running; then
+      exit 0
+    fi
+    rm -f "$PID_FILE"
+    nohup setsid "$0" __watch "$NAME" >>"$LOG_FILE" 2>&1 </dev/null &
+    echo $! > "$PID_FILE"
+    ;;
+  __watch)
+    run_watch
+    ;;
+  *)
+    echo "usage: $0 start [instance]" >&2
+    exit 1
+    ;;
+esac

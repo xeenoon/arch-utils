@@ -1,0 +1,255 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Resolve through symlinks so `sandbox` works when linked onto PATH
+# (e.g. ~/.local/bin/sandbox -> this file).
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+ROOT_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+SCRIPT_DIR="$ROOT_DIR/scripts"
+
+usage() {
+  cat <<'EOF'
+usage:
+  ./sandbox [options] <dir> [<dir>...]
+                                   open an agent on one or more git repos: fresh
+                                   sandbox, clone each, inject AGENTS.md into each,
+                                   ssh in and pick claude/codex
+  ./sandbox [options] [instance]  create/reuse a named sandbox and ssh in
+  ./sandbox attach [instance]     put the sandbox desktop in a monitor-filling native
+                                   window, no VNC (--output <name> to pick
+                                   one; defaults to the focused output). The http://
+                                   browser view is off while attached.
+  ./sandbox detach [instance]     release the monitor and turn the browser view back
+                                   on; the sandbox keeps running (same as `sandbox
+                                   detach` inside the sandbox, or closing the window)
+  ./sandbox pause [instance]      pause a running sandbox without deleting it
+  ./sandbox resume [instance]     resume a sandbox paused with `sandbox pause`
+  ./sandbox state [instance]      print running, paused, or stopped
+  ./sandbox states                print all instance states for fast UI refreshes
+  ./sandbox kill [instance|all]   stop and remove a sandbox instance (or all of them)
+  ./sandbox list                  list known sandbox instances
+  ./sandbox logs [instance]       tail the container logs for an instance
+  ./sandbox view [instance]       sudo-authenticate and expose VNC on host loopback
+  ./sandbox view-stop [instance]  close the authenticated VNC forwarding session
+  ./sandbox devices discover      list host devices and stable identities
+  ./sandbox devices allow <id>    add an attached device to the host allowlist
+  ./sandbox devices list [name]   show exactly what one sandbox can see
+  ./sandbox devices grant <name> <id> <ro|rw|attach>
+                                   grant access and recreate the container
+  ./sandbox devices revoke <name> <id>
+                                   revoke access and recreate the container
+  ./sandbox -h | --help           show this help
+
+options (apply to the create/reuse forms above):
+  --profile=<name>             sway profile: desktop-manager (default) or minimal
+  --display-size=<WxH>         headless display resolution (default: 1600x900)
+  --web-port=<port>            host port for the noVNC web UI (default: auto-allocated)
+  --vnc-port=<port>            host port for raw VNC (default: auto-allocated)
+  --ssh-port=<port>            host port for SSH into the sandbox (default: auto-allocated)
+  --no-ssh                     provision/start only, skip the interactive ssh
+                                 session (prints instance=<name>); for scripting
+  --audio                       pass through the host's PipeWire/PulseAudio
+                                 socket (off by default)
+  --battery                     mount /sys/class/power_supply read-only, for
+                                 battery/AC status (off by default)
+  --clipboard                   explicitly bridge a bounded text/image clipboard
+                                 between host and sandbox (off by default)
+  --wine                        boot the Wine-enabled image variant, for
+                                 running Windows GUI apps (off by default;
+                                 build it first with `./scripts/build --wine`)
+  --android                     boot the Android SDK/emulator image variant
+                                 with KVM access (off by default; build it
+                                 first with `./scripts/build --android`)
+  --ios                         boot the iOS SDK/signing image variant (off
+                                 by default; build it first with
+                                 `./scripts/build --ios`)
+  --output=<name>               (attach only) host output to use, e.g. DP-1
+                                 (default: the focused output)
+EOF
+}
+
+profile_opt=""
+display_size_opt=""
+web_port_opt=""
+vnc_port_opt=""
+ssh_port_opt=""
+no_ssh_opt=""
+audio_opt=""
+battery_opt=""
+clipboard_opt=""
+wine_opt=""
+android_opt=""
+ios_opt=""
+attach_output_opt=""
+args=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --profile=*) profile_opt="${1#*=}"; shift ;;
+    --profile) profile_opt="${2:?--profile requires a value}"; shift 2 ;;
+    --display-size=*) display_size_opt="${1#*=}"; shift ;;
+    --display-size) display_size_opt="${2:?--display-size requires a value}"; shift 2 ;;
+    --web-port=*) web_port_opt="${1#*=}"; shift ;;
+    --web-port) web_port_opt="${2:?--web-port requires a value}"; shift 2 ;;
+    --vnc-port=*) vnc_port_opt="${1#*=}"; shift ;;
+    --vnc-port) vnc_port_opt="${2:?--vnc-port requires a value}"; shift 2 ;;
+    --ssh-port=*) ssh_port_opt="${1#*=}"; shift ;;
+    --ssh-port) ssh_port_opt="${2:?--ssh-port requires a value}"; shift 2 ;;
+    --no-ssh) no_ssh_opt=1; shift ;;
+    --audio) audio_opt=1; shift ;;
+    --battery) battery_opt=1; shift ;;
+    --clipboard) clipboard_opt=1; shift ;;
+    --wine) wine_opt=1; shift ;;
+    --android) android_opt=1; shift ;;
+    --ios) ios_opt=1; shift ;;
+    --output=*) attach_output_opt="${1#*=}"; shift ;;
+    --output) attach_output_opt="${2:?--output requires a value}"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    --) shift; args+=("$@"); break ;;
+    -*) echo "unknown option: $1" >&2; usage >&2; exit 1 ;;
+    *) args+=("$1"); shift ;;
+  esac
+done
+set -- "${args[@]}"
+
+if (( ${#wine_opt} + ${#android_opt} + ${#ios_opt} > 1 )); then
+  echo "error: --wine, --android, and --ios are mutually exclusive" >&2
+  exit 2
+fi
+
+[[ -n "$profile_opt" ]] && export SANDBOX_PROFILE="$profile_opt"
+[[ -n "$display_size_opt" ]] && export SWAY_DISPLAY_SIZE="$display_size_opt"
+[[ -n "$web_port_opt" ]] && export SANDBOX_WEB_PORT="$web_port_opt"
+[[ -n "$vnc_port_opt" ]] && export SANDBOX_VNC_PORT="$vnc_port_opt"
+[[ -n "$ssh_port_opt" ]] && export SANDBOX_SSH_PORT="$ssh_port_opt"
+[[ -n "$no_ssh_opt" ]] && export SANDBOX_NO_SSH=1
+[[ -n "$audio_opt" ]] && export SANDBOX_AUDIO=1
+[[ -n "$battery_opt" ]] && export SANDBOX_BATTERY=1
+[[ -n "$clipboard_opt" ]] && export SANDBOX_CLIPBOARD=1
+if [[ -n "$wine_opt" ]]; then
+  export SANDBOX_WINE=1 SANDBOX_ANDROID=0 SANDBOX_IOS=0
+elif [[ -n "$android_opt" ]]; then
+  export SANDBOX_ANDROID=1 SANDBOX_WINE=0 SANDBOX_IOS=0
+elif [[ -n "$ios_opt" ]]; then
+  export SANDBOX_IOS=1 SANDBOX_WINE=0 SANDBOX_ANDROID=0
+fi
+[[ -n "$attach_output_opt" ]] && export SANDBOX_ATTACH_OUTPUT="$attach_output_opt"
+
+case "${1:-default}" in
+  kill)
+    shift
+    exec "$SCRIPT_DIR/stop" "${1:-default}"
+    ;;
+  attach)
+    shift
+    exec "$SCRIPT_DIR/attach" attach "${1:-default}"
+    ;;
+  detach)
+    shift
+    exec "$SCRIPT_DIR/attach" detach "${1:-default}"
+    ;;
+  pause|resume|state|states)
+    action="$1"
+    shift
+    exec "$SCRIPT_DIR/lifecycle" "$action" "${1:-default}"
+    ;;
+  list)
+    find "$ROOT_DIR/instances" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null | sort
+    exit 0
+    ;;
+  logs)
+    shift
+    exec "$SCRIPT_DIR/logs" "${1:-default}"
+    ;;
+  view)
+    shift
+    exec "$SCRIPT_DIR/view" start "${1:-default}"
+    ;;
+  view-stop)
+    shift
+    exec "$SCRIPT_DIR/view" stop "${1:-default}"
+    ;;
+  devices)
+    shift
+    action="${1:-list}"
+    case "$action" in
+      discover)
+        exec "$SCRIPT_DIR/device-control" discover
+        ;;
+      allow)
+        exec "$SCRIPT_DIR/device-control" allow "${2:?device id required}"
+        ;;
+      list)
+        exec "$SCRIPT_DIR/device-control" list "${2:-default}"
+        ;;
+      grant)
+        name="${2:?instance required}"
+        "$SCRIPT_DIR/device-control" grant "$name" "${3:?device id required}" "${4:?mode required}"
+        exec "$SCRIPT_DIR/recreate" "$name"
+        ;;
+      revoke)
+        name="${2:?instance required}"
+        "$SCRIPT_DIR/device-control" revoke "$name" "${3:?device id required}"
+        exec "$SCRIPT_DIR/recreate" "$name"
+        ;;
+      *) echo "unknown devices action: $action" >&2; exit 1 ;;
+    esac
+    ;;
+  help)
+    usage
+    exit 0
+    ;;
+  *)
+    # `sandbox <dir> [<dir>...]`: if the first argument is a directory, treat all
+    # remaining positional args as git repos to open an agent on (fresh sandbox +
+    # clone each + AGENTS.md each + chooser).
+    if [[ -n "${1:-}" && -d "$1" ]]; then
+      for repo_arg in "$@"; do
+        if [[ ! -d "$repo_arg" ]]; then
+          echo "no such directory: $repo_arg" >&2
+          exit 1
+        fi
+      done
+      exec "$SCRIPT_DIR/open" "$@"
+    fi
+    # Path-like argument that isn't a directory: almost certainly a typo, not an
+    # instance name — fail clearly instead of creating a junk instance.
+    if [[ "${1:-}" == */* ]]; then
+      echo "no such directory: $1" >&2
+      exit 1
+    fi
+    # The create/reuse form takes at most one name. Extra positional args mean
+    # the first word was meant as a subcommand this launcher doesn't know
+    # (e.g. `sandbox attach <name>` on a checkout that predates attach) — fail
+    # instead of silently provisioning a junk instance named after it.
+    if [[ $# -gt 1 ]]; then
+      echo "unknown subcommand or extra arguments: $*" >&2
+      echo "(a launcher this old may lack newer subcommands — check ./sandbox --help and git status)" >&2
+      exit 1
+    fi
+    name="${1:-default}"
+    "$SCRIPT_DIR/start" "$name"
+    if [[ -n "${SANDBOX_NO_SSH:-}" ]]; then
+      echo "instance=$name"
+      exit 0
+    fi
+    # `|| rc=$?` so `set -e` doesn't abort on the session's non-zero exit (42 = close).
+    rc=0
+    "$SCRIPT_DIR/ssh" "$name" || rc=$?
+    # `close` inside the sandbox exits the session with code 42 -> tear it all
+    # down so throwaway instances don't pile up. Plain `exit`/disconnect leaves
+    # it running. `stop` removes both the container and the instance directory.
+    if [[ "$rc" -eq 42 ]]; then
+      echo "==> closing sandbox '$name'"
+      "$SCRIPT_DIR/stop" "$name" >/dev/null 2>&1 || true
+      echo "    container killed and instance removed."
+      rc=0
+    fi
+    exit "$rc"
+    ;;
+esac

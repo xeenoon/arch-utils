@@ -1,0 +1,10 @@
+{
+  "name": "clipboard paste reliability regression",
+  "comment": "Re-runnable regression for host images that errored inside Codex when pasted via the clipboard-history popup (paste-attached) or over plain SSH. Asserts paste-attached confirms the sandbox clipboard carries the payload before injecting Ctrl+V, and that interactive SSH enables the bidirectional bridge.",
+  "steps": [
+    {
+      "do": "exec",
+      "cmd": "bash examples/clipboard/test-paste-reliability.sh"
+    }
+  ]
+}
