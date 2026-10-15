@@ -1,0 +1,9 @@
+# The GPU popup is built with pkg-config. Keep clangd's fallback command in
+# sync so VS Code can resolve FreeType and generated Wayland protocol headers.
+CompileFlags:
+  Add:
+    - -std=gnu11
+    - -I/usr/include/freetype2
+    - -I/usr/include/libpng16
+    # clangd's fallback command runs from gpu/src for popupgpu.c.
+    - -I../gen

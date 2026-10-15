@@ -1,0 +1,299 @@
+# Default config for sway
+#
+# Read `man 5 sway` for a complete reference.
+
+### Variables
+#
+# Logo key. Use Mod1 for Alt.
+set $mod Mod4
+
+# Terminal launcher. Default is plain Foot; with ./build.sh --session-restore
+# every Foot window instead owns a named, durable tmux session.
+#__SR_BEGIN__
+set $term __REPO_DIR__/terminal-launch
+#__SR_ELSE__
+set $term foot
+#__SR_END__
+
+# Browser launcher. Default is plain Chromium; with ./build.sh --session-restore
+# it launches Chromium with the session-checkpoint extension loaded.
+#__SR_BEGIN__
+set $browser __REPO_DIR__/chromium_session/bin/chromium-with-session
+#__SR_ELSE__
+set $browser chromium
+#__SR_END__
+
+# Your preferred application launcher
+set $menu wmenu-run
+
+### Appearance
+#
+font pango:Adwaita Sans,Symbols Nerd Font,Noto Color Emoji 9
+default_border pixel 1
+for_window [app_id="nvim-markdown-preview"] border normal
+default_floating_border pixel 1
+gaps inner 0
+
+# Low-contrast borders: unfocused windows blend into the background, focused
+# windows get a subtle grey edge instead of a bright accent ring.
+client.focused          #313244 #1e1e2e #cdd6f4 #45475a #313244
+client.focused_inactive #1e1e2e #1e1e2e #a6adc8 #313244 #1e1e2e
+client.unfocused        #1e1e2e #1e1e2e #6c7086 #1e1e2e #1e1e2e
+client.urgent           #45475a #1e1e2e #f5c2e7 #f5c2e7 #45475a
+
+### Output configuration
+#
+# Estimated scaling to keep spacing close to the repo screenshots.
+output eDP-1 scale 1.5
+output HDMI-A-1 scale 1.0
+output * bg ~/.img/wallpapers/catppuccin_wallpaper_1.png fill
+
+### Idle configuration
+#
+# Example:
+# exec swayidle -w \
+#          timeout 300 'swaylock -f -c 000000' \
+#          timeout 600 'swaymsg "output * power off"' resume 'swaymsg "output * power on"' \
+#          before-sleep 'swaylock -f -c 000000'
+
+### Input configuration
+#
+input type:touchpad {
+    natural_scroll enabled
+    scroll_factor 0.3
+    tap enabled
+    tap_button_map lrm
+}
+
+### Key bindings
+#
+# Basics:
+#
+    # Start a terminal
+    bindsym $mod+Return exec $term
+
+    # Kill focused window
+    bindsym $mod+Shift+q kill
+
+    # Start your launcher
+    bindsym $mod+d exec $menu
+    bindsym --no-repeat $mod+space exec __REPO_DIR__/popupctl toggle launcher
+    bindsym --no-repeat $mod+v exec python3 __REPO_DIR__/clipboard/clipboard_popup.py toggle
+
+    # Overview: every window on every workspace, as a grid of previews
+    bindsym --no-repeat $mod+Tab exec __REPO_DIR__/popupctl toggle overview
+
+    # Lock screen
+    bindsym $mod+l exec swaylock -f
+    exec_always sh -c 'pkill -x swayidle; ~/.local/bin/swayidle-lock'
+
+    # Open Chromium
+    bindsym $mod+c exec $browser >/dev/null 2>&1
+
+    # Drag a region, then pick a duration and hit Record to save an mp4
+    # to ~/recordings/
+    bindsym $mod+Shift+s exec python3 __REPO_DIR__/screen_recorder.py
+
+    # Drag floating windows by holding down $mod and left mouse button.
+    # Resize them with right mouse button + $mod.
+    floating_modifier $mod normal
+
+    # Reload the configuration file
+    bindsym $mod+Shift+c reload
+
+    # Exit sway
+    bindsym $mod+Shift+e exec swaynag -t warning -m 'You pressed the exit shortcut. Do you really want to exit sway? This will end your Wayland session.' -B 'Yes, exit sway' 'swaymsg exit'
+
+#
+# Moving around:
+#
+    # Move your focus around using arrow keys
+    bindsym $mod+Left focus left
+    bindsym $mod+Down focus down
+    bindsym $mod+Up focus up
+    bindsym $mod+Right focus right
+
+    # Move the focused window with Shift + arrow keys
+    bindsym $mod+Shift+Left move left
+    bindsym $mod+Shift+Down move down
+    bindsym $mod+Shift+Up move up
+    bindsym $mod+Shift+Right move right
+
+#
+# Workspaces:
+#
+    # Switch to workspace
+    # Workspace numbers are local to the desktop you are on: each desktop
+    # owns a band of sway's numbering, so $mod+3 is desktop 1's sway 3 but
+    # desktop 2's sway 13. desktop_workspace.py resolves it from the
+    # focused workspace, so there is no state to fall out of step.
+    bindsym $mod+1 exec python3 __REPO_DIR__/desktop_workspace.py switch 1
+    bindsym $mod+2 exec python3 __REPO_DIR__/desktop_workspace.py switch 2
+    bindsym $mod+3 exec python3 __REPO_DIR__/desktop_workspace.py switch 3
+    bindsym $mod+4 exec python3 __REPO_DIR__/desktop_workspace.py switch 4
+    bindsym $mod+5 exec python3 __REPO_DIR__/desktop_workspace.py switch 5
+    bindsym $mod+6 exec python3 __REPO_DIR__/desktop_workspace.py switch 6
+    bindsym $mod+7 exec python3 __REPO_DIR__/desktop_workspace.py switch 7
+    bindsym $mod+8 exec python3 __REPO_DIR__/desktop_workspace.py switch 8
+    bindsym $mod+9 exec python3 __REPO_DIR__/desktop_workspace.py switch 9
+    bindsym $mod+0 exec python3 __REPO_DIR__/desktop_workspace.py switch 10
+
+    # Hold Ctrl+$mod to open the desktop picker: a popup listing every
+    # desktop down the screen with its own tabs beside it. While the chord
+    # is held, Ctrl+$mod+N picks a desktop and a second Ctrl+$mod+N picks
+    # a tab inside it; releasing either modifier closes the popup and goes
+    # to whatever was picked.
+    #
+    # Deliberately ordinary bindings in the default mode. A sway mode is
+    # what this replaces: it swallowed every other binding while the picker
+    # was up, so a missed exit left a session with no way to reach a
+    # terminal. Here the picker can never hold a key hostage — the popup
+    # takes no keyboard focus, and $mod+Return keeps working throughout.
+    bindsym --no-repeat Control+Super_L exec __REPO_DIR__/popupctl desktop-picker
+    bindsym --no-repeat Control+Super_R exec __REPO_DIR__/popupctl desktop-picker
+    bindsym --no-repeat $mod+Control_L exec __REPO_DIR__/popupctl desktop-picker
+    bindsym --no-repeat $mod+Control_R exec __REPO_DIR__/popupctl desktop-picker
+    # Either half of the chord coming up ends it, whichever went first.
+    bindsym --release Control+Super_L exec __REPO_DIR__/popupctl desktop-release
+    bindsym --release Control+Super_R exec __REPO_DIR__/popupctl desktop-release
+    bindsym --release $mod+Control_L exec __REPO_DIR__/popupctl desktop-release
+    bindsym --release $mod+Control_R exec __REPO_DIR__/popupctl desktop-release
+    bindsym Control+$mod+1 exec __REPO_DIR__/popupctl desktop-key 1
+    bindsym Control+$mod+2 exec __REPO_DIR__/popupctl desktop-key 2
+    bindsym Control+$mod+3 exec __REPO_DIR__/popupctl desktop-key 3
+    bindsym Control+$mod+4 exec __REPO_DIR__/popupctl desktop-key 4
+    bindsym Control+$mod+5 exec __REPO_DIR__/popupctl desktop-key 5
+    bindsym Control+$mod+6 exec __REPO_DIR__/popupctl desktop-key 6
+    bindsym Control+$mod+7 exec __REPO_DIR__/popupctl desktop-key 7
+    bindsym Control+$mod+8 exec __REPO_DIR__/popupctl desktop-key 8
+    bindsym Control+$mod+9 exec __REPO_DIR__/popupctl desktop-key 9
+    bindsym Control+$mod+0 exec __REPO_DIR__/popupctl desktop-key 10
+
+    # Move focused container to workspace
+    bindsym $mod+Shift+1 exec python3 __REPO_DIR__/desktop_workspace.py move 1
+    bindsym $mod+Shift+2 exec python3 __REPO_DIR__/desktop_workspace.py move 2
+    bindsym $mod+Shift+3 exec python3 __REPO_DIR__/desktop_workspace.py move 3
+    bindsym $mod+Shift+4 exec python3 __REPO_DIR__/desktop_workspace.py move 4
+    bindsym $mod+Shift+5 exec python3 __REPO_DIR__/desktop_workspace.py move 5
+    bindsym $mod+Shift+6 exec python3 __REPO_DIR__/desktop_workspace.py move 6
+    bindsym $mod+Shift+7 exec python3 __REPO_DIR__/desktop_workspace.py move 7
+    bindsym $mod+Shift+8 exec python3 __REPO_DIR__/desktop_workspace.py move 8
+    bindsym $mod+Shift+9 exec python3 __REPO_DIR__/desktop_workspace.py move 9
+    bindsym $mod+Shift+0 exec python3 __REPO_DIR__/desktop_workspace.py move 10
+
+#
+# Layout stuff:
+#
+    # Split horizontally / vertically
+    bindsym $mod+b splith
+    bindsym $mod+Shift+v splitv
+
+    # Switch layout
+    bindsym $mod+s layout stacking
+    bindsym $mod+w layout tabbed
+    bindsym $mod+e layout toggle split
+
+    # Fullscreen
+    bindsym $mod+f fullscreen
+
+    # Toggle floating
+    bindsym $mod+Shift+space floating toggle
+
+    # Swap focus between tiling and floating
+
+    # Move focus to parent
+    bindsym $mod+a focus parent
+
+#
+# Scratchpad:
+#
+    bindsym $mod+Shift+minus move scratchpad
+    bindsym $mod+minus scratchpad show
+
+#
+# Resizing containers:
+#
+mode "resize" {
+    bindsym Left resize shrink width 10px
+    bindsym Down resize grow height 10px
+    bindsym Up resize shrink height 10px
+    bindsym Right resize grow width 10px
+
+    bindsym Return mode "default"
+    bindsym Escape mode "default"
+}
+bindsym $mod+r mode "resize"
+
+#
+# Utilities:
+#
+    # Volume
+    bindsym --locked XF86AudioMute exec __REPO_DIR__/popupctl adjust volume mute
+    bindsym --locked XF86AudioLowerVolume exec __REPO_DIR__/popupctl adjust volume down
+    bindsym --locked XF86AudioRaiseVolume exec __REPO_DIR__/popupctl adjust volume up
+    bindsym --locked XF86AudioMicMute exec pactl set-source-mute \@DEFAULT_SOURCE@ toggle
+
+    # Brightness
+    bindsym --locked XF86MonBrightnessDown exec __REPO_DIR__/popupctl adjust brightness down
+    bindsym --locked XF86MonBrightnessUp exec __REPO_DIR__/popupctl adjust brightness up
+
+    # Screenshot
+    bindsym Print exec grim
+
+include /etc/sway/config.d/*
+
+#
+# Background services:
+#
+exec_always dunst
+exec_always sh -c 'pkill -x poweralertd; exec poweralertd -s -i usb'
+exec_always python3 __REPO_DIR__/clipboard/clipboard_popup.py daemon >/dev/null 2>&1
+exec_always sh __REPO_DIR__/workspace_compactor_ctl
+exec_always ~/.config/sway/scripts/waybar-reveal.sh listen
+exec_always python3 __REPO_DIR__/ytmcli_workspace.py
+# Inside the sandbox (its user is literally "sandbox") the whole binding map
+# shifts onto Ctrl+Alt: native hold-to-show waybar, new windows
+# (Ctrl+Alt+Return / Ctrl+Alt+C)
+# and workspace switching (Ctrl+Alt+1..9) — with the Mod4 equivalents unbound,
+# because an attached sandbox's Mod4 chords are swallowed by the host
+# compositor. On a real machine this is a no-op: Ctrl+Alt is commonly claimed
+# by other things (IME/layout switching, terminal emulators, ...), so there
+# the bar stays on holding $mod alone (see the `bar { modifier $mod }` blocks
+# below) and every Mod4 binding above stays live.
+exec_always ~/.config/sway/scripts/sandbox-bindings.sh '$term' '$browser'
+# Pre-spawn popup daemons (launcher/volume/brightness) so first use is instant
+exec_always __REPO_DIR__/popupctl warm
+# Transactional one-shot reconstruction of the previous session. Only deployed
+# with ./build.sh --session-restore; a clean build never relaunches anything.
+# Even when deployed it is a no-op without a committed snapshot and does not run
+# again on config reload.
+#__SR_BEGIN__
+exec --no-startup-id /usr/bin/python3 __REPO_DIR__/sway_session.py restore
+#__SR_END__
+
+#
+# Laptop lid behavior:
+#
+bindswitch --reload --locked lid:on output eDP-1 disable
+bindswitch --reload --locked lid:off output eDP-1 enable
+
+bar {
+    id mainbar
+    swaybar_command waybar
+    position top
+    mode hide
+    hidden_state hide
+    modifier Mod4
+}
+
+# Bottom bar: just the date at the bottom-right. Same mode/modifier as the top
+# bar, so holding Mod4 reveals both together. sway launches `waybar -b bottombar`
+# which renders the "bottombar" object from waybar/config.
+bar {
+    id bottombar
+    swaybar_command waybar
+    position bottom
+    mode hide
+    hidden_state hide
+    modifier Mod4
+}

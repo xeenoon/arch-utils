@@ -1,0 +1,270 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Thin client for popupd. All popup windows live in one resident daemon;
+# every popup verb here is one liveness check plus a builtin printf into
+# the daemon's FIFO — no pgrep/pkill process hunting, no per-popup pid
+# files. The happy path forks nothing.
+
+APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+BAR_ID="mainbar"
+POPUPD_FIFO="$RUNTIME_DIR/popupd.fifo"
+POPUPD_PID_FILE="$RUNTIME_DIR/popupd.pid"
+POPUPD_LOG="$RUNTIME_DIR/popupd.log"
+
+usage() {
+  echo "usage:" >&2
+  echo "  $0 {open|toggle|close} {wifi|bluetooth|usb|volume|brightness|launcher|keepass|battery|power|sandbox|processes|processes-gpu|bluetooth-gpu|overview|tools}" >&2
+  echo "  $0 tool                        # toggle the selected tool (right-click to choose)" >&2
+  echo "  $0 adjust volume {up|down|mute}" >&2
+  echo "  $0 adjust brightness {up|down}" >&2
+  echo "  $0 warm" >&2
+  echo "  $0 close-all" >&2
+  echo "  $0 bar {show|hide|toggle}" >&2
+  echo "  $0 desktop-picker | desktop-key N | desktop-release | desktop-cancel" >&2
+  echo "  $0 daemon {start|stop|restart|status}" >&2
+  echo "  $0 codex {start|stop|restart|status}   # compat alias for daemon" >&2
+  exit 1
+}
+
+valid_popup() {
+  case "$1" in
+    wifi|bluetooth|usb|volume|brightness|launcher|keepass|battery|power|sandbox|processes|processes-gpu|bluetooth-gpu|overview|tools) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# ---------------------------------------------------------------------------
+# popupd lifecycle
+# ---------------------------------------------------------------------------
+
+is_popupd_pid() {
+  local pid="$1" arg
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  [[ -O "/proc/$pid" && -r "/proc/$pid/cmdline" ]] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  while IFS= read -r -d '' arg; do
+    [[ "$arg" == */popupd.py || "$arg" == popupd.py ]] && return 0
+  done < "/proc/$pid/cmdline"
+  return 1
+}
+
+find_popupd_pid() {
+  local proc pid
+  for proc in /proc/[0-9]*; do
+    pid="${proc##*/}"
+    if is_popupd_pid "$pid"; then
+      printf '%s\n' "$pid"
+      return 0
+    fi
+  done
+  return 1
+}
+
+popupd_pid() {
+  local pid=""
+  if [[ -f "$POPUPD_PID_FILE" ]]; then
+    pid="$(<"$POPUPD_PID_FILE")"
+    if is_popupd_pid "$pid"; then
+      printf '%s\n' "$pid"
+      return 0
+    fi
+  fi
+
+  # Recover an already-running daemon whose pid file was lost. Without this,
+  # every keybinding tries to launch a duplicate; the duplicate correctly
+  # refuses to start, but popupctl never reaches the FIFO write, so the key
+  # appears dead even though direct FIFO commands work.
+  pid="$(find_popupd_pid || true)"
+  [[ -n "$pid" ]] || return 1
+  printf '%s\n' "$pid" > "$POPUPD_PID_FILE" 2>/dev/null || true
+  printf '%s\n' "$pid"
+}
+
+popupd_is_live() {
+  popupd_pid >/dev/null
+}
+
+popupd_start() {
+  if popupd_is_live; then
+    return 0
+  fi
+  rm -f "$POPUPD_PID_FILE"
+  nohup python3 "$APP_DIR/popupd.py" >"$POPUPD_LOG" 2>&1 &
+  # The daemon writes its pid file only after the prebuilt windows and
+  # the FIFO are ready, so a successful wait means commands can flow.
+  local waited=0
+  while (( waited < 100 )); do
+    popupd_is_live && return 0
+    sleep 0.05
+    waited=$((waited + 1))
+  done
+  echo "popupd failed to start (see $POPUPD_LOG)" >&2
+  return 1
+}
+
+popupd_stop() {
+  local pid waited
+  pid="$(popupd_pid || true)"
+  if [[ -n "$pid" ]]; then
+    kill "$pid" 2>/dev/null || true
+    # Wait for it to actually exit before returning — a caller that fires
+    # `daemon start` right after (e.g. build.sh's restart step) would
+    # otherwise race a still-shutting-down process for the FIFO/pid file.
+    waited=0
+    while kill -0 "$pid" 2>/dev/null && (( waited < 100 )); do
+      sleep 0.05
+      waited=$((waited + 1))
+    done
+  fi
+  rm -f "$POPUPD_PID_FILE"
+}
+
+popupd_status() {
+  if popupd_is_live; then
+    echo "running (pid $(popupd_pid))"
+  else
+    echo "stopped"
+    return 1
+  fi
+}
+
+# popupd holds the FIFO open O_RDWR, so this printf cannot block while
+# the pid check above says the daemon is alive.
+send() {
+  popupd_start
+  printf '%s\n' "$*" > "$POPUPD_FIFO"
+}
+
+# ---------------------------------------------------------------------------
+# sway bar helpers
+# ---------------------------------------------------------------------------
+
+resolve_swaysock() {
+  if [[ -n "${SWAYSOCK:-}" ]] && [[ -S "${SWAYSOCK:-}" ]]; then
+    printf '%s\n' "$SWAYSOCK"
+    return
+  fi
+  local latest
+  latest="$(ls -1t "$RUNTIME_DIR"/sway-ipc.*.sock 2>/dev/null | head -n 1 || true)"
+  if [[ -n "$latest" ]]; then
+    printf '%s\n' "$latest"
+  fi
+}
+
+swaymsg_run() {
+  local socket
+  socket="$(resolve_swaysock)"
+  if [[ -n "$socket" ]]; then
+    swaymsg -s "$socket" "$@" >/dev/null || true
+  else
+    swaymsg "$@" >/dev/null || true
+  fi
+}
+
+bar_show() {
+  swaymsg_run "bar $BAR_ID hidden_state show"
+}
+
+bar_hide() {
+  swaymsg_run "bar $BAR_ID hidden_state hide"
+}
+
+bar_toggle() {
+  local socket state
+  socket="$(resolve_swaysock)"
+  state="$(swaymsg ${socket:+-s "$socket"} -t get_bar_config "$BAR_ID" -r 2>/dev/null |
+    grep -o '"hidden_state": *"[a-z]*"' | grep -o '"[a-z]*"$' | tr -d '"' || true)"
+  if [[ "$state" == "show" ]]; then
+    bar_hide
+  else
+    bar_show
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# adjust: apply the hardware change here, then flash the popup
+# ---------------------------------------------------------------------------
+
+adjust_volume() {
+  case "$1" in
+    up) wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+ || true ;;
+    down) wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%- || true ;;
+    mute) wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle || true ;;
+    *) usage ;;
+  esac
+  send flash volume
+}
+
+adjust_brightness() {
+  case "$1" in
+    up) brightnessctl set 5%+ >/dev/null 2>&1 || true ;;
+    down) brightnessctl set 5%- >/dev/null 2>&1 || true ;;
+    *) usage ;;
+  esac
+  send flash brightness
+}
+
+main() {
+  local cmd="${1:-}"
+  case "$cmd" in
+    tool)
+      send tool
+      ;;
+    open|toggle|close)
+      local popup="${2:-}"
+      valid_popup "$popup" || usage
+      send "$cmd" "$popup"
+      ;;
+    adjust)
+      case "${2:-}" in
+        volume) adjust_volume "${3:-}" ;;
+        brightness) adjust_brightness "${3:-}" ;;
+        *) usage ;;
+      esac
+      ;;
+    close-all)
+      send close-all
+      ;;
+    warm)
+      # Pre-spawn the daemon (prebuilds launcher/volume/brightness). Idempotent
+      # and safe from sway's exec_always on reload.
+      popupd_start
+      ;;
+    bar)
+      case "${2:-}" in
+        show) bar_show ;;
+        hide) bar_hide ;;
+        toggle) bar_toggle ;;
+        *) usage ;;
+      esac
+      ;;
+    desktop-picker|desktop-release|desktop-cancel)
+      send "$cmd"
+      ;;
+    # One verb for every digit of the chord: the first picks a desktop,
+    # the next picks a tab inside it. popupd owns which stage it is on.
+    desktop-key|desktop-select|desktop-tab)   # -select/-tab: older configs
+      [[ "${2:-}" =~ ^([1-9]|10)$ ]] || usage
+      send desktop-key "$2"
+      ;;
+    daemon|launcher-daemon|codex)  # compat aliases for older deployed configs
+      case "${2:-}" in
+        start) popupd_start ;;
+        stop) popupd_stop ;;
+        restart)
+          popupd_stop
+          popupd_start
+          ;;
+        status) popupd_status ;;
+        *) usage ;;
+      esac
+      ;;
+    *)
+      usage
+      ;;
+  esac
+}
+
+main "$@"

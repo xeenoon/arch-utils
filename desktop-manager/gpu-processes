@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Feature-test launcher for the GPU-rendered processes popup.
+# Builds the library if needed, then runs the popup (Escape closes it).
+set -euo pipefail
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+[ -f "$DIR/gpu/libpopupgpu.so" ] || make -s -C "$DIR/gpu"
+exec python3 "$DIR/gpu/gpu_processes.py" "$@"

@@ -1,0 +1,262 @@
+[
+  {
+    "id": "mainbar",
+    "ipc": true,
+    "layer": "top",
+    "position": "top",
+    "exclusive": false,
+    "passthrough": false,
+    "height": 36,
+    "spacing": 0,
+    "modules-left": [
+      "custom/ws1",
+      "custom/ws2",
+      "custom/ws3",
+      "custom/ws4",
+      "custom/ws5",
+      "custom/ws6",
+      "custom/ws7",
+      "custom/ws8",
+      "custom/ws9",
+      "custom/ws10",
+      "custom/add-workspace"
+    ],
+    "modules-center": [
+      "custom/focused-window"
+    ],
+    "modules-right": [
+      "custom/keepass",
+      "custom/processes",
+      "custom/sandbox",
+      "custom/bluetooth",
+      "custom/usb",
+      "custom/wifi",
+      "custom/volume",
+      "custom/battery",
+      "custom/power"
+    ],
+    "custom/add-workspace": {
+      "format": "+",
+      "on-click": "python3 __REPO_DIR__/new_workspace.py",
+      "tooltip": false
+    },
+    "custom/focused-window": {
+      "exec": "python3 __REPO_DIR__/focused_window_stream.py",
+      "max-length": 22,
+      "restart-interval": 3,
+      "tooltip": false,
+      "align": 0.5
+    },
+    "custom/sandbox": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-sandbox.json",
+      "exec-if": "test \"$(id -un)\" != sandbox",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "__REPO_DIR__/popupctl toggle sandbox",
+      "tooltip": true,
+      "tooltip-format": "Sandboxes"
+    },
+    "custom/battery": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-battery.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "__REPO_DIR__/popupctl toggle battery",
+      "tooltip": true,
+      "tooltip-format": "Battery · scroll to adjust brightness · right-click for brightness",
+      "on-scroll-up": "__REPO_DIR__/popupctl adjust brightness up",
+      "on-scroll-down": "__REPO_DIR__/popupctl adjust brightness down",
+      "smooth-scrolling-threshold": 1,
+      "on-click-right": "__REPO_DIR__/popupctl toggle brightness"
+    },
+    "custom/bluetooth": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-bluetooth.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "__REPO_DIR__/popupctl toggle bluetooth-gpu",
+      "tooltip": true,
+      "tooltip-format": "Bluetooth (GPU)"
+    },
+    "custom/wifi": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-wifi.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "__REPO_DIR__/popupctl toggle wifi",
+      "tooltip": true,
+      "tooltip-format": "WiFi"
+    },
+    "custom/volume": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-volume.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "__REPO_DIR__/popupctl toggle volume",
+      "tooltip": true,
+      "tooltip-format": "Sound · scroll to adjust volume · middle-click to mute",
+      "on-scroll-up": "__REPO_DIR__/popupctl adjust volume up",
+      "on-scroll-down": "__REPO_DIR__/popupctl adjust volume down",
+      "smooth-scrolling-threshold": 1,
+      "on-click-middle": "__REPO_DIR__/popupctl adjust volume mute"
+    },
+    "custom/power": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-power.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "__REPO_DIR__/popupctl toggle power",
+      "tooltip": true,
+      "tooltip-format": "Power"
+    },
+    "custom/keepass": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-keepass.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "__REPO_DIR__/popupctl toggle keepass",
+      "tooltip": true,
+      "tooltip-format": "KeePass"
+    },
+    "custom/processes": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-processes.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "__REPO_DIR__/popupctl toggle processes-gpu",
+      "tooltip": true,
+      "tooltip-format": "Processes (GPU)"
+    },
+    "custom/usb": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-usb.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "__REPO_DIR__/popupctl toggle usb",
+      "tooltip": true,
+      "tooltip-format": "USB devices"
+    },
+    "width": 860,
+    "fixed-center": true,
+    "custom/ws1": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-ws1.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "python3 __REPO_DIR__/desktop_workspace.py switch 1",
+      "tooltip": false
+    },
+    "custom/ws2": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-ws2.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "python3 __REPO_DIR__/desktop_workspace.py switch 2",
+      "tooltip": false
+    },
+    "custom/ws3": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-ws3.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "python3 __REPO_DIR__/desktop_workspace.py switch 3",
+      "tooltip": false
+    },
+    "custom/ws4": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-ws4.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "python3 __REPO_DIR__/desktop_workspace.py switch 4",
+      "tooltip": false
+    },
+    "custom/ws5": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-ws5.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "python3 __REPO_DIR__/desktop_workspace.py switch 5",
+      "tooltip": false
+    },
+    "custom/ws6": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-ws6.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "python3 __REPO_DIR__/desktop_workspace.py switch 6",
+      "tooltip": false
+    },
+    "custom/ws7": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-ws7.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "python3 __REPO_DIR__/desktop_workspace.py switch 7",
+      "tooltip": false
+    },
+    "custom/ws8": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-ws8.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "python3 __REPO_DIR__/desktop_workspace.py switch 8",
+      "tooltip": false
+    },
+    "custom/ws9": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-ws9.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "python3 __REPO_DIR__/desktop_workspace.py switch 9",
+      "tooltip": false
+    },
+    "custom/ws10": {
+      "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-ws10.json",
+      "return-type": "json",
+      "interval": "once",
+      "signal": 9,
+      "format": "{}",
+      "on-click": "python3 __REPO_DIR__/desktop_workspace.py switch 10",
+      "tooltip": false
+    }
+  },
+  {
+    "id": "bottombar",
+    "name": "bottombar",
+    "ipc": true,
+    "layer": "overlay",
+    "position": "bottom",
+    "exclusive": false,
+    "passthrough": false,
+    "height": 30,
+    "spacing": 0,
+    "modules-left": [],
+    "modules-center": [],
+    "modules-right": [
+      "clock"
+    ],
+    "clock": {
+      "format": "{:%a, %d %b  <span foreground='#7f849c'>│</span>  <span foreground='#cdd6f4' weight='bold'>%H:%M</span>}",
+      "tooltip": false
+    }
+  }
+]

@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "wifi-popup Session Checkpoint",
+  "version": "1.3.0",
+  "description": "Encrypted local page, form, cookie and window reconstruction for wifi-popup.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAld03Uf6c1IjsStbCbSrEZPc5Yhafz5zoOlwcePGJs/KBzYM62BmMJjdudgPq2MRTekbwjHyYH8c04RZIIEzycNwD/3DvXwGjYcuU/HvzNYuq9KQJFD9V9MvYuGA7luuQbwqrUZweZWEhGS7tLxaf5aUmNWjrNoDIuhRxdYi2426xxXnrqfMZ7pTO6C1jkQ9ze7/EkxINuoEdDOdPDeV11ZcDL3sRNFyukbwy3f1xdfQOOPuYotJDuu2UzGv3y8tChzPc/ilNnS9Cn8xK9j6wdKqyIeGNI0UY0Gz/9TVJJVQQVJDVlbYKU9CbGcYmUnGvWxYGcNyWkJMYG1FkAgi/bQIDAQAB",
+  "incognito": "split",
+  "permissions": [
+    "cookies",
+    "nativeMessaging",
+    "pageCapture",
+    "scripting",
+    "storage",
+    "tabGroups",
+    "tabs",
+    "webNavigation"
+  ],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "service_worker.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content_checkpoint.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ],
+  "action": {
+    "default_title": "wifi-popup session checkpoint"
+  },
+  "minimum_chrome_version": "116"
+}
