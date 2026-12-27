@@ -57,6 +57,32 @@ class UserFilesTests(TestCase):
         settings.save_pins([])
         self.assertEqual(settings.load_pins(available), [])
 
+    @patch("control_center.apps.catalog")
+    def test_gallery_reuses_tiles_and_reflects_quick_app_removal(self, catalog):
+        from control_center.library import Library
+        from control_center.ui import Gtk
+
+        if not Gtk.init_check()[0]:
+            self.skipTest("GTK display required")
+        app = Mock()
+        app.get_display_name.return_value = "Sample"
+        app.get_description.return_value = ""
+        app.get_icon.return_value = None
+        key = "sample.desktop"
+        catalog.return_value = {key: app}
+        library = Library(Mock())
+        page = library.gallery()
+        self.addCleanup(page.destroy)
+        pin = library.pin_buttons[key]
+        pin.clicked()
+        self.assertTrue(pin.get_style_context().has_class("pinned"))
+        library.search.set_text("no match")
+        library.remove(key)
+        self.assertIs(library.gallery(), page)
+        self.assertEqual(library.search.get_text(), "")
+        self.assertEqual(library.matches, [key])
+        self.assertFalse(pin.get_style_context().has_class("pinned"))
+
     @patch("control_center.apps.launch")
     @patch("control_center.apps.catalog")
     def test_missing_pin_does_not_shift_shortcuts(self, catalog, launch):

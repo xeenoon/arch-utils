@@ -20,6 +20,8 @@ class Library:
         self.window = window
         self.apps = apps.catalog()
         self.pins = load_pins(self.apps)
+        self.gallery_page = None
+        self.pin_buttons = {}
 
     def launch(self, key):
         if key == "io.github.archutils.Desktop.desktop":
@@ -33,14 +35,17 @@ class Library:
 
     def change(self, pins):
         save_pins(pins)
+        changed = set(self.pins) ^ set(pins)
         self.pins = pins
+        for key in changed:
+            if key in self.pin_buttons:
+                self.style_pin(key, self.pin_buttons[key])
 
-    def toggle(self, key, pin):
+    def toggle(self, key):
         if key in self.pins:
             self.change([item for item in self.pins if item != key])
         else:
             self.change([*self.pins, key])
-        self.style_pin(key, pin)
         self.window.message(
             "Added to Quick apps" if key in self.pins else "Removed from Quick apps"
         )
@@ -78,11 +83,16 @@ class Library:
         pin = Gtk.Button(halign=Gtk.Align.END, valign=Gtk.Align.START)
         pin.get_style_context().add_class("star")
         self.style_pin(key, pin)
-        pin.connect("clicked", lambda _: self.toggle(key, pin))
+        self.pin_buttons[key] = pin
+        pin.connect("clicked", lambda _: self.toggle(key))
         tile.add_overlay(pin)
         return tile
 
     def gallery(self):
+        # Keep one grid for this window. Loading every icon again stalls navigation.
+        if self.gallery_page is not None:
+            self.search.set_text("")
+            return self.gallery_page
         page = box(True, 14)
         search = Gtk.SearchEntry(placeholder_text="Search installed apps")
         page.add(search)
@@ -120,6 +130,7 @@ class Library:
         search.connect("activate", lambda _: self.launch(self.matches[0]) if self.matches else None)
         filter_apps()
         self.search = search
+        self.gallery_page = page
         return page
 
     def move(self, key, offset):

@@ -1,13 +1,17 @@
-#!/usr/bin/env python3
-"""Regression coverage for launcher popup sizing."""
+"""Regression coverage for launcher processes and popup sizing."""
 
 from __future__ import annotations
 
-import unittest
 import subprocess
+import unittest
 from unittest.mock import patch
 
-from launcher_popup import DesktopApp, WrappingTextView, launch_desktop_app, set_scroller_content_height
+from launcher_popup import (
+    DesktopApp,
+    WrappingTextView,
+    launch_desktop_app,
+    set_scroller_content_height,
+)
 
 
 class LauncherProcessTests(unittest.TestCase):

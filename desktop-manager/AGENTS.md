@@ -18,7 +18,17 @@ These instructions cover the desktop-manager directory of arch-utils. Run the co
 - Use an isolated Sway session for output changes. Set both `I3SOCK` and `SWAYSOCK` to its socket and verify the Wayland display. Never rearrange a user's physical displays for testing.
 - Use `./build.sh --check-only` for validation. A normal build installs configs, touches systemd user units and restarts live services. Back up affected files and review rendered diffs before deployment.
 
-## Checks
+## Quality checks before shipping
+
+Double-check each change in two passes. First verify the implementation with focused tests and a diff review. Then exercise the affected workflow from the user's entry point in a running desktop. Tailor the checks to what changed and record any gaps.
+
+- **Smoothness.** Try first open, repeat open, rapid clicks, keyboard navigation, dismissal and reopening after a workspace or monitor change. Verify the intended page is visible, focused and responsive. Check for flicker, clipping, stale state, duplicate windows and lost edits.
+- **Integration.** Follow each affected path from Waybar and the keyboard through Sway to the visible result. Check both hidden and pinned bars, mixed display scales, saved preferences, reloads and recovery from a missing app or unavailable service. Verify personal overrides still work.
+- **Performance.** Compare the same workload before and after changes to frequently used paths. Separate cold startup from repeated interactions. Check latency, idle CPU, memory growth and leftover processes or callbacks. Keep expensive work off the GTK event loop. Reuse data only while it remains valid and test invalidation.
+- **Clean code and technical debt.** Read the complete diff again after tests. Keep responsibilities clear, share common behaviour and remove obsolete branches, duplicate logic, debug output and unused dependencies. Check formatting and lint in touched code. Fix regressions at the source and add a test that catches the original failure. Keep docs and examples in sync.
+- **Completion.** Rerun affected checks after the last edit. Report what passed, what failed, what was measured and what remains unverified. Compare existing failures against the base revision. Never weaken tests to get a green run. Identify any remaining debt, its impact and a concrete next step.
+
+## Validation commands
 
 - Run `./build.sh --check-only` and `python3 -m unittest discover -s tests -p 'test_control_center.py'`.
 - For the full suite, build the local GPU library with `make -C gpu`, then run `python3 -m pytest -q tests` with system PyGObject available. Compare unrelated failures against the base commit.
