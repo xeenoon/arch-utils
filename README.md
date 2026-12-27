@@ -37,6 +37,6 @@ shares the same look and can be opened from the keyboard or Waybar.
 | Git server | Forgejo, Podman, Python | Hosts local repositories and connects sandboxed agents to Git workflows. |
 
 The source is grouped into [`desktop-manager/`](desktop-manager/README.md),
-[`clipboard/`](clipboard/README.md),
+which includes the [clipboard popup](desktop-manager/clipboard/README.md),
 [`codex-sway-sandbox/`](codex-sway-sandbox/README.md), and
 [`git-server/`](git-server/README.md).

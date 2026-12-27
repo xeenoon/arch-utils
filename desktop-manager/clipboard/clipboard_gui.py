@@ -22,6 +22,7 @@ gi.require_version("Pango", "1.0")
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, GtkLayerShell, Pango  # noqa: E402
 
 import clipboard_popup  # noqa: E402
+from clipboard_links import GalleryItem, Link, load_links  # noqa: E402
 from clipboard_popup import (  # noqa: E402
     FOCUS_RESTORE_DELAY_MS,
     IMAGE_PREVIEW_MAX_HEIGHT,
@@ -36,7 +37,6 @@ from clipboard_popup import (  # noqa: E402
     HistoryStore,
     focused_window_info,
     format_timestamp,
-    is_terminal_app,
     log,
     socket_path,
     state_dir,
@@ -151,21 +151,409 @@ class EntryButton(Gtk.Button):
         self.on_delete(self.entry)
 
 
+GALLERY_COLUMNS = 3
+GALLERY_SPACING = 4
+TAB_BAR_HEIGHT = 26
+
+
+def _scroll_delta(adjustment: Gtk.Adjustment, event) -> float:
+    step = adjustment.get_step_increment() or 40.0
+    if event.direction == Gdk.ScrollDirection.SMOOTH:
+        return event.delta_y * step
+    if event.direction == Gdk.ScrollDirection.UP:
+        return -step
+    if event.direction == Gdk.ScrollDirection.DOWN:
+        return step
+    return 0.0
+
+
+def _hit(widget: Gtk.Widget, window: Gtk.Widget, x: float, y: float) -> bool:
+    coords = widget.translate_coordinates(window, 0, 0)
+    if coords is None:
+        return False
+    bx, by = coords
+    alloc = widget.get_allocation()
+    return bx <= x <= bx + alloc.width and by <= y <= by + alloc.height
+
+
+def _to_png(data: bytes) -> Optional[bytes]:
+    # Phone photos are JPEG/HEIF/WebP; the clipboard offers image/png, which
+    # is what every paste target understands. Runs on a worker thread.
+    try:
+        loader = GdkPixbuf.PixbufLoader()
+        loader.write(data)
+        loader.close()
+        pixbuf = loader.get_pixbuf()
+        if pixbuf is None:
+            return None
+        pixbuf = pixbuf.apply_embedded_orientation() or pixbuf
+        ok, png = pixbuf.save_to_bufferv("png", [], [])
+        return bytes(png) if ok else None
+    except GLib.GError as exc:
+        log(f"image decode failed: {exc}")
+        return None
+
+
+class HistoryView:
+    """One scrollable, paged, searchable list of ClipEntry boxes backed by a
+    HistoryStore. The Computer tab and every link's clipboard tab are one of
+    these, so they share all the incremental-refresh and paging behaviour."""
+
+    def __init__(self, title: str, store: HistoryStore, on_activate, empty_text) -> None:
+        self.title = title
+        self.store = store
+        self.on_activate = on_activate
+        # str or callable returning str (links show their connection status)
+        self.empty_text = empty_text
+        self.search_placeholder = "Search clipboard" if title == "Computer" else f"Search {title.lower()} clipboard"
+        self.built_version = -1
+        self.entry_buttons: list[EntryButton] = []
+        self.page = 0
+        self.search_term = ""
+
+        self.scroller = Gtk.ScrolledWindow()
+        self.scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.scroller.set_propagate_natural_height(False)
+        self.scroller.set_min_content_height(0)
+        self.scroller.set_max_content_height(POPUP_DEFAULT_HEIGHT - 44)
+
+        # The scroller holds entries, the empty-state label, and the page bar.
+        # Only list_box is rebuilt when history changes; the page bar lives at
+        # the bottom so it is reached by scrolling past the last entry.
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        content.pack_start(self.list_box, False, False, 0)
+
+        self.empty_label = Gtk.Label(xalign=0.5, yalign=0.5)
+        self.empty_label.get_style_context().add_class("empty-state")
+        self.empty_label.set_line_wrap(True)
+        self.empty_label.set_justify(Gtk.Justification.CENTER)
+        self.empty_label.set_margin_top(48)
+        self.empty_label.set_margin_bottom(48)
+        content.pack_start(self.empty_label, True, True, 0)
+
+        self.page_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        self.prev_button = Gtk.Button(label="‹ Prev")
+        self.prev_button.get_style_context().add_class("page-button")
+        self.prev_button.connect("clicked", lambda *_: self.change_page(-1))
+        self.page_label = Gtk.Label()
+        self.page_label.get_style_context().add_class("entry-meta")
+        self.next_button = Gtk.Button(label="Next ›")
+        self.next_button.get_style_context().add_class("page-button")
+        self.next_button.connect("clicked", lambda *_: self.change_page(1))
+        self.page_bar.pack_start(self.prev_button, True, True, 0)
+        self.page_bar.set_center_widget(self.page_label)
+        self.page_bar.pack_end(self.next_button, True, True, 0)
+        content.pack_end(self.page_bar, False, False, 0)
+
+        self.scroller.add(content)
+        self.widget = self.scroller
+
+    def refresh(self) -> None:
+        # Widgets are keyed by entry_id and reused across history versions:
+        # a copy inserts one new widget, a delete removes one, everything else
+        # (image previews included) is untouched. A full rebuild costs ~300ms
+        # on a 200-entry history, which is exactly the "first open after a
+        # copy" lag if paid in the show path. Searching never rebuilds, it
+        # only toggles visibility.
+        if self.built_version == self.store.version:
+            for button in self.entry_buttons:
+                button.refresh_meta()
+            self.apply_filter()
+            return
+
+        started = time.monotonic()
+        existing = {button.entry.entry_id: button for button in self.entry_buttons}
+        entries = self.store.all()
+        wanted = {entry.entry_id for entry in entries}
+
+        for entry_id, button in existing.items():
+            if entry_id not in wanted:
+                self.list_box.remove(button)
+
+        created = 0
+        buttons = []
+        for index, entry in enumerate(entries):
+            button = existing.get(entry.entry_id)
+            if button is None:
+                button = EntryButton(entry, self.store, self._activate, self._delete)
+                self.list_box.pack_start(button, False, False, 0)
+                created += 1
+            else:
+                button.refresh_meta()
+            self.list_box.reorder_child(button, index)
+            buttons.append(button)
+
+        self.entry_buttons = buttons
+        self.list_box.show_all()
+        self.built_version = self.store.version
+        log(
+            f"refreshed {self.title} {len(buttons)} entries ({created} new) "
+            f"in {(time.monotonic() - started) * 1000:.1f}ms"
+        )
+        self.apply_filter()
+
+    def set_search(self, term: str) -> None:
+        self.search_term = term
+        self.page = 0
+        self.apply_filter()
+        self.scroller.get_vadjustment().set_value(0)
+
+    def apply_filter(self) -> None:
+        # Pagination rides on the same visibility toggling as search: the
+        # filtered matches are windowed to PAGE_SIZE per page, so no widgets
+        # are ever rebuilt when paging or filtering.
+        started = time.monotonic()
+        term = self.search_term
+        matches = []
+        for button in self.entry_buttons:
+            if term:
+                match = button.entry.kind != "image" and term in button.search_text
+            else:
+                match = True
+            if match:
+                matches.append(button)
+
+        total_pages = max(1, -(-len(matches) // PAGE_SIZE))
+        self.page = max(0, min(self.page, total_pages - 1))
+        start = self.page * PAGE_SIZE
+        page_buttons = set(matches[start : start + PAGE_SIZE])
+        for button in self.entry_buttons:
+            visible = button in page_buttons
+            button.set_no_show_all(not visible)
+            button.set_visible(visible)
+
+        show_empty = not matches
+        if show_empty:
+            text = self.empty_text() if callable(self.empty_text) else self.empty_text
+            self.empty_label.set_text("No matches" if term else text)
+        self.empty_label.set_no_show_all(not show_empty)
+        self.empty_label.set_visible(show_empty)
+
+        show_bar = total_pages > 1
+        self.page_bar.set_no_show_all(not show_bar)
+        self.page_bar.set_visible(show_bar)
+        if show_bar:
+            self.page_bar.show_all()
+            self.page_label.set_text(f"Page {self.page + 1} / {total_pages}")
+            self.prev_button.set_sensitive(self.page > 0)
+            self.next_button.set_sensitive(self.page < total_pages - 1)
+        if term:
+            log(
+                f"filter {self.title} '{term}' matched {len(matches)} "
+                f"page {self.page + 1}/{total_pages} in {(time.monotonic() - started) * 1000:.2f}ms"
+            )
+
+    def change_page(self, delta: int) -> None:
+        self.page += delta
+        self.apply_filter()
+        self.scroller.get_vadjustment().set_value(0)
+        log(f"{self.title} page changed to {self.page + 1}")
+
+    def reset_page(self) -> None:
+        if self.page != 0:
+            self.page = 0
+            self.apply_filter()
+
+    def hit_test(self, window: Gtk.Widget, x: float, y: float) -> bool:
+        for button in self.entry_buttons:
+            if not button.get_visible() or not _hit(button, window, x, y):
+                continue
+            if button.delete_contains_point(window, x, y):
+                log("fallback click delete")
+                self._delete(button.entry)
+                return True
+            log("fallback click activation")
+            self._activate(button.entry)
+            return True
+        return False
+
+    def _activate(self, entry: ClipEntry) -> None:
+        self.on_activate(entry, self.store)
+
+    def _delete(self, entry: ClipEntry) -> None:
+        log(f"entry delete requested view={self.title} kind={entry.kind} sha={entry.sha256[:12]}")
+        if self.store.delete(entry.entry_id):
+            self.refresh()
+
+
+class GalleryButton(Gtk.Button):
+    def __init__(self, item: GalleryItem, size: int, on_activate) -> None:
+        super().__init__()
+        self.item = item
+        self.size = size
+        self.on_activate = on_activate
+        self.thumb_path: Optional[Path] = None
+        self.search_text = item.name.lower()
+        self.set_relief(Gtk.ReliefStyle.NONE)
+        self.set_tooltip_text(item.name)
+        self.get_style_context().add_class("gallery-button")
+        self.add_events(Gdk.EventMask.SCROLL_MASK | Gdk.EventMask.SMOOTH_SCROLL_MASK)
+        self.image = Gtk.Image()
+        self.image.set_size_request(size, size)
+        self.add(self.image)
+        self.connect("clicked", lambda *_: self.on_activate(self.item))
+        self.update(item)
+
+    def update(self, item: GalleryItem) -> None:
+        self.item = item
+        if item.thumb_path == self.thumb_path and self.thumb_path is not None:
+            return
+        self.thumb_path = item.thumb_path
+        pixbuf = None
+        if item.thumb_path is not None:
+            try:
+                pixbuf = self._square(GdkPixbuf.Pixbuf.new_from_file(str(item.thumb_path)))
+            except GLib.GError:
+                pixbuf = None
+        if pixbuf is None:
+            self.image.set_from_icon_name("image-x-generic-symbolic", Gtk.IconSize.DND)
+        else:
+            self.image.set_from_pixbuf(pixbuf)
+
+    def _square(self, pixbuf: GdkPixbuf.Pixbuf) -> GdkPixbuf.Pixbuf:
+        # Centre-crop to a square, like the phone's own gallery grid.
+        w, h = pixbuf.get_width(), pixbuf.get_height()
+        side = min(w, h)
+        cropped = pixbuf.new_subpixbuf((w - side) // 2, (h - side) // 2, side, side)
+        return cropped.scale_simple(self.size, self.size, GdkPixbuf.InterpType.BILINEAR)
+
+
+class GalleryView:
+    """Thumbnail grid of a link's photo gallery."""
+
+    def __init__(self, title: str, link: Link, on_activate) -> None:
+        self.title = title
+        self.link = link
+        self.on_activate = on_activate
+        self.search_placeholder = "Search photo names"
+        self.built_version = -1
+        self.buttons: dict[str, GalleryButton] = {}
+        self.order: list[str] = []
+        self.search_term = ""
+        inner = POPUP_WIDTH - 8 - 2  # frame padding + border
+        self.thumb_size = (inner - GALLERY_SPACING * (GALLERY_COLUMNS - 1)) // GALLERY_COLUMNS - 6
+
+        self.scroller = Gtk.ScrolledWindow()
+        self.scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.scroller.set_propagate_natural_height(False)
+        self.scroller.set_min_content_height(0)
+        self.scroller.set_max_content_height(POPUP_DEFAULT_HEIGHT - 44)
+
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.grid = Gtk.FlowBox()
+        self.grid.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.grid.set_homogeneous(True)
+        self.grid.set_min_children_per_line(GALLERY_COLUMNS)
+        self.grid.set_max_children_per_line(GALLERY_COLUMNS)
+        self.grid.set_row_spacing(GALLERY_SPACING)
+        self.grid.set_column_spacing(GALLERY_SPACING)
+        self.grid.set_valign(Gtk.Align.START)
+        self.grid.set_filter_func(self._filter)
+        content.pack_start(self.grid, False, False, 0)
+
+        self.empty_label = Gtk.Label(xalign=0.5, yalign=0.5)
+        self.empty_label.get_style_context().add_class("empty-state")
+        self.empty_label.set_line_wrap(True)
+        self.empty_label.set_justify(Gtk.Justification.CENTER)
+        self.empty_label.set_margin_top(48)
+        self.empty_label.set_margin_bottom(48)
+        content.pack_start(self.empty_label, True, True, 0)
+
+        self.scroller.add(content)
+        self.widget = self.scroller
+
+    def refresh(self) -> None:
+        if self.built_version == self.link.gallery_version:
+            self._update_empty()
+            return
+        started = time.monotonic()
+        items = self.link.gallery()
+        wanted = [item.media_id for item in items]
+        wanted_set = set(wanted)
+        for media_id in list(self.buttons):
+            if media_id not in wanted_set:
+                child = self.buttons.pop(media_id).get_parent()
+                self.grid.remove(child)
+        created = 0
+        for index, item in enumerate(items):
+            button = self.buttons.get(item.media_id)
+            if button is None:
+                button = GalleryButton(item, self.thumb_size, self._activate)
+                self.buttons[item.media_id] = button
+                self.grid.insert(button, index)
+                created += 1
+            else:
+                button.update(item)
+        if wanted != self.order:
+            # FlowBox has no reorder; re-insert children whose slot moved.
+            for index, media_id in enumerate(wanted):
+                child = self.buttons[media_id].get_parent()
+                if child.get_index() != index:
+                    self.grid.remove(child)
+                    self.grid.insert(child, index)
+        self.order = wanted
+        self.grid.show_all()
+        self.built_version = self.link.gallery_version
+        log(
+            f"refreshed {self.title} {len(items)} thumbs ({created} new) "
+            f"in {(time.monotonic() - started) * 1000:.1f}ms"
+        )
+        self._update_empty()
+
+    def _filter(self, child: Gtk.FlowBoxChild) -> bool:
+        if not self.search_term:
+            return True
+        button = child.get_child()
+        return isinstance(button, GalleryButton) and self.search_term in button.search_text
+
+    def _update_empty(self) -> None:
+        if self.search_term:
+            shown = sum(1 for b in self.buttons.values() if self.search_term in b.search_text)
+        else:
+            shown = len(self.buttons)
+        show_empty = shown == 0
+        if show_empty:
+            if self.search_term:
+                self.empty_label.set_text("No matches")
+            else:
+                self.empty_label.set_text(f"No photos from {self.link.name} yet\n({self.link.status})")
+        self.empty_label.set_no_show_all(not show_empty)
+        self.empty_label.set_visible(show_empty)
+
+    def set_search(self, term: str) -> None:
+        self.search_term = term
+        self.grid.invalidate_filter()
+        self._update_empty()
+        self.scroller.get_vadjustment().set_value(0)
+
+    def reset_page(self) -> None:
+        pass
+
+    def hit_test(self, window: Gtk.Widget, x: float, y: float) -> bool:
+        for button in self.buttons.values():
+            if button.get_mapped() and _hit(button, window, x, y):
+                log("fallback click gallery activation")
+                self._activate(button.item)
+                return True
+        return False
+
+    def _activate(self, item: GalleryItem) -> None:
+        self.on_activate(self.link, item)
+
+
 class PopupWindow(Gtk.Window):
-    def __init__(self, store: HistoryStore, backend: ClipboardBackend) -> None:
+    def __init__(self, store: HistoryStore, backend: ClipboardBackend, links: list[Link]) -> None:
         super().__init__(title="Clipboard")
         self.store = store
         self.backend = backend
-        self.search_term = ""
+        self.links = links
         self.logical_visible = False
         self.popup_width = POPUP_WIDTH
         self.popup_height = POPUP_DEFAULT_HEIGHT
         self.frame_pos: Optional[tuple[int, int]] = None
         self.awaiting_position = False
         self.target_window: Optional[tuple[int, str]] = None
-        self.built_version = -1
-        self.entry_buttons: list[EntryButton] = []
-        self.page = 0
         self._target_token = 0
         self._show_started = 0.0
         self._pending_first_frame = False
@@ -223,42 +611,47 @@ class PopupWindow(Gtk.Window):
         outer.get_style_context().add_class("window-shell")
         outer.set_size_request(POPUP_WIDTH, POPUP_DEFAULT_HEIGHT)
 
-        self.scroller = Gtk.ScrolledWindow()
-        self.scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        self.scroller.set_propagate_natural_height(False)
-        self.scroller.set_min_content_height(0)
-        self.scroller.set_max_content_height(POPUP_DEFAULT_HEIGHT - 44)
+        # One view per tab: the local history first, then each link's
+        # clipboard, then each link's gallery. Without links there is a single
+        # view and no tab bar, i.e. exactly the original popup.
+        self.views = [HistoryView("Computer", self.store, self._activate_entry, "No clipboard items")]
+        gallery_links = [link for link in self.links if link.has_gallery]
+        for link in self.links:
+            if link.store is not None:
+                self.views.append(
+                    HistoryView(
+                        link.name,
+                        link.store,
+                        self._activate_entry,
+                        lambda link=link: f"Nothing copied on {link.name} yet\n({link.status})",
+                    )
+                )
+        for link in gallery_links:
+            title = "Gallery" if len(gallery_links) == 1 else f"{link.name} Gallery"
+            self.views.append(GalleryView(title, link, self._activate_gallery_item))
+        self.active_index = 0
 
-        # The scroller holds entries, the empty-state label, and the page bar.
-        # Only list_box is rebuilt when history changes; the page bar lives at
-        # the bottom so it is reached by scrolling past the last entry.
-        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        self.list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        content.pack_start(self.list_box, False, False, 0)
+        self.stack = Gtk.Stack()
+        self.stack.set_transition_type(Gtk.StackTransitionType.NONE)
+        for index, view in enumerate(self.views):
+            self.stack.add_named(view.widget, str(index))
 
-        self.empty_label = Gtk.Label(xalign=0.5, yalign=0.5)
-        self.empty_label.get_style_context().add_class("empty-state")
-        self.empty_label.set_text("No clipboard items")
-        self.empty_label.set_margin_top(48)
-        self.empty_label.set_margin_bottom(48)
-        content.pack_start(self.empty_label, True, True, 0)
-
-        self.page_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
-        self.prev_button = Gtk.Button(label="‹ Prev")
-        self.prev_button.get_style_context().add_class("page-button")
-        self.prev_button.connect("clicked", lambda *_: self._change_page(-1))
-        self.page_label = Gtk.Label()
-        self.page_label.get_style_context().add_class("entry-meta")
-        self.next_button = Gtk.Button(label="Next ›")
-        self.next_button.get_style_context().add_class("page-button")
-        self.next_button.connect("clicked", lambda *_: self._change_page(1))
-        self.page_bar.pack_start(self.prev_button, True, True, 0)
-        self.page_bar.set_center_widget(self.page_label)
-        self.page_bar.pack_end(self.next_button, True, True, 0)
-        content.pack_end(self.page_bar, False, False, 0)
-
-        self.scroller.add(content)
-        outer.pack_start(self.scroller, True, True, 0)
+        self.tab_buttons: list[Gtk.Button] = []
+        self.tab_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        self.tab_bar.set_homogeneous(True)
+        self.tab_bar.set_size_request(-1, TAB_BAR_HEIGHT - 4)
+        for index, view in enumerate(self.views):
+            tab = Gtk.Button(label=view.title)
+            tab.set_focus_on_click(False)
+            tab.get_style_context().add_class("tab-button")
+            tab.connect("clicked", lambda _b, i=index: self.select_view(i))
+            self.tab_bar.pack_start(tab, True, True, 0)
+            self.tab_buttons.append(tab)
+        if len(self.views) > 1:
+            outer.pack_start(self.tab_bar, False, False, 0)
+        else:
+            self.tab_bar.set_no_show_all(True)
+        outer.pack_start(self.stack, True, True, 0)
 
         self.search = Gtk.SearchEntry()
         self.search.set_placeholder_text("Search clipboard")
@@ -266,8 +659,41 @@ class PopupWindow(Gtk.Window):
         self.search.connect("key-press-event", self._on_key_press)
         outer.pack_end(self.search, False, False, 0)
 
+        self._mark_active_tab()
         self.canvas.put(self.frame, -POPUP_WIDTH * 2, 0)
         return self.canvas
+
+    @property
+    def active_view(self):
+        return self.views[self.active_index]
+
+    @property
+    def scroller(self) -> Gtk.ScrolledWindow:
+        return self.active_view.scroller
+
+    def _mark_active_tab(self) -> None:
+        for index, tab in enumerate(self.tab_buttons):
+            context = tab.get_style_context()
+            if index == self.active_index:
+                context.add_class("tab-active")
+            else:
+                context.remove_class("tab-active")
+
+    def select_view(self, index: int) -> None:
+        index %= len(self.views)
+        if index == self.active_index:
+            return
+        self.active_index = index
+        view = self.active_view
+        view.refresh()
+        self.stack.set_visible_child_name(str(index))
+        self._mark_active_tab()
+        self.search.set_placeholder_text(view.search_placeholder)
+        term = self.search.get_text().strip().lower()
+        if term != view.search_term:
+            view.set_search(term)
+        log(f"tab selected {view.title}")
+        GLib.idle_add(self.search.grab_focus)
 
     def _install_css(self) -> None:
         css = b"""
@@ -312,6 +738,39 @@ class PopupWindow(Gtk.Window):
         .empty-state {
             color: #b3b3b3;
             font: 12px "Adwaita Sans";
+        }
+        .tab-button {
+            background: transparent;
+            border: 1px solid transparent;
+            border-radius: 6px;
+            color: #b3b3b3;
+            font: 11px "Adwaita Sans";
+            padding: 1px 4px;
+            min-height: 0;
+        }
+        .tab-button:hover {
+            background: #222222;
+            color: #f5f5f5;
+        }
+        .tab-button.tab-active {
+            background: #2b2b2b;
+            border-color: #3c3c3c;
+            color: #f5f5f5;
+        }
+        .gallery-button {
+            background: #222222;
+            border: 1px solid #363636;
+            border-radius: 6px;
+            padding: 2px;
+            min-height: 0;
+            min-width: 0;
+        }
+        .gallery-button:hover {
+            background: #2b2b2b;
+            border-color: #5a5a5a;
+        }
+        flowboxchild {
+            padding: 0;
         }
         .page-button {
             background: #222222;
@@ -432,6 +891,13 @@ class PopupWindow(Gtk.Window):
             log("popup escape")
             self.hide_popup("escape")
             return True
+        ctrl = event.state & Gdk.ModifierType.CONTROL_MASK
+        if ctrl and event.keyval in (Gdk.KEY_Tab, Gdk.KEY_Page_Down):
+            self.select_view(self.active_index + 1)
+            return True
+        if ctrl and event.keyval in (Gdk.KEY_ISO_Left_Tab, Gdk.KEY_Page_Up):
+            self.select_view(self.active_index - 1)
+            return True
         return False
 
     def _on_pointer_event(self, _widget, event):
@@ -445,14 +911,7 @@ class PopupWindow(Gtk.Window):
         # transparent overlay) still scroll it, so scrolling never depends
         # on which exact pixel the cursor sits on.
         adjustment = self.scroller.get_vadjustment()
-        step = adjustment.get_step_increment() or 40.0
-        delta = 0.0
-        if event.direction == Gdk.ScrollDirection.SMOOTH:
-            delta = event.delta_y * step
-        elif event.direction == Gdk.ScrollDirection.UP:
-            delta = -step
-        elif event.direction == Gdk.ScrollDirection.DOWN:
-            delta = step
+        delta = _scroll_delta(adjustment, event)
         if delta:
             adjustment.set_value(adjustment.get_value() + delta)
         return True
@@ -471,135 +930,64 @@ class PopupWindow(Gtk.Window):
         # Fallback activation: GTK can mis-route the first press on a freshly
         # realized widget tree, in which case the press bubbles up here
         # unhandled. Hit-test it against the entries so one click always works.
-        for button in self.entry_buttons:
-            if not button.get_visible():
-                continue
-            coords = button.translate_coordinates(self, 0, 0)
-            if coords is None:
-                continue
-            bx, by = coords
-            alloc = button.get_allocation()
-            if bx <= event.x_root <= bx + alloc.width and by <= event.y_root <= by + alloc.height:
-                if button.delete_contains_point(self, event.x_root, event.y_root):
-                    log("fallback click delete")
-                    self._delete_entry(button.entry)
-                    return True
-                log("fallback click activation")
-                self._activate_entry(button.entry)
+        for tab_index, tab in enumerate(self.tab_buttons):
+            if tab.get_mapped() and _hit(tab, self, event.x_root, event.y_root):
+                self.select_view(tab_index)
                 return True
-        return False
+        return self.active_view.hit_test(self, event.x_root, event.y_root)
 
     def _on_search_changed(self, *_args) -> None:
         # No debounce: filtering only flips visibility on already-built
         # widgets, so it is cheap enough to run on every keystroke.
-        self.search_term = self.search.get_text().strip().lower()
-        self.page = 0
-        self._apply_filter()
-        self.scroller.get_vadjustment().set_value(0)
+        self.active_view.set_search(self.search.get_text().strip().lower())
 
     def refresh(self) -> None:
-        # Widgets are keyed by entry_id and reused across history versions:
-        # a copy inserts one new widget, a delete removes one, everything else
-        # (image previews included) is untouched. A full rebuild costs ~300ms
-        # on a 200-entry history, which is exactly the "first open after a
-        # copy" lag if paid in the show path. Searching never rebuilds, it
-        # only toggles visibility.
-        if self.built_version == self.store.version:
-            for button in self.entry_buttons:
-                button.refresh_meta()
-            self._apply_filter()
-            return
+        self.active_view.refresh()
 
-        started = time.monotonic()
-        existing = {button.entry.entry_id: button for button in self.entry_buttons}
-        entries = self.store.all()
-        wanted = {entry.entry_id for entry in entries}
+    def refresh_all(self) -> None:
+        for view in self.views:
+            view.refresh()
 
-        for entry_id, button in existing.items():
-            if entry_id not in wanted:
-                self.list_box.remove(button)
-
-        created = 0
-        buttons = []
-        for index, entry in enumerate(entries):
-            button = existing.get(entry.entry_id)
-            if button is None:
-                button = EntryButton(entry, self.store, self._activate_entry, self._delete_entry)
-                self.list_box.pack_start(button, False, False, 0)
-                created += 1
+    def on_link_changed(self, link: Link, what: str) -> bool:
+        # Paid while hidden too, so opening a tab never builds widgets.
+        for view in self.views:
+            if isinstance(view, GalleryView):
+                affected = view.link is link and what in ("gallery", "status")
             else:
-                button.refresh_meta()
-            self.list_box.reorder_child(button, index)
-            buttons.append(button)
+                affected = link.store is not None and view.store is link.store
+            if affected:
+                view.refresh()
+        return False
 
-        self.entry_buttons = buttons
-        self.list_box.show_all()
-        self.built_version = self.store.version
-        log(
-            f"refreshed {len(buttons)} entries ({created} new) "
-            f"in {(time.monotonic() - started) * 1000:.1f}ms"
-        )
-        self._apply_filter()
-
-    def _apply_filter(self) -> None:
-        # Pagination rides on the same visibility toggling as search: the
-        # filtered matches are windowed to PAGE_SIZE per page, so no widgets
-        # are ever rebuilt when paging or filtering.
-        started = time.monotonic()
-        term = self.search_term
-        matches = []
-        for button in self.entry_buttons:
-            if term:
-                match = button.entry.kind != "image" and term in button.search_text
-            else:
-                match = True
-            if match:
-                matches.append(button)
-
-        total_pages = max(1, -(-len(matches) // PAGE_SIZE))
-        self.page = max(0, min(self.page, total_pages - 1))
-        start = self.page * PAGE_SIZE
-        page_buttons = set(matches[start : start + PAGE_SIZE])
-        for button in self.entry_buttons:
-            visible = button in page_buttons
-            button.set_no_show_all(not visible)
-            button.set_visible(visible)
-
-        show_empty = not matches
-        self.empty_label.set_no_show_all(not show_empty)
-        self.empty_label.set_visible(show_empty)
-
-        show_bar = total_pages > 1
-        self.page_bar.set_no_show_all(not show_bar)
-        self.page_bar.set_visible(show_bar)
-        if show_bar:
-            self.page_bar.show_all()
-            self.page_label.set_text(f"Page {self.page + 1} / {total_pages}")
-            self.prev_button.set_sensitive(self.page > 0)
-            self.next_button.set_sensitive(self.page < total_pages - 1)
-        if term:
-            log(
-                f"filter '{term}' matched {len(matches)} "
-                f"page {self.page + 1}/{total_pages} in {(time.monotonic() - started) * 1000:.2f}ms"
-            )
-
-    def _change_page(self, delta: int) -> None:
-        self.page += delta
-        self._apply_filter()
-        self.scroller.get_vadjustment().set_value(0)
-        log(f"page changed to {self.page + 1}")
-
-    def _activate_entry(self, entry: ClipEntry) -> None:
+    def _activate_entry(self, entry: ClipEntry, store: HistoryStore) -> None:
         log(f"entry activated kind={entry.kind} sha={entry.sha256[:12]}")
-        self.backend.restore(entry, self.store)
+        self.backend.restore(entry, store)
         target = self.target_window
         self.hide_popup("entry activated")
         GLib.timeout_add(FOCUS_RESTORE_DELAY_MS, self._paste_into_target, entry.kind, target)
 
-    def _delete_entry(self, entry: ClipEntry) -> None:
-        log(f"entry delete requested kind={entry.kind} sha={entry.sha256[:12]}")
-        if self.store.delete(entry.entry_id):
-            self.refresh()
+    def _activate_gallery_item(self, link: Link, item: GalleryItem) -> None:
+        # The full photo has to come over from the device first (a few MB,
+        # seconds over Wi-Fi), so close now and paste once it has landed.
+        log(f"gallery activated link={link.name} id={item.media_id} name={item.name}")
+        target = self.target_window
+        self.hide_popup("gallery activated")
+
+        def work() -> None:
+            started = time.monotonic()
+            data = link.fetch_gallery_image(item)
+            png = _to_png(data) if data else None
+            if png is None:
+                log(f"gallery fetch failed id={item.media_id}")
+                return
+            subprocess.run(["wl-copy", "--type", "image/png"], input=png, check=False)
+            log(
+                f"gallery image ready id={item.media_id} {len(data)}B -> {len(png)}B png "
+                f"in {(time.monotonic() - started) * 1000:.0f}ms"
+            )
+            GLib.idle_add(self._paste_into_target, "image", target)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _paste_into_target(self, kind: str, target: Optional[tuple[int, str]]) -> bool:
         con_id, app = target if target else (None, "")
@@ -629,9 +1017,12 @@ class PopupWindow(Gtk.Window):
         self.popup_width = width
         self.popup_height = height
         scroller_height = max(80, height - 44)
+        if len(self.views) > 1:
+            scroller_height = max(80, scroller_height - TAB_BAR_HEIGHT)
         self.frame.set_size_request(width, height)
-        self.scroller.set_max_content_height(scroller_height)
-        self.scroller.set_size_request(-1, scroller_height)
+        for view in self.views:
+            view.scroller.set_max_content_height(scroller_height)
+            view.scroller.set_size_request(-1, scroller_height)
 
         # A corner of the box sits exactly on the cursor: down-right of the
         # cursor by default, flipping left/up only when the box would not fit.
@@ -681,9 +1072,7 @@ class PopupWindow(Gtk.Window):
         self.awaiting_position = False
         self._pending_first_frame = False
         self._pending_placed_frame = False
-        if self.page != 0:
-            self.page = 0
-            self._apply_filter()
+        self.active_view.reset_page()
         visibility_path().write_text("hidden")
         log(f"popup hidden reason={reason}")
 
@@ -701,7 +1090,10 @@ class PopupWindow(Gtk.Window):
         ).start()
         if self.search.get_text():
             self.search.set_text("")
-        self.page = 0
+        # Every open starts on the Computer tab, like it starts on page 1.
+        if self.active_index != 0:
+            self.select_view(0)
+        self.active_view.reset_page()
         self.refresh()
         self.scroller.get_vadjustment().set_value(0)
         self.frame_pos = None
@@ -836,7 +1228,8 @@ class ClipboardApp:
     def __init__(self) -> None:
         self.store = HistoryStore(state_dir())
         self.backend = ClipboardBackend(Path(clipboard_popup.__file__).resolve())
-        self.window = PopupWindow(self.store, self.backend)
+        self.links = load_links(self._on_link_changed)
+        self.window = PopupWindow(self.store, self.backend, self.links)
         self.control = ControlServer(socket_path(), self._handle_command)
         self.watch_process: Optional[subprocess.Popen] = None
 
@@ -849,10 +1242,17 @@ class ClipboardApp:
         # Pre-build the entry widgets so the first open reuses a warm,
         # already-constructed tree just like every later open, then map once
         # invisibly to pay the first-map GTK costs up front.
-        GLib.idle_add(self.window.refresh)
+        GLib.idle_add(self.window.refresh_all)
         GLib.idle_add(self.window.warm_up)
+        for link in self.links:
+            log(f"starting link {link.name} ({link.config.get('type')})")
+            link.start()
         log("daemon entering gtk main")
         Gtk.main()
+
+    def _on_link_changed(self, link: Link, what: str) -> None:
+        # Called from link worker threads.
+        GLib.idle_add(self.window.on_link_changed, link, what)
 
     def _handle_command(self, command: str) -> bool:
         if command == "ping":

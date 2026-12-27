@@ -237,6 +237,7 @@ validate_sources() {
   if ((${#python_files[@]} > 0)); then
     PYTHONPYCACHEPREFIX="$pycache_prefix" python3 -m py_compile "${python_files[@]}"
   fi
+  PYTHONPYCACHEPREFIX="$pycache_prefix" python3 -m compileall -q clipboard
   if [[ -d chromium_session ]]; then
     PYTHONPYCACHEPREFIX="$pycache_prefix" python3 -m compileall -q chromium_session
   fi
