@@ -257,7 +257,7 @@ def clear_active() -> None:
 # Esc), and an inotify watch keeps the bar in sync with every path.
 # ---------------------------------------------------------------------------
 
-# Ten workspace slots plus the ytmcli indicator replace waybar's own
+# Ten local workspace slots replace Waybar's built-in
 # sway/workspaces module. waybar cannot filter that module to one band of
 # sway's numbering, nor relabel 11 as 1, so the bar is fed from here like
 # every other sensor: one module per local slot, hidden when unused.

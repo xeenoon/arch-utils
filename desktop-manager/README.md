@@ -72,12 +72,15 @@ hold-to-reveal behavior and popup actions are preserved.
 
 ## Python YouTube Music
 
-The music note at the left of Waybar launches the Python `ytmcli`
-GUI in its own workspace. Closing the window removes that workspace normally.
-By default the launcher looks for `~/repos/yt_music/bootstrap-yt-app`; set
-`YTMCLI_DIR` in the Sway environment when the checkout lives elsewhere. The
-volume popup's now-playing card intentionally reads only ytmcli's MPRIS player,
-not a YouTube Music PWA or another active player.
+The optional Python `ytmcli` player uses a dedicated workspace named
+`0:__ytmcli`. Waybar only shows numbered slots for the current desktop.
+The volume popup reads now-playing information from the `ytmcli` MPRIS player.
+
+With the player installed, run `swaymsg 'workspace 0:__ytmcli'` to select
+its workspace. The Sway listener launches or focuses the player. Closing
+the window removes the empty workspace once you leave it. The launcher
+looks for `~/repos/yt_music/bootstrap-yt-app` by default. Set `YTMCLI_DIR`
+in the Sway environment if your checkout lives elsewhere.
 
 ## Workspace overview ($mod+Tab)
 
