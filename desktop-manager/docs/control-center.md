@@ -48,4 +48,4 @@ Waybar shows **Phone** when KDE Connect is installed. For two devices, put each 
 - **Middle-click** to send the computer clipboard to that device. KDE Connect can also send copied text automatically to each paired device with clipboard sharing enabled. Turn off automatic sharing in the device’s clipboard plugin settings if you prefer manual transfers.
 - **Right-click** to open KDE Connect for pairing and plugin settings.
 
-For recent images and separate Android clipboard histories, use [Win+V device links](../clipboard/README.md#links-other-devices-clipboards-and-galleries). These use ADB independently of KDE Connect. Without ADB, use Android’s **Send Clipboard** action to send copied text to the computer.
+For recent images and separate Android clipboard histories, use [Win+V device links](../clipboard/README.md#links-other-devices-clipboards-and-galleries). Click a thumbnail to paste or drag it to drop the original photo. These tabs use ADB independently of KDE Connect. Without ADB, use Android’s **Send Clipboard** action to send copied text to the computer.

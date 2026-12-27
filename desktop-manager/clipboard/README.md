@@ -14,7 +14,7 @@ What it does:
 - supports search from a box anchored at the bottom (search results are paged the same way)
 - restores the chosen item to the clipboard on click
 - pastes immediately on click if `wtype` or `ydotool` is installed
-- targets a 50 ms open time from the keybind. the toggle client is a pure socket send, the daemon pre-builds the widget tree, and the overlay surface stays mapped (inert: no input region, no keyboard grab) so a show never pays a compositor map/configure round trip
+- targets a 50 ms open time from the keybind. The toggle client is a pure socket send, the daemon pre-builds the widget tree, and the overlay surface stays mapped (inert: no input region, no keyboard grab) so a show never pays a compositor map/configure round trip
 
 The Sway binding uses [toggle](toggle), a short Unix socket client. With OpenBSD netcat installed it sends the command directly. It falls back to the Python CLI if netcat or the daemon is missing.
 
@@ -29,7 +29,7 @@ On Linux Wayland, the Windows behavior you described is not available through on
 The simplest workable approach is:
 
 1. run a daemon that watches the clipboard
-2. bind `Super+V` in the compositor to `python3 ... toggle`
+2. bind `Super+V` in the compositor to the `clipboard/toggle` client
 3. on click, restore the clipboard and optionally inject `Ctrl+V` if an injector exists
 
 ## Run
@@ -122,14 +122,14 @@ device-specific is in code; links are declared in
 2. For cable-free access, enable **Wireless debugging** on a trusted Wi-Fi network. If required, use Android’s **Pair device with pairing code** and `adb pair HOST:PORT`. With `"wireless": true`, a disconnected link looks for the configured USB serial in Android’s TLS debug services and verifies the hardware serial before use. No fixed IP or legacy TCP port is required. Android may disable wireless debugging after a reboot or network change.
 3. Open **Win+V**. The first row contains Computer, Phone and Tablet histories. The second has each device’s gallery. **Ctrl+Tab** and **Ctrl+Shift+Tab** cycle through them. Clicking an item pastes into the previously focused app.
 
-The scrcpy control channel requests text once a second while connected. Android can restrict access while locked. The gallery checks MediaStore every minute, caches recent thumbnails and fetches the original on demand for PNG paste. For dragging files and videos, use the [Waybar buttons](../docs/control-center.md#phone-and-tablet-access).
+The scrcpy control channel requests text once a second while connected. Android can restrict access while locked. The gallery checks MediaStore every minute, caches recent thumbnails and fetches the original on demand for PNG paste. Drag a gallery thumbnail into an app that accepts files to transfer the original image without changing the clipboard. The transfer starts when you drag. A private temporary copy stays available for ten minutes to let the receiving app read it. For videos, other folders or larger transfers, use the [Waybar buttons](../docs/control-center.md#phone-and-tablet-access).
 
 Each link stores history and thumbnails under `~/.local/state/clipboard-popup/links/<name>/`. These can contain sensitive data and remain available offline. Keep unique names and serials for each device. Remove the corresponding cache before reusing a name for different hardware. Keep the link configuration and caches out of Git.
 
 ## Perf test
 
 `tests/perf_boot.py` proves the ≤50 ms boot budget. It spawns the exact
-command the sway binding executes (`sh -c "python3 … toggle"`), and measures
+command the Sway binding executes (`sh -c "…/clipboard/toggle"`), and measures
 until the daemon logs `popup frame-visible` — the frame painted at its final
 on-screen position. Each iteration first injects a real key event (like the
 physical mod+v press) because this machine powers the panel off after 10 s

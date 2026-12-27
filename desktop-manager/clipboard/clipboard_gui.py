@@ -39,6 +39,7 @@ from clipboard_popup import (
     text_preview,
     visibility_path,
 )
+from gallery_drag import GalleryDrag
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, GtkLayerShell, Pango
 
 
@@ -377,7 +378,7 @@ class HistoryView:
 
 
 class GalleryButton(Gtk.Button):
-    def __init__(self, item: GalleryItem, size: int, on_activate) -> None:
+    def __init__(self, item: GalleryItem, size: int, on_activate, link: Link) -> None:
         super().__init__()
         self.item = item
         self.size = size
@@ -392,7 +393,27 @@ class GalleryButton(Gtk.Button):
         self.image.set_size_request(size, size)
         self.add(self.image)
         self.connect("clicked", lambda *_: self.on_activate(self.item))
+        self.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, [], Gdk.DragAction.COPY)
+        self.drag_source_add_uri_targets()
+        self.connect("drag-begin", self._begin_drag, link)
+        self.connect("drag-data-get", self._provide_photo)
         self.update(item)
+
+    def _begin_drag(self, _widget, context, link):
+        context.photo = GalleryDrag(link, self.item)
+        pixbuf = self.image.get_pixbuf()
+        if pixbuf is not None:
+            Gtk.drag_set_icon_pixbuf(context, pixbuf, 8, 8)
+        self.get_toplevel().hide_popup("photo drag")
+
+    def _provide_photo(self, _widget, context, selection, _info, _timestamp):
+        uri = context.photo.get_uri()
+        if uri:
+            selection.set_uris([uri])
+        else:
+            subprocess.Popen(
+                ["notify-send", "Gallery", "Unable to fetch photo. Check the device connection."]
+            )
 
     def update(self, item: GalleryItem) -> None:
         self.item = item
@@ -478,7 +499,7 @@ class GalleryView:
         for index, item in enumerate(items):
             button = self.buttons.get(item.media_id)
             if button is None:
-                button = GalleryButton(item, self.thumb_size, self._activate)
+                button = GalleryButton(item, self.thumb_size, self._activate, self.link)
                 self.buttons[item.media_id] = button
                 self.grid.insert(button, index)
                 created += 1
