@@ -4,8 +4,13 @@ One repo for the full Sway desktop stack: the popup/waybar runtime, clipboard
 popup, Chromium/tmux session restore, and the live configs that glue them
 together.
 
+## Desktop controls
+
+Hold **Super** to reveal Waybar. Use **Apps** for the gallery, **★** for quick apps and the **gear** for settings. Right-click the gear to arrange monitors. **Super + I** opens settings directly. See [shortcuts, customisation and recovery](docs/control-center.md).
+
 ## What lives here
 
+- `control-center` and `control_center/`: independent GTK settings, app gallery, favourites and display controls.
 - `config/`: sway, waybar, dunst, swaylock, wofi, foot, tmux, battery-saver, and helper scripts.
 - `clipboard/`: the standalone clipboard popup daemon used by the sway bindings.
 - repo root: popup runtime, session restore code, Chromium native-host tooling, tests, and vendored `tmux-resurrect`.

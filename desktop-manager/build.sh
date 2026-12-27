@@ -51,7 +51,7 @@ done
 
 cd "$REPO_DIR"
 
-python_files=()
+python_files=(control-center control_center/*.py)
 for file in *.py; do
   [[ -f "$file" ]] || continue
   python_files+=("$file")
@@ -301,6 +301,8 @@ install_desktop() {
     rm -f "$SESSION_RESTORE_FLAG"
   fi
 
+  render_template "$REPO_DIR/config/apps/io.github.archutils.Desktop.desktop" \
+    "${XDG_DATA_HOME:-$HOME/.local/share}/applications/io.github.archutils.Desktop.desktop" 644
   render_template "$REPO_DIR/config/sway/config" "$HOME/.config/sway/config" 644
   install_plain "$REPO_DIR/config/sway/scripts/waybar-reveal.sh" "$HOME/.config/sway/scripts/waybar-reveal.sh" 755
   install_plain "$REPO_DIR/config/sway/scripts/sandbox-bindings.sh" "$HOME/.config/sway/scripts/sandbox-bindings.sh" 755

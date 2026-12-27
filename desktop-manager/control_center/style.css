@@ -1,0 +1,53 @@
+@define-color base #1e1e2e;
+@define-color panel #29293d;
+@define-color hover #37374e;
+@define-color text #e1e4fa;
+@define-color soft #adb2cf;
+@define-color accent #cba6f7;
+* { font-family: "Adwaita Sans", sans-serif; font-size: 14px; }
+window { background: @base; color: @text; }
+label { color: inherit; }
+.sidebar { background: #171724; padding: 24px 14px; min-width: 172px; }
+.branding { padding: 4px 12px 22px; color: @accent; }
+.brand { font-size: 19px; font-weight: 800; color: @text; }
+.body { padding: 26px 28px; }
+.heading { font-size: 26px; font-weight: 800; }
+.section { color: @accent; font-size: 11px; font-weight: 800; letter-spacing: 1.2px; margin: 6px 0 1px; }
+.muted, .footnote { color: @soft; font-size: 13px; }
+.footnote { padding-left: 12px; }
+button, entry { background: @panel; color: @text; border: none; border-radius: 10px;
+                padding: 10px 14px; box-shadow: none; text-shadow: none; }
+button:hover { background: @hover; }
+button:focus, entry:focus { box-shadow: inset 0 0 0 1px @accent; }
+button:disabled { opacity: 0.35; }
+button.nav { background: transparent; padding: 12px 14px; color: @soft; }
+button.nav:hover, button.close:hover { background: @panel; }
+button.selected, button.selected:hover { background: #38304f; color: @accent; font-weight: bold; }
+button.primary { background: @accent; color: @base; font-weight: bold; }
+button.primary:hover { background: #ddc6fc; }
+button.close { padding: 6px; background: transparent; }
+.row, .quick, .layout { background: @panel; border-radius: 10px; }
+.row { padding: 9px 16px; min-height: 26px; }
+.quick { padding: 4px; }
+.quick button { padding: 8px 12px; }
+.key, .number { background: @hover; border-radius: 7px; padding: 5px 9px; color: @soft; font-size: 12px; }
+.number { color: @accent; font-size: 17px; font-weight: bold; }
+.value { color: @accent; font-weight: bold; }
+viewport, flowbox, flowboxchild, scrolledwindow { background: transparent; border: none; padding: 0; }
+button.tile { padding: 23px 6px 14px; }
+button.tile label { font-size: 13px; }
+button.star { background: transparent; color: @soft; padding: 4px; min-width: 20px; min-height: 20px; }
+button.star:hover, button.pinned { color: #f9d591; }
+entry { padding: 8px 12px; }
+entry image { color: @soft; }
+scale { padding: 4px 8px; }
+scale trough, switch { background: #535370; border: none; }
+scale highlight, switch:checked { background: @accent; }
+scale slider, switch slider { background: @text; border: none; box-shadow: none; }
+switch:checked slider { background: @base; }
+.notice { color: #a6e3a1; font-weight: bold; }
+
+scale trough, scale highlight { min-height: 5px; border-radius: 3px; }
+scale slider { min-width: 16px; min-height: 16px; margin: -6px; }
+#error { color: #f38ba8; }
+button.nav { transition: none; }

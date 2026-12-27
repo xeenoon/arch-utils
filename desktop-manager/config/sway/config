@@ -49,6 +49,10 @@ output eDP-1 scale 1.5
 output HDMI-A-1 scale 1.0
 output * bg ~/.img/wallpapers/catppuccin_wallpaper_1.png fill
 
+# Layout and workspace assignments saved by nwg-displays.
+include ~/.config/sway/outputs
+include ~/.config/sway/workspaces
+
 ### Idle configuration
 #
 # Example:
@@ -75,6 +79,20 @@ input type:touchpad {
 
     # Kill focused window
     bindsym $mod+Shift+q kill
+
+    # Independent of popupd, so settings are available during popup recovery.
+    set $center __REPO_DIR__/control-center
+    bindsym --no-repeat $mod+i exec $center settings
+    bindsym --no-repeat $mod+Shift+g exec $center gallery
+    bindsym --no-repeat $mod+q exec $center quick
+    bindsym --no-repeat $mod+p exec $center displays
+    bindsym --no-repeat $mod+F1 exec $center --slot 1
+    bindsym --no-repeat $mod+F2 exec $center --slot 2
+    bindsym --no-repeat $mod+F3 exec $center --slot 3
+    bindsym --no-repeat $mod+F4 exec $center --slot 4
+    bindsym --no-repeat $mod+F5 exec $center --slot 5
+    bindsym --no-repeat $mod+F6 exec $center --slot 6
+    for_window [app_id="^io[.]github[.]archutils[.]Desktop$"] floating enable, move position center
 
     # Start your launcher
     bindsym $mod+d exec $menu
@@ -298,3 +316,7 @@ bar {
     hidden_state hide
     modifier Mod4
 }
+
+# Keep personal shortcuts and settings outside the installed templates.
+include ~/.config/sway/local.conf
+exec_always $center restore

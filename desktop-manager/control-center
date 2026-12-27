@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+"""Sway and Waybar entry point. No GTK window or daemon at login."""
+
+import argparse
+import sys
+
+from control_center.settings import SETTINGS, SLOTS, Settings
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "page",
+        nargs="?",
+        default="settings",
+        choices=("settings", "gallery", "quick", "displays", "restore"),
+    )
+    parser.add_argument("--slot", type=int, choices=range(1, SLOTS + 1))
+    args = parser.parse_args()
+    if args.page == "restore":
+        if SETTINGS.is_file():
+            Settings.load().apply()
+        return 0
+    if args.slot:
+        from control_center.apps import launch_slot
+
+        if launch_slot(args.slot):
+            return 0
+        args.page = "quick"
+    from control_center.window import Center
+
+    return Center().run([sys.argv[0], args.page])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

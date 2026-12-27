@@ -9,6 +9,9 @@
     "height": 36,
     "spacing": 0,
     "modules-left": [
+      "custom/gallery",
+      "custom/quick",
+      "custom/settings",
       "custom/ws1",
       "custom/ws2",
       "custom/ws3",
@@ -35,6 +38,22 @@
       "custom/battery",
       "custom/power"
     ],
+    "custom/gallery": {
+      "format": "󰀻  Apps",
+      "on-click": "__REPO_DIR__/control-center gallery",
+      "tooltip-format": "App gallery · Win + Shift + G"
+    },
+    "custom/quick": {
+      "format": "★",
+      "on-click": "__REPO_DIR__/control-center quick",
+      "tooltip-format": "Quick apps · Win + Q"
+    },
+    "custom/settings": {
+      "format": "",
+      "on-click": "__REPO_DIR__/control-center settings",
+      "on-click-right": "__REPO_DIR__/control-center displays",
+      "tooltip-format": "Settings · Win + I\nRight-click for displays · Win + P"
+    },
     "custom/add-workspace": {
       "format": "+",
       "on-click": "python3 __REPO_DIR__/new_workspace.py",
