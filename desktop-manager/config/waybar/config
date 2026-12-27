@@ -28,6 +28,7 @@
       "custom/focused-window"
     ],
     "modules-right": [
+      "custom/phone",
       "custom/keepass",
       "custom/processes",
       "custom/sandbox",
@@ -38,6 +39,15 @@
       "custom/battery",
       "custom/power"
     ],
+    "custom/phone": {
+      "exec": "command -v kdeconnect-cli >/dev/null && echo '  Phone'",
+      "interval": "once",
+      "format": "{}",
+      "on-click": "__REPO_DIR__/control-center phone",
+      "on-click-middle": "__REPO_DIR__/control-center phone-clipboard",
+      "on-click-right": "kdeconnect-app",
+      "tooltip-format": "Open phone photos · Middle-click to send clipboard · Right-click for KDE Connect"
+    },
     "custom/gallery": {
       "format": "󰀻  Apps",
       "on-click": "__REPO_DIR__/control-center gallery",

@@ -37,3 +37,15 @@ To recover from a malformed preferences file, close the window and move the affe
 ## Development
 
 Run `./control-center settings`, `gallery`, `quick` or `displays` from the desktop-manager directory. The first request opens one GTK window. Subsequent requests switch pages in the same process. Use `./control-center --slot 1` to launch the first favourite directly. A normal desktop build installs the Desktop Settings application entry and renders both sets of bindings. Review the build options in the [README](../README.md) before deploying.
+
+## Phone access
+
+Waybar shows **Phone** when KDE Connect is installed. Pair the phone with the desktop in KDE Connect and keep both devices on the same network. Phone actions run on demand, outside the shared popup process.
+
+- **Click** to open the phone camera folder in Dolphin. Drag a photo or video from Dolphin into an app that accepts files. Keep the phone connected until the copy or upload finishes. If no camera folder is detected, browse from the mounted phone storage.
+- **Middle-click** to send the current computer clipboard to the selected phone. The KDE Connect clipboard plugin can also send automatically. Android may require tapping **Send Clipboard** on the phone for the reverse direction.
+- **Right-click** to open KDE Connect for pairing and plugin settings.
+
+For browsing, install the optional Arch packages `kdeconnect`, `sshfs` and `dolphin`. Enable **Filesystem access** for the computer in the Android app. Some versions let you grant just the DCIM and Pictures folders, while others require broader file access. If you prefer to keep storage private, use Android's Share menu to send individual items with KDE Connect instead.
+
+With multiple devices, put the desired device ID from `kdeconnect-cli -a` in `~/.config/desktop-manager/phone-id`. A configured phone must be paired and reachable. The shortcut never switches to a different phone if the chosen one disconnects.

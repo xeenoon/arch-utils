@@ -31,7 +31,7 @@ window#waybar.top > box {
   margin-top: 4px;
   padding: 0 7px;
 }
-#custom-gallery, #custom-quick, #custom-settings {
+#custom-gallery, #custom-quick, #custom-settings, #custom-phone {
   color: @text;
   margin: 3px 1px;
   padding: 0 7px;
@@ -41,7 +41,10 @@ window#waybar.top > box {
 #custom-gallery { color: @mauve; }
 #custom-quick { color: @peach; }
 #custom-settings { margin-right: 6px; }
-#custom-gallery:hover, #custom-quick:hover, #custom-settings:hover { background: @surface1; }
+#custom-phone { color: #94e2d5; }
+#custom-gallery:hover, #custom-quick:hover, #custom-settings:hover, #custom-phone:hover {
+  background: @surface1;
+}
 
 /* Workspace slots. waybar's own sway/workspaces module cannot be filtered
    to one desktop's band of sway numbering, nor relabel 11 as 1, so popupd
