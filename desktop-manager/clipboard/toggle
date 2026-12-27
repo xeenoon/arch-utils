@@ -1,0 +1,10 @@
+#!/bin/sh
+# Avoid interpreter startup on the common path. The Python client also
+# handles a missing daemon, nonstandard runtimes and hosts without nc.
+socket=${CLIPBOARD_POPUP_SOCK:-${XDG_RUNTIME_DIR:-}/clipboard-popup.sock}
+if [ -S "$socket" ] && command -v nc >/dev/null 2>&1; then
+    if printf 'toggle\n' | nc -U -w 1 "$socket" >/dev/null 2>&1; then
+        exit 0
+    fi
+fi
+exec python3 "${0%/*}/clipboard_popup.py" toggle

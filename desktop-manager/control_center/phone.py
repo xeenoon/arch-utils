@@ -9,7 +9,6 @@ from gi.repository import Gio, GLib
 
 from .settings import ROOT
 
-DEVICE_FILE = ROOT / "phone-id"
 SERVICE = "org.kde.kdeconnect"
 DAEMON = "/modules/kdeconnect"
 
@@ -31,16 +30,18 @@ def call(path, interface, method, args=None):
     return values[0] if values else None
 
 
-def select_phone():
+def select_device(kind):
+    preference = ROOT / f"{kind}-id"
     online = call(DAEMON, "daemon", "devices", GLib.Variant("(bb)", (True, True)))
-    if DEVICE_FILE.exists():
-        device = DEVICE_FILE.read_text().strip()
+    if preference.exists():
+        device = preference.read_text().strip()
         if device not in online:
-            raise RuntimeError("Your phone is offline. Open KDE Connect on the same Wi-Fi.")
+            raise RuntimeError(f"Your {kind} is offline. Open KDE Connect on the same Wi-Fi.")
         return device
-    if len(online) != 1:
-        raise RuntimeError("Connect one paired phone or set your preferred phone in phone-id.")
-    return online[0]
+    # Keep the single-phone setup convenient without ever selecting a pinned tablet.
+    if kind == "phone" and len(online) == 1 and not (ROOT / "tablet-id").exists():
+        return online[0]
+    raise RuntimeError(f"Set the KDE Connect ID for your {kind} in {preference}.")
 
 
 def camera_folder(mount, directories):
@@ -57,33 +58,39 @@ def camera_folder(mount, directories):
     return mount
 
 
-def gallery(device):
+def gallery(device, kind="phone"):
     def sftp(method):
         return call(f"{DAEMON}/devices/{device}/sftp", "device.sftp", method)
 
-    if not sftp("isMounted") and not sftp("mountAndWait"):
-        error = sftp("getMountError")
-        if "permission" in error.casefold():
-            raise RuntimeError("On the phone, open KDE Connect and allow Filesystem access.")
-        raise RuntimeError(error or "Could not mount the phone. Check KDE Connect and SSHFS.")
-    mount = Path(sftp("mountPoint"))
     # KDE Connect can report success before SSHFS is visible to the kernel.
-    # Wait only in this one-shot process, never in the desktop event loop.
-    deadline = time.monotonic() + 3
-    while not mount.is_mount():
-        if time.monotonic() >= deadline:
-            raise RuntimeError("The phone storage is disconnected. Try again.")
-        time.sleep(0.05)
-    return camera_folder(mount, sftp("getDirectories") or [mount])
+    # A stale mount after a network change can also fail during that window.
+    for attempt in range(2):
+        if not sftp("isMounted") and not sftp("mountAndWait"):
+            error = sftp("getMountError")
+            if "permission" in error.casefold():
+                raise RuntimeError(f"On the {kind}, open KDE Connect and allow Filesystem access.")
+            raise RuntimeError(error or f"Could not mount the {kind}. Check KDE Connect and SSHFS.")
+        mount = Path(sftp("mountPoint"))
+        deadline = time.monotonic() + 3
+        while not mount.is_mount():
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.05)
+        else:
+            return camera_folder(mount, sftp("getDirectories") or [mount])
+        if attempt or sftp("isMounted"):
+            break
+    raise RuntimeError(f"The {kind} storage is disconnected. Try again.")
 
 
 def run(action):
     try:
-        device = select_phone()
-        if action == "phone-clipboard":
+        kind, _, operation = action.partition("-")
+        device = select_device(kind)
+        if operation == "clipboard":
             call(f"{DAEMON}/devices/{device}/clipboard", "device.clipboard", "sendClipboard")
         else:
-            os.execlp("dolphin", "dolphin", "--new-window", str(gallery(device)))
+            os.execlp("dolphin", "dolphin", "--new-window", str(gallery(device, kind)))
     except (GLib.Error, OSError, RuntimeError) as error:
         subprocess.run(["notify-send", "--", "KDE Connect", str(error)], check=False, timeout=4)
         return 1

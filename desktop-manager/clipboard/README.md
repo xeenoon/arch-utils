@@ -14,7 +14,9 @@ What it does:
 - supports search from a box anchored at the bottom (search results are paged the same way)
 - restores the chosen item to the clipboard on click
 - pastes immediately on click if `wtype` or `ydotool` is installed
-- opens in under 50 ms from the keybind: the toggle client is a pure socket send, the daemon pre-builds the widget tree, and the overlay surface stays mapped (inert: no input region, no keyboard grab) so a show never pays a compositor map/configure round trip
+- targets a 50 ms open time from the keybind. the toggle client is a pure socket send, the daemon pre-builds the widget tree, and the overlay surface stays mapped (inert: no input region, no keyboard grab) so a show never pays a compositor map/configure round trip
+
+The Sway binding uses [toggle](toggle), a short Unix socket client. With OpenBSD netcat installed it sends the command directly. It falls back to the Python CLI if netcat or the daemon is missing.
 
 ## Why this shape
 
@@ -58,7 +60,7 @@ Add this to your Sway config:
 
 ```conf
 set $clipboard_popup /absolute/path/to/arch-utils/desktop-manager/clipboard/clipboard_popup.py
-bindsym $mod+v exec python3 $clipboard_popup toggle
+bindsym --no-repeat $mod+v exec /absolute/path/to/clipboard/toggle
 exec_always python3 $clipboard_popup daemon >/dev/null 2>&1
 ```
 
@@ -99,7 +101,16 @@ device-specific is in code; links are declared in
     {
       "name": "Phone",
       "type": "adb",
-      "serials": ["my-phone.example.net:5555", "USB_SERIAL"],
+      "serials": ["PHONE_USB_SERIAL"],
+      "wireless": true,
+      "clipboard": true,
+      "gallery": {"limit": 60}
+    },
+    {
+      "name": "Tablet",
+      "type": "adb",
+      "serials": ["TABLET_USB_SERIAL"],
+      "wireless": true,
       "clipboard": true,
       "gallery": {"limit": 60}
     }
@@ -107,31 +118,13 @@ device-specific is in code; links are declared in
 }
 ```
 
-With that file the popup shows `Computer | Phone | Gallery` tabs (Ctrl+Tab /
-Ctrl+Shift+Tab cycle them; every open starts on Computer). Without it the popup
-is unchanged. Each link gets its own history/thumbnail cache under
-`~/.local/state/clipboard-popup/links/<name>/`.
+1. Install `android-tools` and `scrcpy`. On each device, enable USB debugging and approve only a trusted computer. Replace the example serials with the USB entries from `adb devices -l`. Leave out any device you do not use. Restart the clipboard daemon or log in again after editing the file.
+2. For cable-free access, enable **Wireless debugging** on a trusted Wi-Fi network. If required, use Android’s **Pair device with pairing code** and `adb pair HOST:PORT`. With `"wireless": true`, a disconnected link looks for the configured USB serial in Android’s TLS debug services and verifies the hardware serial before use. No fixed IP or legacy TCP port is required. Android may disable wireless debugging after a reboot or network change.
+3. Open **Win+V**. The first row contains Computer, Phone and Tablet histories. The second has each device’s gallery. **Ctrl+Tab** and **Ctrl+Shift+Tab** cycle through them. Clicking an item pastes into the previously focused app.
 
-The `adb` link type tries each serial in order and uses the first authorized
-one, so listing the Tailscale address first and the USB serial second works
-both on Wi-Fi and plugged in.
+The scrcpy control channel requests text once a second while connected. Android can restrict access while locked. The gallery checks MediaStore every minute, caches recent thumbnails and fetches the original on demand for PNG paste. For dragging files and videos, use the [Waybar buttons](../docs/control-center.md#phone-and-tablet-access).
 
-- **Clipboard**: runs the installed `scrcpy-server` (from the `scrcpy`
-  package; version taken from `scrcpy --version`) in control-only mode (no
-  video/audio, nothing shown on the phone) and polls `GET_CLIPBOARD` once a
-  second. Android only lets the shell user read the clipboard while the phone
-  is **unlocked**, so copies show up the moment you copy, but nothing is read
-  while it is locked. Clicking a phone entry copies it locally and pastes.
-- **Gallery**: newest `limit` images from MediaStore; thumbnails come from
-  Android's own thumbnail cache (`content read …/thumbnail`, ~1s each, 4 in
-  parallel), refreshed every 60s. Clicking one pulls the full photo
-  (1–5s over Tailscale), converts it to PNG, copies and pastes it.
-
-ADB over Tailscale needs adbd listening on TCP. Plug the phone in once and run
-`adb tcpip 5555`. The setting **does not survive a phone reboot**: after one,
-plug it in and run that command again; the USB serial fallback keeps the link
-working in the meantime. Accept the phone's "Allow USB debugging" prompt with
-"Always allow" ticked.
+Each link stores history and thumbnails under `~/.local/state/clipboard-popup/links/<name>/`. These can contain sensitive data and remain available offline. Keep unique names and serials for each device. Remove the corresponding cache before reusing a name for different hardware. Keep the link configuration and caches out of Git.
 
 ## Perf test
 

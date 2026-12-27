@@ -29,6 +29,7 @@
     ],
     "modules-right": [
       "custom/phone",
+      "custom/tablet",
       "custom/keepass",
       "custom/processes",
       "custom/sandbox",
@@ -47,6 +48,15 @@
       "on-click-middle": "__REPO_DIR__/control-center phone-clipboard",
       "on-click-right": "kdeconnect-app",
       "tooltip-format": "Open phone photos · Middle-click to send clipboard · Right-click for KDE Connect"
+    },
+    "custom/tablet": {
+      "exec": "test -s \"${XDG_CONFIG_HOME:-$HOME/.config}/desktop-manager/tablet-id\" && command -v kdeconnect-cli >/dev/null && echo '  Tablet'",
+      "interval": "once",
+      "format": "{}",
+      "on-click": "__REPO_DIR__/control-center tablet",
+      "on-click-middle": "__REPO_DIR__/control-center tablet-clipboard",
+      "on-click-right": "kdeconnect-app",
+      "tooltip-format": "Open tablet photos · Middle-click to send clipboard · Right-click for KDE Connect"
     },
     "custom/gallery": {
       "format": "󰀻  Apps",

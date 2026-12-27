@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Remote clipboard/gallery sources ("links") for clipboard-popup.
 
 A link is any other device whose clipboard and/or photo gallery should show up
@@ -10,7 +9,8 @@ as extra tabs in the popup. Links are declared in
         {
           "name": "Phone",
           "type": "adb",
-          "serials": ["my-phone.tailnet.ts.net:5555", "USBSERIAL123"],
+          "serials": ["USBSERIAL123"],
+          "wireless": true,
           "clipboard": true,
           "gallery": {"limit": 60}
         }
@@ -37,12 +37,15 @@ import subprocess
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Optional
 
-from clipboard_popup import ClipEntry, HistoryStore, log, state_dir
+if __package__:
+    from .clipboard_popup import ClipEntry, HistoryStore, log, state_dir
+else:
+    from clipboard_popup import ClipEntry, HistoryStore, log, state_dir
 
 
 SCRCPY_SERVER_PATHS = (
@@ -55,6 +58,7 @@ GALLERY_REFRESH_SECONDS = 60.0
 GALLERY_DEFAULT_LIMIT = 60
 THUMB_WORKERS = 4
 RECONNECT_MAX_SECONDS = 30.0
+TLS_SERVICE = "_adb-tls-connect._tcp"
 
 # scrcpy control protocol (server/src/main/java/.../control/ControlMessage.java)
 SCRCPY_GET_CLIPBOARD = 8
@@ -65,6 +69,20 @@ SCRCPY_DEVICE_MSG_ACK_CLIPBOARD = 1
 def config_path() -> Path:
     base = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
     return base / "clipboard-popup" / "links.json"
+
+
+def wireless_services(listing: str, serials: list[str]):
+    """Only Android TLS debugging services for explicitly configured USB devices."""
+    for line in listing.splitlines():
+        fields = line.split()
+        if len(fields) != 3 or fields[1].rstrip(".") != TLS_SERVICE:
+            continue
+        name = fields[0]
+        if not re.fullmatch(r"adb-[A-Za-z0-9_.-]+-[A-Za-z0-9]+", name):
+            continue
+        serial = name[4:].rsplit("-", 1)[0]
+        if serial in serials:
+            yield f"{name}.{TLS_SERVICE}", serial
 
 
 def slugify(name: str) -> str:
@@ -78,7 +96,7 @@ class GalleryItem:
     name: str
     modified: int
     mime: str
-    thumb_path: Optional[Path] = None
+    thumb_path: Path | None = None
 
 
 class Link:
@@ -90,11 +108,12 @@ class Link:
         self.config = config
         self.on_change = on_change
         self.root = state_dir() / "links" / self.slug
+        self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.has_clipboard = bool(config.get("clipboard", True))
         gallery = config.get("gallery", False)
         self.has_gallery = bool(gallery)
         self.gallery_limit = int((gallery or {}).get("limit", GALLERY_DEFAULT_LIMIT)) if isinstance(gallery, dict) else GALLERY_DEFAULT_LIMIT
-        self.store: Optional[HistoryStore] = HistoryStore(self.root / "clipboard") if self.has_clipboard else None
+        self.store: HistoryStore | None = HistoryStore(self.root / "clipboard") if self.has_clipboard else None
         self.status = "not started"
         self.gallery_lock = threading.Lock()
         self.gallery_items: list[GalleryItem] = []
@@ -103,7 +122,7 @@ class Link:
     def start(self) -> None:
         raise NotImplementedError
 
-    def fetch_gallery_image(self, item: GalleryItem) -> Optional[bytes]:
+    def fetch_gallery_image(self, item: GalleryItem) -> bytes | None:
         raise NotImplementedError
 
     def gallery(self) -> list[GalleryItem]:
@@ -122,7 +141,7 @@ class AdbLink(Link):
         super().__init__(config, on_change)
         serials = config.get("serials") or ([config["serial"]] if config.get("serial") else [])
         self.serials: list[str] = [str(s) for s in serials]
-        self.serial: Optional[str] = None
+        self.serial: str | None = None
         self.serial_lock = threading.Lock()
         self.thumbs_dir = self.root / "thumbs"
         self.thumbs_dir.mkdir(parents=True, exist_ok=True)
@@ -130,31 +149,31 @@ class AdbLink(Link):
 
     # ---- device selection -------------------------------------------------
 
-    def _adb(self, *args: str, serial: Optional[str] = None, timeout: float = 20, binary: bool = False):
+    def _adb(self, *args: str, serial: str | None = None, timeout: float = 20, binary: bool = False):
         cmd = ["adb"]
         target = serial or self.serial
         if target:
             cmd += ["-s", target]
         cmd += list(args)
-        return subprocess.run(cmd, capture_output=True, text=not binary, timeout=timeout)
+        return subprocess.run(cmd, capture_output=True, check=False, text=not binary, timeout=timeout)
 
     def _device_state(self, serial: str) -> str:
         try:
-            proc = subprocess.run(["adb", "-s", serial, "get-state"], capture_output=True, text=True, timeout=5)
+            proc = subprocess.run(["adb", "-s", serial, "get-state"], capture_output=True, check=False, text=True, timeout=5)
         except subprocess.TimeoutExpired:
             return "timeout"
         if proc.stdout.strip():
             return proc.stdout.strip()
         return "unauthorized" if "unauthorized" in proc.stderr else "offline"
 
-    def _connect(self) -> Optional[str]:
+    def _connect(self) -> str | None:
         """Return the first configured serial that is an authorized device."""
         for serial in self.serials:
             if self._device_state(serial) == "device":
                 return serial
             if ":" in serial:
                 try:
-                    subprocess.run(["adb", "connect", serial], capture_output=True, timeout=10)
+                    subprocess.run(["adb", "connect", serial], capture_output=True, check=False, timeout=10)
                 except subprocess.TimeoutExpired:
                     continue
                 # adbd answers "unauthorized" for a moment after connect even
@@ -163,15 +182,35 @@ class AdbLink(Link):
                     if self._device_state(serial) == "device":
                         return serial
                     time.sleep(0.5)
+        if self.config.get("wireless") is True:
+            return self._connect_wireless()
         return None
 
-    def _ensure_serial(self) -> Optional[str]:
+    def _connect_wireless(self) -> str | None:
+        # Use the service name so ADB resolves Android's changing TLS port.
+        # Never trust an advertised name alone or open a legacy TCP listener.
+        try:
+            listing = subprocess.run(
+                ["adb", "mdns", "services"], capture_output=True, check=False, text=True, timeout=5
+            )
+            for service, expected in wireless_services(listing.stdout, self.serials):
+                if self._device_state(service) != "device":
+                    subprocess.run(["adb", "connect", service], capture_output=True, check=False, timeout=8)
+                identity = self._adb("shell", "getprop", "ro.serialno", serial=service, timeout=5)
+                if identity.returncode == 0 and identity.stdout.strip() == expected:
+                    return service
+        except subprocess.TimeoutExpired:
+            return None
+        return None
+
+    def _ensure_serial(self) -> str | None:
         with self.serial_lock:
             if self.serial and self._device_state(self.serial) == "device":
                 return self.serial
             self.serial = self._connect()
             if self.serial:
-                self._set_status(f"connected via {self.serial}")
+                transport = "Wi-Fi" if self.serial.endswith(TLS_SERVICE) else "ADB"
+                self._set_status(f"connected via {transport}")
             else:
                 self._set_status("not connected")
             return self.serial
@@ -193,14 +232,14 @@ class AdbLink(Link):
 
     # ---- clipboard (scrcpy-server control channel) ------------------------
 
-    def _server_jar(self) -> Optional[tuple[str, str]]:
+    def _server_jar(self) -> tuple[str, str] | None:
         jar = self.config.get("scrcpy_server") or next((p for p in SCRCPY_SERVER_PATHS if Path(p).exists()), None)
         if not jar or not shutil.which("scrcpy"):
             return None
         version = self.config.get("scrcpy_version")
         if not version:
             try:
-                out = subprocess.run(["scrcpy", "--version"], capture_output=True, text=True, timeout=5).stdout
+                out = subprocess.run(["scrcpy", "--version"], capture_output=True, check=False, text=True, timeout=5).stdout
             except subprocess.TimeoutExpired:
                 return None
             match = re.search(r"scrcpy\s+(\S+)", out)
@@ -215,7 +254,7 @@ class AdbLink(Link):
             try:
                 if self._run_clipboard_session():
                     backoff = 2.0
-            except Exception as exc:  # keep the thread alive no matter what
+            except (OSError, subprocess.SubprocessError, ValueError) as exc:
                 log(f"link {self.name}: clipboard session error {exc!r}")
             time.sleep(backoff)
             backoff = min(RECONNECT_MAX_SECONDS, backoff * 2)
@@ -278,7 +317,7 @@ class AdbLink(Link):
                 proc.kill()
             self._adb("forward", "--remove", f"tcp:{port}", serial=serial)
 
-    def _open_control_socket(self, port: int, proc: subprocess.Popen) -> Optional[socket.socket]:
+    def _open_control_socket(self, port: int, proc: subprocess.Popen) -> socket.socket | None:
         deadline = time.monotonic() + 15
         while time.monotonic() < deadline and proc.poll() is None:
             try:
@@ -349,7 +388,7 @@ class AdbLink(Link):
             sha256=digest,
         )
         if self.store is not None and self.store.add(entry):
-            log(f"link {self.name}: new clip sha={digest[:12]}")
+            log(f"link {self.name}: new clip")
             self.on_change(self, "clipboard")
 
     # ---- gallery (MediaStore over `content`) ------------------------------
@@ -362,7 +401,7 @@ class AdbLink(Link):
         # device has even been reached.
         try:
             data = json.loads(self._gallery_index_path().read_text())
-        except Exception:
+        except (OSError, ValueError):
             return
         items = []
         for row in data:
@@ -379,7 +418,7 @@ class AdbLink(Link):
         while True:
             try:
                 self._refresh_gallery()
-            except Exception as exc:
+            except (OSError, subprocess.SubprocessError, ValueError) as exc:
                 log(f"link {self.name}: gallery refresh error {exc!r}")
             time.sleep(GALLERY_REFRESH_SECONDS)
 
@@ -404,7 +443,7 @@ class AdbLink(Link):
             items.append(GalleryItem(media_id, name, int(modified) if modified.isdigit() else 0, mime))
         return items
 
-    def _fetch_thumb(self, serial: str, item: GalleryItem) -> Optional[Path]:
+    def _fetch_thumb(self, serial: str, item: GalleryItem) -> Path | None:
         target = self.thumbs_dir / f"{item.media_id}.jpg"
         if target.exists() and target.stat().st_size > 0:
             return target
@@ -445,10 +484,9 @@ class AdbLink(Link):
         # Each `content read` pays an app_process start on the phone (~1s), so
         # fetch a few in parallel and publish in small batches as they land.
         with ThreadPoolExecutor(max_workers=THUMB_WORKERS) as pool:
-            done = 0
-            for item, path in zip(missing, pool.map(lambda i: self._fetch_thumb(serial, i), missing)):
+            paths = pool.map(lambda item: self._fetch_thumb(serial, item), missing)
+            for done, (item, path) in enumerate(zip(missing, paths, strict=True), start=1):
                 item.thumb_path = path
-                done += 1
                 if done % THUMB_WORKERS == 0 or done == len(missing):
                     self._publish_gallery(items)
 
@@ -463,7 +501,7 @@ class AdbLink(Link):
             self.gallery_version += 1
         self.on_change(self, "gallery")
 
-    def fetch_gallery_image(self, item: GalleryItem) -> Optional[bytes]:
+    def fetch_gallery_image(self, item: GalleryItem) -> bytes | None:
         serial = self._ensure_serial()
         if not serial:
             return None
@@ -486,7 +524,7 @@ def load_links(on_change: Callable[[Link, str], None]) -> list[Link]:
         return []
     try:
         data = json.loads(path.read_text())
-    except Exception as exc:
+    except (OSError, ValueError) as exc:
         log(f"links config unreadable {path}: {exc!r}")
         return []
     links = []

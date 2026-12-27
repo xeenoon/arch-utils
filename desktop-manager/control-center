@@ -6,6 +6,8 @@ import sys
 
 from control_center.settings import SETTINGS, SLOTS, Settings
 
+DEVICE_ACTIONS = ("phone", "phone-clipboard", "tablet", "tablet-clipboard")
+
 
 def main():
     parser = argparse.ArgumentParser()
@@ -13,7 +15,7 @@ def main():
         "page",
         nargs="?",
         default="settings",
-        choices=("settings", "gallery", "quick", "displays", "restore", "phone", "phone-clipboard"),
+        choices=("settings", "gallery", "quick", "displays", "restore", *DEVICE_ACTIONS),
     )
     parser.add_argument("--slot", type=int, choices=range(1, SLOTS + 1))
     args = parser.parse_args()
@@ -21,7 +23,7 @@ def main():
         if SETTINGS.is_file():
             Settings.load().apply()
         return 0
-    if args.page in ("phone", "phone-clipboard"):
+    if args.page in DEVICE_ACTIONS:
         from control_center.phone import run
 
         return run(args.page)

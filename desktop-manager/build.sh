@@ -250,7 +250,7 @@ validate_sources() {
   if ((${#shell_files[@]} > 0)); then
     bash -n "${shell_files[@]}"
   fi
-  for wrapper in terminal-launch chromium_session/bin/*; do
+  for wrapper in clipboard/toggle terminal-launch chromium_session/bin/*; do
     [[ -f "$wrapper" ]] || continue
     bash -n "$wrapper"
   done

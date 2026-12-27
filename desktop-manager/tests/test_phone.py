@@ -12,29 +12,53 @@ from control_center import phone
 class PhoneTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
-        self.enterContext(patch.object(phone, "DEVICE_FILE", self.root / "phone-id"))
+        self.enterContext(patch.object(phone, "ROOT", self.root))
         self.call = self.enterContext(patch.object(phone, "call"))
 
     def test_selected_phone_never_falls_back_to_another_device(self):
-        phone.DEVICE_FILE.write_text("my_phone\n")
+        (self.root / "phone-id").write_text("my_phone\n")
         self.call.return_value = ["someone_else"]
         with self.assertRaisesRegex(RuntimeError, "offline"):
-            phone.select_phone()
+            phone.select_device("phone")
         self.assertEqual(self.call.call_args.args[-1].unpack(), (True, True))
 
     def test_ambiguous_selection_needs_explicit_preference(self):
         self.call.return_value = ["a", "b"]
         with self.assertRaises(RuntimeError):
-            phone.select_phone()
+            phone.select_device("phone")
 
     def test_clipboard_action_uses_only_the_selected_device(self):
-        phone.DEVICE_FILE.write_text("b\n")
+        (self.root / "phone-id").write_text("b\n")
         self.call.side_effect = [["a", "b"], None]
         self.assertEqual(phone.run("phone-clipboard"), 0)
         self.assertEqual(
             self.call.call_args.args,
             ("/modules/kdeconnect/devices/b/clipboard", "device.clipboard", "sendClipboard"),
         )
+
+    def test_missing_pins_cannot_cross_devices(self):
+        self.call.return_value = ["only"]
+        self.assertEqual(phone.select_device("phone"), "only")
+        with self.assertRaisesRegex(RuntimeError, "tablet-id"):
+            phone.select_device("tablet")
+        (self.root / "tablet-id").write_text("only")
+        with self.assertRaisesRegex(RuntimeError, "phone-id"):
+            phone.select_device("phone")
+
+    def test_tablet_clipboard_uses_the_tablet_even_when_both_are_online(self):
+        (self.root / "phone-id").write_text("a")
+        (self.root / "tablet-id").write_text("b")
+        self.call.side_effect = [["a", "b"], None]
+        self.assertEqual(phone.run("tablet-clipboard"), 0)
+        self.call.assert_called_with(
+            "/modules/kdeconnect/devices/b/clipboard", "device.clipboard", "sendClipboard"
+        )
+
+    def test_disconnected_tablet_does_not_open_the_phone(self):
+        (self.root / "tablet-id").write_text("b")
+        self.call.return_value = ["a"]
+        with self.assertRaisesRegex(RuntimeError, "tablet is offline"):
+            phone.select_device("tablet")
 
     def test_permissions_error_is_actionable(self):
         self.call.side_effect = [False, False, "Permissions missing: filesystem access"]
@@ -52,9 +76,15 @@ class PhoneTests(unittest.TestCase):
 
     @patch("control_center.phone.time.monotonic", side_effect=[0, 4])
     def test_disconnected_mount_does_not_open_an_empty_folder(self, _clock):
-        self.call.side_effect = [True, str(self.root)]
+        self.call.side_effect = [True, str(self.root), True]
         with self.assertRaisesRegex(RuntimeError, "disconnected"):
             phone.gallery("device")
+
+    @patch("control_center.phone.time.monotonic", side_effect=[0, 4, 5])
+    def test_retries_when_sshfs_drops_during_startup(self, _clock):
+        self.call.side_effect = [True, str(self.root), False, False, True, str(self.root), {}]
+        with patch.object(Path, "is_mount", side_effect=[False, True]):
+            self.assertEqual(phone.gallery("device", "tablet"), self.root)
 
     def test_camera_with_volume_or_folder_grant(self):
         volume = self.root / "storage/emulated/0"
@@ -73,8 +103,12 @@ class PhoneTests(unittest.TestCase):
     def test_waybar_clicks(self):
         config = Path(__file__).resolve().parents[1] / "config/waybar/config"
         bar = next(bar for bar in json.loads(config.read_text()) if bar["id"] == "mainbar")
-        self.assertIn("custom/phone", bar["modules-right"])
-        actions = bar["custom/phone"]
-        self.assertEqual(actions["on-click"], "__REPO_DIR__/control-center phone")
-        self.assertEqual(actions["on-click-middle"], "__REPO_DIR__/control-center phone-clipboard")
-        self.assertEqual(actions["on-click-right"], "kdeconnect-app")
+        for kind in ("phone", "tablet"):
+            self.assertIn(f"custom/{kind}", bar["modules-right"])
+            actions = bar[f"custom/{kind}"]
+            self.assertEqual(actions["on-click"], f"__REPO_DIR__/control-center {kind}")
+            self.assertEqual(
+                actions["on-click-middle"], f"__REPO_DIR__/control-center {kind}-clipboard"
+            )
+            self.assertEqual(actions["on-click-right"], "kdeconnect-app")
+        self.assertIn("tablet-id", bar["custom/tablet"]["exec"])

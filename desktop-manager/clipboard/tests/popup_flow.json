@@ -5,7 +5,7 @@
     {"do": "sleep", "seconds": 0.5},
     {"do": "exec", "cmd": "wl-copy 'flow payload B'"},
     {"do": "sleep", "seconds": 0.5},
-    {"do": "exec", "cmd": "python3 clipboard_popup.py toggle"},
+    {"do": "exec", "cmd": "./toggle"},
     {"do": "wait", "selector": "button:flow payload A", "app": "clipboard"},
     {"do": "wait", "focused": "text:Search", "app": "clipboard"},
     {"do": "invoke", "target": "button:flow payload A@1", "app": "clipboard"},
@@ -13,7 +13,7 @@
     {"do": "sleep", "seconds": 0.5},
     {"do": "exec", "cmd": "sh -c \"[ \\\"$(wl-paste --no-newline)\\\" = 'flow payload A' ] && wl-copy 'flow verified'\""},
     {"do": "sleep", "seconds": 0.5},
-    {"do": "exec", "cmd": "python3 clipboard_popup.py toggle"},
+    {"do": "exec", "cmd": "./toggle"},
     {"do": "wait", "selector": "button:flow verified", "app": "clipboard"},
     {"do": "key", "combo": "Escape"},
     {"do": "wait", "gone": "text:Search", "app": "clipboard"}

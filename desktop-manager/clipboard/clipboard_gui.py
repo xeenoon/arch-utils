@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """GTK side of clipboard-popup. Imported only by the daemon process so the
 toggle/capture CLI paths never pay the GTK import cost."""
 
@@ -8,7 +7,6 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Optional
 
 import cairo
 import gi
@@ -19,11 +17,9 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("GtkLayerShell", "0.1")
 gi.require_version("Pango", "1.0")
 
-from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, GtkLayerShell, Pango  # noqa: E402
-
-import clipboard_popup  # noqa: E402
-from clipboard_links import GalleryItem, Link, load_links  # noqa: E402
-from clipboard_popup import (  # noqa: E402
+import clipboard_popup
+from clipboard_links import GalleryItem, Link, load_links
+from clipboard_popup import (
     FOCUS_RESTORE_DELAY_MS,
     IMAGE_PREVIEW_MAX_HEIGHT,
     PAGE_SIZE,
@@ -43,6 +39,8 @@ from clipboard_popup import (  # noqa: E402
     text_preview,
     visibility_path,
 )
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, GtkLayerShell, Pango
+
 
 class EntryButton(Gtk.Button):
     def __init__(self, entry: ClipEntry, store: HistoryStore, on_activate, on_delete) -> None:
@@ -153,7 +151,8 @@ class EntryButton(Gtk.Button):
 
 GALLERY_COLUMNS = 3
 GALLERY_SPACING = 4
-TAB_BAR_HEIGHT = 26
+TAB_ROW_HEIGHT = 26
+TABS_PER_ROW = 3
 
 
 def _scroll_delta(adjustment: Gtk.Adjustment, event) -> float:
@@ -176,7 +175,7 @@ def _hit(widget: Gtk.Widget, window: Gtk.Widget, x: float, y: float) -> bool:
     return bx <= x <= bx + alloc.width and by <= y <= by + alloc.height
 
 
-def _to_png(data: bytes) -> Optional[bytes]:
+def _to_png(data: bytes) -> bytes | None:
     # Phone photos are JPEG/HEIF/WebP; the clipboard offers image/png, which
     # is what every paste target understands. Runs on a worker thread.
     try:
@@ -383,7 +382,7 @@ class GalleryButton(Gtk.Button):
         self.item = item
         self.size = size
         self.on_activate = on_activate
-        self.thumb_path: Optional[Path] = None
+        self.thumb_path: Path | None = None
         self.search_text = item.name.lower()
         self.set_relief(Gtk.ReliefStyle.NONE)
         self.set_tooltip_text(item.name)
@@ -551,9 +550,9 @@ class PopupWindow(Gtk.Window):
         self.logical_visible = False
         self.popup_width = POPUP_WIDTH
         self.popup_height = POPUP_DEFAULT_HEIGHT
-        self.frame_pos: Optional[tuple[int, int]] = None
+        self.frame_pos: tuple[int, int] | None = None
         self.awaiting_position = False
-        self.target_window: Optional[tuple[int, str]] = None
+        self.target_window: tuple[int, str] | None = None
         self._target_token = 0
         self._show_started = 0.0
         self._pending_first_frame = False
@@ -637,15 +636,20 @@ class PopupWindow(Gtk.Window):
             self.stack.add_named(view.widget, str(index))
 
         self.tab_buttons: list[Gtk.Button] = []
-        self.tab_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
-        self.tab_bar.set_homogeneous(True)
-        self.tab_bar.set_size_request(-1, TAB_BAR_HEIGHT - 4)
+        self.tab_bar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         for index, view in enumerate(self.views):
+            if index % TABS_PER_ROW == 0:
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+                row.set_homogeneous(True)
+                row.set_size_request(-1, TAB_ROW_HEIGHT - 4)
+                self.tab_bar.pack_start(row, False, False, 0)
             tab = Gtk.Button(label=view.title)
+            tab.get_child().set_ellipsize(Pango.EllipsizeMode.END)
+            tab.set_tooltip_text(view.title)
             tab.set_focus_on_click(False)
             tab.get_style_context().add_class("tab-button")
             tab.connect("clicked", lambda _b, i=index: self.select_view(i))
-            self.tab_bar.pack_start(tab, True, True, 0)
+            row.pack_start(tab, True, True, 0)
             self.tab_buttons.append(tab)
         if len(self.views) > 1:
             outer.pack_start(self.tab_bar, False, False, 0)
@@ -741,6 +745,8 @@ class PopupWindow(Gtk.Window):
         }
         .tab-button {
             background: transparent;
+            box-shadow: none;
+            text-shadow: none;
             border: 1px solid transparent;
             border-radius: 6px;
             color: #b3b3b3;
@@ -969,7 +975,7 @@ class PopupWindow(Gtk.Window):
     def _activate_gallery_item(self, link: Link, item: GalleryItem) -> None:
         # The full photo has to come over from the device first (a few MB,
         # seconds over Wi-Fi), so close now and paste once it has landed.
-        log(f"gallery activated link={link.name} id={item.media_id} name={item.name}")
+        log(f"gallery activated link={link.name}")
         target = self.target_window
         self.hide_popup("gallery activated")
 
@@ -989,7 +995,7 @@ class PopupWindow(Gtk.Window):
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _paste_into_target(self, kind: str, target: Optional[tuple[int, str]]) -> bool:
+    def _paste_into_target(self, kind: str, target: tuple[int, str] | None) -> bool:
         con_id, app = target if target else (None, "")
         if con_id is not None:
             subprocess.run(
@@ -1018,7 +1024,7 @@ class PopupWindow(Gtk.Window):
         self.popup_height = height
         scroller_height = max(80, height - 44)
         if len(self.views) > 1:
-            scroller_height = max(80, scroller_height - TAB_BAR_HEIGHT)
+            scroller_height = max(80, scroller_height - len(self.tab_bar.get_children()) * TAB_ROW_HEIGHT)
         self.frame.set_size_request(width, height)
         for view in self.views:
             view.scroller.set_max_content_height(scroller_height)
@@ -1231,7 +1237,7 @@ class ClipboardApp:
         self.links = load_links(self._on_link_changed)
         self.window = PopupWindow(self.store, self.backend, self.links)
         self.control = ControlServer(socket_path(), self._handle_command)
-        self.watch_process: Optional[subprocess.Popen] = None
+        self.watch_process: subprocess.Popen | None = None
 
     def start(self) -> None:
         log("daemon starting")

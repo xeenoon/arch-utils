@@ -31,7 +31,7 @@ window#waybar.top > box {
   margin-top: 4px;
   padding: 0 7px;
 }
-#custom-gallery, #custom-quick, #custom-settings, #custom-phone {
+#custom-gallery, #custom-quick, #custom-settings, #custom-phone, #custom-tablet {
   color: @text;
   margin: 3px 1px;
   padding: 0 7px;
@@ -41,8 +41,8 @@ window#waybar.top > box {
 #custom-gallery { color: @mauve; }
 #custom-quick { color: @peach; }
 #custom-settings { margin-right: 6px; }
-#custom-phone { color: #94e2d5; }
-#custom-gallery:hover, #custom-quick:hover, #custom-settings:hover, #custom-phone:hover {
+#custom-phone, #custom-tablet { color: #94e2d5; }
+#custom-gallery:hover, #custom-quick:hover, #custom-settings:hover, #custom-phone:hover, #custom-tablet:hover {
   background: @surface1;
 }
 
