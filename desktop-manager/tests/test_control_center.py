@@ -101,6 +101,30 @@ class UserFilesTests(TestCase):
             Settings().apply()
 
 
+class WindowActivationTests(TestCase):
+    @patch("control_center.window.sway")
+    @patch("control_center.window.Window")
+    def test_reopening_brings_existing_window_to_current_workspace(self, window, sway):
+        from control_center.window import Center
+
+        app, command = Mock(), Mock()
+        command.get_arguments.return_value = ["control-center", "gallery"]
+        app.get_active_window.return_value = None
+        Center.do_command_line(app, command)
+        sway.assert_not_called()
+
+        app.get_active_window.return_value = window.return_value
+        command.get_arguments.return_value = ["control-center", "settings"]
+        Center.do_command_line(app, command)
+        window.assert_called_once_with(app)
+        sway.assert_called_once()
+        selector, action = sway.call_args.args[0].split("] ", 1)
+        self.assertIn("archutils", selector)
+        self.assertIn("move container to workspace current", action)
+        self.assertTrue(action.endswith("focus"))
+        window.return_value.show_page.assert_called_with("settings")
+
+
 class IntegrationTests(TestCase):
     def test_routes_match_installed_controls(self):
         config = (ROOT / "config/sway/config").read_text()

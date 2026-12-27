@@ -10,6 +10,7 @@ from . import displays
 from .library import Library
 from .monitors import display_page
 from .preferences import Preferences
+from .settings import sway
 from .ui import Gdk, Gtk, box, button, icon, label
 
 PAGES = {
@@ -178,7 +179,16 @@ class Center(Gtk.Application):
 
     def do_command_line(self, command):
         page = command.get_arguments()[1]
-        window = self.get_active_window() or Window(self)
+        window = self.get_active_window()
+        if window is None:
+            window = Window(self)
+        else:
+            # GTK presents a reused surface on its original workspace. Bring
+            # only the control center to the workspace that requested it.
+            sway(
+                '[app_id="^io[.]github[.]archutils[.]Desktop$"] '
+                "move container to workspace current, move position center, focus"
+            )
         window.present()
         window.show_page(page)
         return 0
