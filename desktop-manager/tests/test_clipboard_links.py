@@ -59,3 +59,17 @@ adb-ABC-xyz _adb-tls-connect._tcp. 192.0.2.2:45678
         self.assertIsNone(self.link._connect())
         self.state.return_value = "device"
         self.assertEqual(self.link._connect(), "ABC")
+
+    def test_stale_service_does_not_hide_renamed_service_after_wifi_change(self):
+        self.listing.stdout += "adb-ABC-xyz (2)\t_adb-tls-connect._tcp\t192.0.2.2:40001\n"
+        self.run.side_effect = [
+            self.listing,
+            subprocess.TimeoutExpired("adb", 5),
+            Mock(),
+            Mock(stdout="ABC", returncode=0),
+        ]
+        self.assertEqual(self.link._connect(), "adb-ABC-xyz (2)._adb-tls-connect._tcp")
+
+    def test_service_suffix_cannot_change_the_device_identifier(self):
+        listing = "adb-ABC-xyz (other) _adb-tls-connect._tcp 192.0.2.1:40001"
+        self.assertEqual(list(links.wireless_services(listing, ["ABC"])), [])

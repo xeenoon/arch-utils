@@ -74,15 +74,14 @@ def config_path() -> Path:
 def wireless_services(listing: str, serials: list[str]):
     """Only Android TLS debugging services for explicitly configured USB devices."""
     for line in listing.splitlines():
-        fields = line.split()
+        # Android can append " (2)" while the old mDNS record is expiring.
+        fields = line.strip().rsplit(None, 2)
         if len(fields) != 3 or fields[1].rstrip(".") != TLS_SERVICE:
             continue
         name = fields[0]
-        if not re.fullmatch(r"adb-[A-Za-z0-9_.-]+-[A-Za-z0-9]+", name):
-            continue
-        serial = name[4:].rsplit("-", 1)[0]
-        if serial in serials:
-            yield f"{name}.{TLS_SERVICE}", serial
+        match = re.fullmatch(r"adb-([A-Za-z0-9_.-]+)-[A-Za-z0-9]+(?: \([0-9]+\))?", name)
+        if match and match[1] in serials:
+            yield f"{name}.{TLS_SERVICE}", match[1]
 
 
 def slugify(name: str) -> str:
@@ -193,14 +192,19 @@ class AdbLink(Link):
             listing = subprocess.run(
                 ["adb", "mdns", "services"], capture_output=True, check=False, text=True, timeout=5
             )
-            for service, expected in wireless_services(listing.stdout, self.serials):
+        except subprocess.TimeoutExpired:
+            return None
+        for service, expected in wireless_services(listing.stdout, self.serials):
+            try:
                 if self._device_state(service) != "device":
-                    subprocess.run(["adb", "connect", service], capture_output=True, check=False, timeout=8)
+                    subprocess.run(
+                        ["adb", "connect", service], capture_output=True, check=False, timeout=5
+                    )
                 identity = self._adb("shell", "getprop", "ro.serialno", serial=service, timeout=5)
                 if identity.returncode == 0 and identity.stdout.strip() == expected:
                     return service
-        except subprocess.TimeoutExpired:
-            return None
+            except subprocess.TimeoutExpired:
+                continue
         return None
 
     def _ensure_serial(self) -> str | None:

@@ -1,0 +1,23 @@
+<resources>
+    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowBackground">#151620</item>
+        <item name="android:colorAccent">#94E2D5</item>
+        <item name="android:textColorPrimary">#EEF0FF</item>
+    </style>
+    <string name="app_name">Desktop Reconnect</string>
+    <string name="channel">Automatic reconnect</string>
+    <string name="monitoring">Watching for Wi-Fi changes. Tap for controls.</string>
+    <string name="active">Automatic reconnect is on</string>
+    <string name="paused">Automatic reconnect is paused</string>
+    <string name="unavailable">Setup required</string>
+    <string name="missing_grant">Grant the secure settings permission from your computer to enable automatic reconnect.</string>
+    <string name="developer_off">Developer options are off. Turn them on in Android Settings to use wireless debugging.</string>
+    <string name="wifi_on">Wireless debugging is on</string>
+    <string name="wifi_off">Wireless debugging is off</string>
+    <string name="details">After startup or a new Wi-Fi connection, this device asks Android to restore wireless debugging once unlocked. Your computer must be on the same network.</string>
+    <string name="trust">Only approve networks you trust. Android handles network approval and device pairing.</string>
+    <string name="pause">Pause automatic reconnect</string>
+    <string name="resume">Resume automatic reconnect</string>
+    <string name="pause_note">Pausing stops future requests. To disconnect now, turn off Wireless debugging in Developer options.</string>
+</resources>
