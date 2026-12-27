@@ -53,11 +53,10 @@ import subprocess
 import threading
 import time
 import uuid
+from contextlib import suppress
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
-
 
 MAX_ENTRIES = 200
 PAGE_SIZE = 50
@@ -99,7 +98,7 @@ SANDBOX_MANAGER_DIR = Path(os.environ.get(
 ))
 
 
-def is_terminal_app(app: Optional[str]) -> bool:
+def is_terminal_app(app: str | None) -> bool:
     if not app:
         return False
     lowered = app.lower()
@@ -135,8 +134,8 @@ def log(message: str) -> None:
         stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
         with log_path().open("a") as handle:
             handle.write(f"{stamp} {message}\n")
-    except Exception:
-        pass
+    except (OSError, UnicodeError):
+        return
 
 
 def acquire_daemon_lock():
@@ -160,8 +159,8 @@ class ClipEntry:
     kind: str
     mime: str
     created_at: float
-    text: Optional[str] = None
-    image_path: Optional[str] = None
+    text: str | None = None
+    image_path: str | None = None
     sha256: str = ""
 
 
@@ -182,7 +181,7 @@ class HistoryStore:
         try:
             data = json.loads(self.index_path.read_text())
             return [ClipEntry(**item) for item in data]
-        except Exception:
+        except (OSError, ValueError, TypeError):
             return []
 
     def _save(self) -> None:
@@ -205,10 +204,8 @@ class HistoryStore:
             self.entries = self.entries[:MAX_ENTRIES]
             for item in stale:
                 if item.image_path:
-                    try:
+                    with suppress(OSError):
                         (self.root / item.image_path).unlink(missing_ok=True)
-                    except Exception:
-                        pass
             self._save()
             self.version += 1
             return True
@@ -220,10 +217,8 @@ class HistoryStore:
                     continue
                 removed = self.entries.pop(index)
                 if removed.image_path and not any(item.image_path == removed.image_path for item in self.entries):
-                    try:
+                    with suppress(OSError):
                         (self.root / removed.image_path).unlink(missing_ok=True)
-                    except Exception:
-                        pass
                 self._save()
                 self.version += 1
                 return True
@@ -233,7 +228,7 @@ class HistoryStore:
         with self.lock:
             return list(self.entries)
 
-    def resolve_image_path(self, entry: ClipEntry) -> Optional[Path]:
+    def resolve_image_path(self, entry: ClipEntry) -> Path | None:
         if not entry.image_path:
             return None
         return self.root / entry.image_path
@@ -244,7 +239,7 @@ class ClipboardBackend:
         self.script_path = script_path
 
     def list_types(self) -> list[str]:
-        proc = subprocess.run(["wl-paste", "--list-types"], capture_output=True, text=True)
+        proc = subprocess.run(["wl-paste", "--list-types"], capture_output=True, text=True, check=False)
         if proc.returncode != 0:
             return []
         return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
@@ -255,7 +250,7 @@ class ClipboardBackend:
             return False
 
         if "image/png" in types:
-            data = subprocess.run(["wl-paste", "--type", "image/png"], capture_output=True).stdout
+            data = subprocess.run(["wl-paste", "--type", "image/png"], capture_output=True, check=False).stdout
             if not data:
                 return False
             digest = hashlib.sha256(data).hexdigest()
@@ -275,7 +270,7 @@ class ClipboardBackend:
         preferred = next((mime for mime in ("text/plain;charset=utf-8", "UTF8_STRING", "STRING", "TEXT", "text/plain") if mime in types), None)
         if not preferred:
             return False
-        proc = subprocess.run(["wl-paste", "--no-newline", "--type", preferred], capture_output=True, text=True)
+        proc = subprocess.run(["wl-paste", "--no-newline", "--type", preferred], capture_output=True, text=True, check=False)
         if proc.returncode != 0:
             return False
         text = proc.stdout
@@ -307,7 +302,7 @@ class ClipboardBackend:
             stderr=subprocess.DEVNULL,
         )
 
-    def paste_command(self, kind: str, app: Optional[str]) -> Optional[list[str]]:
+    def paste_command(self, kind: str, app: str | None) -> list[str] | None:
         if (app or "").lower() == "wlroots":
             # Host virtual-keyboard events are re-encoded by the nested
             # compositor. Inject the paste chord on the sandbox's own seat.
@@ -347,34 +342,48 @@ def text_preview(text: str, limit: int = 160) -> str:
     return compact[: limit - 1] + "…"
 
 
-def focused_window_info() -> Optional[tuple[int, str]]:
-    result = subprocess.run(
-        ["swaymsg", "-t", "get_tree"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if result.returncode != 0:
-        return None
-    try:
-        tree = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        return None
+@dataclass(frozen=True)
+class FocusedWindow:
+    con_id: int
+    app: str
+    xid: int | None
+    # The popup spans one output. X11 uses global desktop coordinates.
+    output_origin: tuple[int, int]
+    bounds: tuple[int, int, int, int]
 
-    def walk(node):
+
+def focused_window(tree: dict) -> FocusedWindow | None:
+    def walk(node, origin):
+        rect = node.get("rect", {})
+        if node.get("type") == "output":
+            origin = rect["x"], rect["y"]
         if node.get("focused") and node.get("type") in ("con", "floating_con"):
-            return node
+            app = node.get("app_id") or (node.get("window_properties") or {}).get("class") or ""
+            client = node["window_rect"]
+            bounds = (
+                rect["x"] + client["x"] - origin[0],
+                rect["y"] + client["y"] - origin[1],
+                client["width"],
+                client["height"],
+            )
+            return FocusedWindow(node["id"], app, node.get("window"), origin, bounds)
         for child in node.get("nodes", []) + node.get("floating_nodes", []):
-            found = walk(child)
+            found = walk(child, origin)
             if found is not None:
                 return found
         return None
 
-    node = walk(tree)
-    if node is None or node.get("id") is None:
+    return walk(tree, (0, 0))
+
+
+def focused_window_info() -> FocusedWindow | None:
+    try:
+        result = subprocess.run(
+            ["swaymsg", "-rt", "get_tree"], capture_output=True, timeout=1, check=True
+        )
+        return focused_window(json.loads(result.stdout))
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         return None
-    app = node.get("app_id") or (node.get("window_properties") or {}).get("class") or ""
-    return int(node["id"]), app
 
 
 def request_command(command: str) -> tuple[int, str]:
@@ -449,7 +458,7 @@ def cmd_toggle(_args) -> int:
 
 
 def cmd_copy_debug(_args) -> int:
-    data = subprocess.run(["wl-paste", "--list-types"], capture_output=True, text=True)
+    data = subprocess.run(["wl-paste", "--list-types"], capture_output=True, text=True, check=False)
     print(data.stdout)
     return data.returncode
 

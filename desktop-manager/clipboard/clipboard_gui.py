@@ -30,6 +30,7 @@ from clipboard_popup import (
     POSITION_FALLBACK_MS,
     ClipboardBackend,
     ClipEntry,
+    FocusedWindow,
     HistoryStore,
     focused_window_info,
     format_timestamp,
@@ -39,7 +40,7 @@ from clipboard_popup import (
     text_preview,
     visibility_path,
 )
-from gallery_drag import GalleryDrag
+from gallery_drag import GalleryDrag, deliver_x11, notify_drop
 from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, GtkLayerShell, Pango
 
 
@@ -377,6 +378,9 @@ class HistoryView:
             self.refresh()
 
 
+CHAT_CLIENTS = {"chatgpt", "codex", "chromium", "google-chrome", "brave-browser"}
+
+
 class GalleryButton(Gtk.Button):
     def __init__(self, item: GalleryItem, size: int, on_activate, link: Link) -> None:
         super().__init__()
@@ -395,27 +399,63 @@ class GalleryButton(Gtk.Button):
         self.connect("clicked", lambda *_: self.on_activate(self.item))
         self.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, [], Gdk.DragAction.COPY)
         self.drag_source_add_uri_targets()
+        self._retry: GalleryDrag | None = None
         self.connect("drag-begin", self._begin_drag, link)
         self.connect("drag-data-get", self._provide_photo)
+        self.connect("drag-end", self._finish_drag)
         self.update(item)
 
     def _begin_drag(self, _widget, context, link):
-        context.photo = GalleryDrag(link, self.item)
+        photo, self._retry = self._retry, None
+        if not photo or (photo.finished and not photo.uri):
+            photo = GalleryDrag(link, self.item)
+        context.photo = photo
+        popup = self.get_toplevel()
+        popup.hide_popup("photo drag")
+        target = popup.target_window
+        if target and target.xid:
+            popup._route_x11_drop(self, target, context)
+
         pixbuf = self.image.get_pixbuf()
-        if pixbuf is not None:
+        if pixbuf is None:
+            return
+        if target and not target.xid and not photo.finished:
+            # Native browsers request the URI on entry and can discard the
+            # gesture if released before the original is available.
+            icon = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            icon.add(Gtk.Image.new_from_pixbuf(pixbuf))
+            label = Gtk.Label(label="Hold to load…")
+            label.get_style_context().add_class("gallery-drag-status")
+            icon.add(label)
+            icon.show_all()
+            Gtk.drag_set_icon_widget(context, icon, 8, 8)
+            photo.when_ready(lambda uri: label.set_text("Ready" if uri else "Unavailable"))
+        else:
             Gtk.drag_set_icon_pixbuf(context, pixbuf, 8, 8)
-        self.get_toplevel().hide_popup("photo drag")
+
+    def _finish_drag(self, _widget, context):
+        photo = context.photo
+        if photo.awaiting_uri and context.get_selected_action():
+            self._retry = photo
+            photo.when_ready(self._retry_ready)
+
+    def _retry_ready(self, uri):
+        if uri and self._retry and self._retry.uri == uri:
+            notify_drop("Photo loaded. Drag it again from Win+V to attach it.")
 
     def _provide_photo(self, _widget, context, selection, _info, _timestamp):
-        uri = context.photo.get_uri()
+        photo = context.photo
+        uri = photo.get_uri()
         if uri:
             selection.set_uris([uri])
         else:
-            subprocess.Popen(
-                ["notify-send", "Gallery", "Unable to fetch photo. Check the device connection."]
-            )
+            notify_drop("Unable to fetch photo. Check the device connection.")
 
     def update(self, item: GalleryItem) -> None:
+        if item != self.item:
+            self._retry = None
+            self.search_text = item.name.lower()
+            self.set_tooltip_text(item.name)
         self.item = item
         if item.thumb_path == self.thumb_path and self.thumb_path is not None:
             return
@@ -573,7 +613,7 @@ class PopupWindow(Gtk.Window):
         self.popup_height = POPUP_DEFAULT_HEIGHT
         self.frame_pos: tuple[int, int] | None = None
         self.awaiting_position = False
-        self.target_window: tuple[int, str] | None = None
+        self.target_window: FocusedWindow | None = None
         self._target_token = 0
         self._show_started = 0.0
         self._pending_first_frame = False
@@ -784,6 +824,13 @@ class PopupWindow(Gtk.Window):
             border-color: #3c3c3c;
             color: #f5f5f5;
         }
+        .gallery-drag-status {
+            background: #222222;
+            color: #f5f5f5;
+            font: 12px "Adwaita Sans";
+            border-radius: 5px;
+            padding: 3px 6px;
+        }
         .gallery-button {
             background: #222222;
             border: 1px solid #363636;
@@ -993,6 +1040,43 @@ class PopupWindow(Gtk.Window):
         self.hide_popup("entry activated")
         GLib.timeout_add(FOCUS_RESTORE_DELAY_MS, self._paste_into_target, entry.kind, target)
 
+    def _route_x11_drop(self, button, target: FocusedWindow, source_context) -> None:
+        """Intercept only the focused XWayland editor for this one drag."""
+        if target.app.lower() not in CHAT_CLIENTS or not os.getenv("DISPLAY"):
+            return
+
+        # Keep other windows on the compositor's normal drag path. Only our
+        # own gallery button can drop onto this temporary input region.
+        region = cairo.Region(cairo.RectangleInt(*target.bounds))
+        self.get_window().input_shape_combine_region(region, 0, 0)
+        files = Gtk.TargetEntry.new("text/uri-list", Gtk.TargetFlags.SAME_APP, 0)
+        self.drag_dest_set(Gtk.DestDefaults.MOTION, [files], Gdk.DragAction.COPY)
+
+        point = None
+
+        def dropped(_widget, context, x, y, timestamp):
+            nonlocal point
+            if Gtk.drag_get_source_widget(context) is not button or not region.contains_point(x, y):
+                return False
+            point = x + target.output_origin[0], y + target.output_origin[1]
+            Gtk.drag_finish(context, True, False, timestamp)
+            return True
+
+        def end(*_):
+            self.disconnect(drop_handler)
+            button.disconnect(end_handler)
+            self.drag_dest_unset()
+            if not self.logical_visible:
+                # There may be no subsequent frame to commit the empty region.
+                self._set_inert(True)
+                self.queue_draw()
+                self.get_window().process_updates(True)
+            if point is not None:
+                source_context.photo.when_ready(lambda uri: deliver_x11(target, point, uri))
+
+        drop_handler = self.connect("drag-drop", dropped)
+        end_handler = button.connect("drag-end", end)
+
     def _activate_gallery_item(self, link: Link, item: GalleryItem) -> None:
         # The full photo has to come over from the device first (a few MB,
         # seconds over Wi-Fi), so close now and paste once it has landed.
@@ -1016,8 +1100,8 @@ class PopupWindow(Gtk.Window):
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _paste_into_target(self, kind: str, target: tuple[int, str] | None) -> bool:
-        con_id, app = target if target else (None, "")
+    def _paste_into_target(self, kind: str, target: FocusedWindow | None) -> bool:
+        con_id, app = (target.con_id, target.app) if target else (None, "")
         if con_id is not None:
             subprocess.run(
                 ["swaymsg", f"[con_id={con_id}] focus"],

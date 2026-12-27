@@ -122,7 +122,16 @@ device-specific is in code; links are declared in
 2. For cable-free access, enable **Wireless debugging** on a trusted Wi-Fi network. If required, use Android’s **Pair device with pairing code** and `adb pair HOST:PORT`. With `"wireless": true`, a disconnected link looks for the configured USB serial in Android’s TLS debug services and verifies the hardware serial before use. No fixed IP or legacy TCP port is required. If Android switches off wireless debugging after a reboot or network change, [Desktop Reconnect](../android/reconnect/README.md) can request it again after unlock. Android still controls network approval.
 3. Open **Win+V**. The first row contains Computer, Phone and Tablet histories. The second has each device’s gallery. **Ctrl+Tab** and **Ctrl+Shift+Tab** cycle through them. Clicking an item pastes into the previously focused app.
 
-The scrcpy control channel requests text once a second while connected. Android can restrict access while locked. The gallery checks MediaStore every minute, caches recent thumbnails and fetches the original on demand for PNG paste. Drag a gallery thumbnail into an app that accepts files to transfer the original image without changing the clipboard. The transfer starts when you drag. A private temporary copy stays available for ten minutes to let the receiving app read it. For videos, other folders or larger transfers, use the [Waybar buttons](../docs/control-center.md#phone-and-tablet-access).
+The scrcpy control channel requests text once a second while connected. Android can restrict access while locked. The gallery checks MediaStore every minute, caches recent thumbnails and fetches the original on demand for PNG paste.
+
+### Drag photos into a chat
+
+Focus the message box first. Press **Win+V**, choose **Phone Gallery** or **Tablet Gallery**, then drag a thumbnail into the message box. Dragging shares the original file and leaves your clipboard unchanged. Clicking a thumbnail pastes a PNG instead.
+
+- In the XWayland versions of ChatGPT, Codex and supported Chromium browsers, you can release while the photo loads. Stay in the same window until the attachment appears. Win+V checks the destination again and cancels if the window changed.
+- If the preview says **Hold to load…**, keep holding until it says **Ready**. Some native Wayland browsers decide whether to accept the file before you release. If you release early, a notification lets you know when you can drag the same photo again without downloading it twice.
+
+Win+V downloads only the selected original and keeps a private temporary copy for ten minutes. For videos, other folders or larger transfers, use the [Waybar buttons](../docs/control-center.md#phone-and-tablet-access).
 
 Each link stores history and thumbnails under `~/.local/state/clipboard-popup/links/<name>/`. These can contain sensitive data and remain available offline. Keep unique names and serials for each device. Remove the corresponding cache before reusing a name for different hardware. Keep the link configuration and caches out of Git.
 
