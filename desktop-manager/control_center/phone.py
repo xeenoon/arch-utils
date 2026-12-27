@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import time
 from pathlib import Path
 
 from gi.repository import Gio, GLib
@@ -66,8 +67,13 @@ def gallery(device):
             raise RuntimeError("On the phone, open KDE Connect and allow Filesystem access.")
         raise RuntimeError(error or "Could not mount the phone. Check KDE Connect and SSHFS.")
     mount = Path(sftp("mountPoint"))
-    if not mount.is_mount():
-        raise RuntimeError("The phone storage is disconnected. Try again.")
+    # KDE Connect can report success before SSHFS is visible to the kernel.
+    # Wait only in this one-shot process, never in the desktop event loop.
+    deadline = time.monotonic() + 3
+    while not mount.is_mount():
+        if time.monotonic() >= deadline:
+            raise RuntimeError("The phone storage is disconnected. Try again.")
+        time.sleep(0.05)
     return camera_folder(mount, sftp("getDirectories") or [mount])
 
 

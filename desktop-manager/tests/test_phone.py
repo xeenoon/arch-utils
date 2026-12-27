@@ -41,7 +41,17 @@ class PhoneTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "allow Filesystem access"):
             phone.gallery("device")
 
-    def test_disconnected_mount_does_not_open_an_empty_folder(self):
+    @patch("control_center.phone.time.sleep")
+    def test_first_click_waits_for_sshfs_after_kde_reports_success(self, sleep):
+        camera = self.root / "DCIM/Camera"
+        camera.mkdir(parents=True)
+        self.call.side_effect = [False, True, str(self.root), {str(self.root): "Storage"}]
+        with patch.object(Path, "is_mount", side_effect=[False, True]):
+            self.assertEqual(phone.gallery("device"), camera)
+        sleep.assert_called_once()
+
+    @patch("control_center.phone.time.monotonic", side_effect=[0, 4])
+    def test_disconnected_mount_does_not_open_an_empty_folder(self, _clock):
         self.call.side_effect = [True, str(self.root)]
         with self.assertRaisesRegex(RuntimeError, "disconnected"):
             phone.gallery("device")
