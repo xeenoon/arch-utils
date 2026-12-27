@@ -1,6 +1,6 @@
 # Clipboard popup
 
-A small Wayland-first clipboard history popup in two files:
+A small Wayland-first clipboard history popup. Its main entry points are:
 
 - [clipboard_popup.py](clipboard_popup.py) — CLI entry point, daemon plumbing, history store. Deliberately GTK-free so the `toggle` keybinding and the per-copy `capture-hook` start in ~15 ms instead of paying the ~120 ms GTK import.
 - [clipboard_gui.py](clipboard_gui.py) — all GTK code; imported only by the long-running daemon.
@@ -32,10 +32,11 @@ The simplest workable approach is:
 
 ## Run
 
+Run these commands from `desktop-manager/clipboard` in the arch-utils checkout.
+
 Start the daemon:
 
 ```bash
-cd clipboard
 python3 clipboard_popup.py daemon
 ```
 
@@ -56,7 +57,7 @@ python3 clipboard_popup.py status
 Add this to your Sway config:
 
 ```conf
-set $clipboard_popup /absolute/path/to/arch-utils/clipboard/clipboard_popup.py
+set $clipboard_popup /absolute/path/to/arch-utils/desktop-manager/clipboard/clipboard_popup.py
 bindsym $mod+v exec python3 $clipboard_popup toggle
 exec_always python3 $clipboard_popup daemon >/dev/null 2>&1
 ```
@@ -85,6 +86,52 @@ sudo pacman -S --needed wtype
 
 - State is stored under `~/.local/state/clipboard-popup`.
 - Runtime logs are written to `~/.local/state/clipboard-popup/clipboard-popup.log`.
+
+## Links: other devices' clipboards and galleries
+
+[clipboard_links.py](clipboard_links.py) adds tabs for other devices. Nothing
+device-specific is in code; links are declared in
+`~/.config/clipboard-popup/links.json`:
+
+```json
+{
+  "links": [
+    {
+      "name": "Phone",
+      "type": "adb",
+      "serials": ["my-phone.example.net:5555", "USB_SERIAL"],
+      "clipboard": true,
+      "gallery": {"limit": 60}
+    }
+  ]
+}
+```
+
+With that file the popup shows `Computer | Phone | Gallery` tabs (Ctrl+Tab /
+Ctrl+Shift+Tab cycle them; every open starts on Computer). Without it the popup
+is unchanged. Each link gets its own history/thumbnail cache under
+`~/.local/state/clipboard-popup/links/<name>/`.
+
+The `adb` link type tries each serial in order and uses the first authorized
+one, so listing the Tailscale address first and the USB serial second works
+both on Wi-Fi and plugged in.
+
+- **Clipboard**: runs the installed `scrcpy-server` (from the `scrcpy`
+  package; version taken from `scrcpy --version`) in control-only mode (no
+  video/audio, nothing shown on the phone) and polls `GET_CLIPBOARD` once a
+  second. Android only lets the shell user read the clipboard while the phone
+  is **unlocked**, so copies show up the moment you copy, but nothing is read
+  while it is locked. Clicking a phone entry copies it locally and pastes.
+- **Gallery**: newest `limit` images from MediaStore; thumbnails come from
+  Android's own thumbnail cache (`content read …/thumbnail`, ~1s each, 4 in
+  parallel), refreshed every 60s. Clicking one pulls the full photo
+  (1–5s over Tailscale), converts it to PNG, copies and pastes it.
+
+ADB over Tailscale needs adbd listening on TCP. Plug the phone in once and run
+`adb tcpip 5555`. The setting **does not survive a phone reboot**: after one,
+plug it in and run that command again; the USB serial fallback keeps the link
+working in the meantime. Accept the phone's "Allow USB debugging" prompt with
+"Always allow" ticked.
 
 ## Perf test
 

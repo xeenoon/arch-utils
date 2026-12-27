@@ -1,5 +1,5 @@
 {
-  "_comment": "Re-runnable UI test for the clipboard popup. Run from the repo root with: ui run tests/popup_flow.json. Seeds two history entries, opens the popup, restores the older entry, then proves the clipboard really changed: the verify exec only copies 'flow verified' if wl-paste returned payload A, and the reopened popup must show that entry.",
+  "_comment": "Re-runnable UI test for the clipboard popup. From desktop-manager/clipboard, run: ui run tests/popup_flow.json. Seeds two history entries, opens the popup, restores the older entry, then proves the clipboard really changed: the verify exec only copies 'flow verified' if wl-paste returned payload A, and the reopened popup must show that entry.",
   "steps": [
     {"do": "exec", "cmd": "wl-copy 'flow payload A'"},
     {"do": "sleep", "seconds": 0.5},
