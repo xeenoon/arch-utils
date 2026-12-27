@@ -350,14 +350,24 @@ def launch_desktop_app(app: DesktopApp):
             return True, ""
         except Exception as exc:
             return False, str(exc)
-    result = subprocess.run(
-        ["gtk-launch", app.desktop_id],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if result.returncode == 0:
-        return True, ""
+    # Apps may inherit gtk-launch's output descriptors for their entire
+    # lifetime. Captured pipes would block the shared popup event loop.
+    try:
+        result = subprocess.run(
+            ["gtk-launch", app.desktop_id],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return False, "gtk-launch timed out"
+    except OSError as exc:
+        error = str(exc)
+    else:
+        if result.returncode == 0:
+            return True, ""
+        error = f"gtk-launch exited with status {result.returncode}"
     if app.exec_line:
         try:
             cmd = [part for part in shlex.split(app.exec_line) if not part.startswith("%")]
@@ -370,7 +380,7 @@ def launch_desktop_app(app: DesktopApp):
             return True, ""
         except Exception as exc:
             return False, str(exc)
-    return False, result.stderr.strip() or result.stdout.strip() or "launch failed"
+    return False, error
 
 
 def open_google_search(query: str):
