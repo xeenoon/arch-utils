@@ -634,6 +634,7 @@ IPC_MAGIC = b"i3-ipc"
 IPC_HEADER = struct.Struct("<6sII")
 MSG_SUBSCRIBE = 2
 MSG_GET_WORKSPACES = 1
+MSG_GET_OUTPUTS = 3
 MSG_GET_TREE = 4
 
 
@@ -643,8 +644,10 @@ def _ipc_connect():
         return None
     sock = unix_socket.socket(unix_socket.AF_UNIX, unix_socket.SOCK_STREAM)
     try:
+        sock.settimeout(0.5)
         sock.connect(path)
     except OSError:
+        sock.close()
         return None
     return sock
 
@@ -709,10 +712,13 @@ def _recompute_visibility() -> bool:
         workspaces = _ipc_recv(sock)
         _ipc_send(sock, MSG_GET_TREE, "")
         tree = _ipc_recv(sock)
-    except (OSError, ConnectionError, ValueError):
-        sock.close()
+        _ipc_send(sock, MSG_GET_OUTPUTS, "")
+        outputs = _ipc_recv(sock)
+    except (OSError, ValueError):
+        # Keep the current visibility if any part of the snapshot is missing.
         return GLib.SOURCE_REMOVE
-    sock.close()
+    finally:
+        sock.close()
 
     has_windows = _workspace_windows(tree)
     # output name -> visible workspace has windows
@@ -724,13 +730,6 @@ def _recompute_visibility() -> bool:
 
     # sway output rects and Gdk monitor geometries share compositor
     # logical coordinates; match instances to outputs by position
-    try:
-        sock = _ipc_connect()
-        _ipc_send(sock, 3, "")  # GET_OUTPUTS
-        outputs = _ipc_recv(sock)
-        sock.close()
-    except (OSError, ConnectionError, ValueError, AttributeError):
-        outputs = []
     rect_to_name = {}
     for output in outputs:
         rect = output.get("rect") or {}
@@ -757,10 +756,9 @@ def _recompute_visibility() -> bool:
 
 
 _recompute_id = 0
-_event_buffer = b""
 
 
-def _schedule_recompute() -> None:
+def schedule_recompute() -> None:
     global _recompute_id
     if _recompute_id == 0:
         _recompute_id = GLib.timeout_add(150, _recompute_visibility)
@@ -769,7 +767,6 @@ def _schedule_recompute() -> None:
 def _on_sway_event(fd: int, _condition) -> bool:
     # Event contents don't matter — any window/workspace event means
     # visibility may have changed. Drain the socket, recompute once.
-    global _event_buffer
     try:
         chunk = os.read(fd, 65536)
     except BlockingIOError:
@@ -778,7 +775,7 @@ def _on_sway_event(fd: int, _condition) -> bool:
         return False
     if not chunk:
         return False
-    _schedule_recompute()
+    schedule_recompute()
     return True
 
 
@@ -824,7 +821,7 @@ def _rebuild(*_args) -> None:
         win = GhostWallpaper(display.get_monitor(i))
         win.show_all()
         _instances.append(win)
-    _schedule_recompute()
+    schedule_recompute()
 
 
 def _load_position():
@@ -848,7 +845,7 @@ def _save_position(fx: float, fy: float) -> None:
         pass
 
 
-def create() -> None:
+def create(*, watch_events: bool = True) -> None:
     global _display_hooked, _blackout_desired, _saved_position
     _blackout_desired = os.path.exists(BLACKOUT_FILE)
     _saved_position = _load_position()
@@ -860,7 +857,10 @@ def create() -> None:
             display.connect("monitor-added", _rebuild)
             display.connect("monitor-removed", _rebuild)
             _display_hooked = True
-        _start_event_listener()
+        # popupd already subscribes for workspace previews. Only standalone
+        # runs and sessions without the watcher need a second subscription.
+        if watch_events:
+            _start_event_listener()
 
 
 def set_animated(animated: bool) -> None:

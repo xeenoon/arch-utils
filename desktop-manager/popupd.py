@@ -489,17 +489,12 @@ def refresh_peripherals() -> bool:
 def refresh_workspaces() -> bool:
     """Publish the current desktop's workspaces to the bar, as local
     numbers. The selection rules live in desktops.bar_slots()."""
-    import json
-
     import desktops
-    import workspace_shots
-    raw = workspace_shots.sway("-t", "get_workspaces", "-r")
-    try:
-        entries = json.loads(raw) if raw else []
-    except ValueError:
-        entries = []
-    if not isinstance(entries, list):
-        entries = []
+
+    entries = workspace_entries()
+    if not entries:
+        # A transient IPC failure is not a signal to clear the whole bar.
+        return GLib.SOURCE_REMOVE
 
     # bar_slots also reports whether the ytmcli workspace exists; the bar
     # deliberately does not show it (it is a background player, not a
@@ -516,6 +511,7 @@ def refresh_workspaces() -> bool:
 def workspace_entries() -> list:
     """Current sway workspace payload, normalised for picker commands."""
     import json
+
     import workspace_shots
     raw = workspace_shots.sway("-t", "get_workspaces", "-r")
     try:
@@ -765,13 +761,15 @@ def start_module_feed() -> None:
 # have the popup baked into it).
 # ---------------------------------------------------------------------------
 
-shot_watcher = None
-
-
-def on_workspace_event() -> None:
-    """Workspace events arrive on the preview watcher's thread; the bar
-    must only be written from the main loop."""
-    GLib.idle_add(refresh_workspaces)
+def on_workspace_event(event: dict) -> None:
+    """Route the preview watcher's events without querying Sway for each window."""
+    # Only workspace changes affect the numbered slots. Window events carry
+    # a container instead of a workspace and can change wallpaper visibility.
+    if "container" not in event:
+        GLib.idle_add(refresh_workspaces)
+    if ENABLE_WALLPAPER:
+        import ghost_wallpaper
+        GLib.idle_add(ghost_wallpaper.schedule_recompute)
 
 
 def warm_gl() -> None:
@@ -808,16 +806,17 @@ def on_workspace_captured(workspace) -> None:
         log(f"shot pre-decode skipped: {exc}")
 
 
-def start_shot_watcher() -> None:
-    global shot_watcher
+def start_shot_watcher():
     try:
         import workspace_shots
-        shot_watcher = workspace_shots.ShotWatcher(
+        watcher = workspace_shots.ShotWatcher(
             on_event=on_workspace_event, on_captured=on_workspace_captured)
-        shot_watcher.start()
+        watcher.start()
         log("workspace previews watching")
+        return watcher
     except Exception as exc:  # no sway, no grim — the overview degrades
         log(f"workspace previews unavailable: {exc}")
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -1096,13 +1095,13 @@ def main() -> int:
     for name in PREBUILT:
         ensure_window(name)
 
+    shot_watcher = start_shot_watcher()
     if ENABLE_WALLPAPER:
         import ghost_wallpaper
-        ghost_wallpaper.create()
+        ghost_wallpaper.create(watch_events=shot_watcher is None)
         log("wallpaper up")
 
     start_module_feed()
-    start_shot_watcher()
     GLib.idle_add(lambda: (warm_gl(), GLib.SOURCE_REMOVE)[-1])
 
     with open(PID_FILE, "w", encoding="utf-8") as fh:

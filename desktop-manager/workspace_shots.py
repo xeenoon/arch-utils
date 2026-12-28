@@ -416,9 +416,8 @@ class ShotWatcher:
         # overview uses it to decode the new screenshot before anyone
         # asks for it, so opening does not have to wait on it.
         self.on_captured = on_captured
-        # Fired for every workspace/window event, undebounced. The bar has
-        # to keep up with a workspace switch; only the screenshot wants
-        # coalescing.
+        # Layout listeners need workspace switches immediately. Title changes
+        # only invalidate previews, including for pages showing media progress.
         self.on_event = on_event
         self._dirty = threading.Event()
         self._stop = threading.Event()
@@ -468,16 +467,21 @@ class ShotWatcher:
                 if self._stop.wait(5):
                     return
                 continue
-            for _line in proc.stdout:
+            for line in proc.stdout:
                 if self._stop.is_set():
                     proc.terminate()
                     return
                 self._dirty.set()
                 if self.on_event is not None:
-                    # A listener that throws must not take the capture
-                    # loop down with it.
                     try:
-                        self.on_event()
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if not isinstance(event, dict) or event.get("change") in (None, "title"):
+                        continue
+                    # A listener that throws must not take the capture loop down.
+                    try:
+                        self.on_event(event)
                     except Exception as exc:
                         print(f"{LOG_PREFIX} listener failed: {exc}",
                               file=sys.stderr, flush=True)
