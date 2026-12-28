@@ -4,7 +4,7 @@ New unread SMS texts from your selected phone appear at the bottom right of the 
 
 ## Pair once
 
-1. Install `kdeconnect` on the desktop and KDE Connect on Android. Pair them on the same trusted network. Right-click **Phone** in Waybar to open KDE Connect.
+1. Install `kdeconnect` on the desktop and KDE Connect on Android. Pair them on the same trusted network. To open KDE Connect from Waybar, enable **Phone** in **Settings → UI/UX**, apply the change and right-click the button.
 2. Enable **SMS** for this computer on both devices. Grant the Android permissions that KDE Connect requires if you want SMS access. The plugin can also send texts, although Desktop Manager only reads them. Keep the phone reachable and allow KDE Connect to run in the background.
 3. If you have multiple devices, put the matching IDs from `kdeconnect-cli -a` in `~/.config/desktop-manager/phone-id` and `~/.config/desktop-manager/tablet-id`, one ID per file. Reload Sway after changing the selection. With one reachable paired device and neither file present, that device is used for Phone.
 4. To avoid a second alert from Android notification mirroring, exclude your SMS app from KDE Connect’s **Notification sync** app list. Leave other apps enabled if you want their regular notifications. This filter may also hide mirrored RCS messages from the excluded app.

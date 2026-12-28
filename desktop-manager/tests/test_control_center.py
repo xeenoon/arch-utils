@@ -1,6 +1,7 @@
 """Regression tests without opening windows or changing the running desktop."""
 
 import json
+from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -53,20 +54,23 @@ class UserFilesTests(TestCase):
 
     @patch("gi.repository.Gio.Subprocess.new")
     @patch.dict("os.environ", SWAYSOCK="/isolated/sway-ipc.1000.456.sock")
-    def test_interface_minimal_is_scoped_and_restores(self, spawn):
+    def test_interface_defaults_are_off_and_saved_choices_are_scoped(self, spawn):
         path = settings.SETTINGS.with_name("interface.json")
         with patch.object(settings, "INTERFACE", path):
             settings.SETTINGS.write_text('{"inner": 7}')
             settings.save_pins(["missing.desktop"])
             self.assertEqual(Interface.load(), Interface())
-            self.assertTrue(Interface().gallery)
-            Interface.minimal().save()
-            self.assertFalse(any(json.loads(path.read_text()).values()))
-            self.assertEqual(Interface.load(), Interface.minimal())
+            self.assertFalse(any(asdict(Interface.load()).values()))
+            self.assertFalse(path.exists())
+            self.assertTrue(all(asdict(Interface.show_all()).values()))
+            chosen = Interface(gallery=True, hints=True)
+            chosen.save()
+            self.assertEqual(Interface.load(), chosen)
             spawn.assert_called_once()
             self.assertIn("456", spawn.call_args.args[0])
-            Interface(gallery=False, hints=False).save()
-            self.assertEqual(Interface.load(), Interface(gallery=False, hints=False))
+            Interface().save()
+            self.assertFalse(any(json.loads(path.read_text()).values()))
+            self.assertEqual(Interface.load(), Interface())
             self.assertEqual(Settings.load().inner, 7)
             self.assertEqual(settings.load_pins([]), ["missing.desktop"])
 
@@ -80,8 +84,9 @@ class UserFilesTests(TestCase):
             for bad in ('{"gallery":1}', '["invalid"]', "{", '{"unknown": false}'):
                 path.write_text(bad)
                 self.assertEqual(Interface.load(), Interface())
-            path.write_text('{"quick":false}')
-            self.assertEqual(Interface.load(), Interface(quick=False))
+            path.write_text('{"quick":true, "phone":false}')
+            self.assertEqual(Interface.load(), Interface(quick=True))
+            self.assertFalse(Interface.load().gallery)
 
     def test_empty_pins_survive_reload(self):
         available = ["foot.desktop"]
@@ -215,7 +220,7 @@ class IntegrationTests(TestCase):
                 pixels = image.get_pixels()
                 width, height = image.get_width(), image.get_height()
 
-                def brightness(x, y):
+                def brightness(x, y, image=image, pixels=pixels):
                     offset = y * image.get_rowstride() + x * image.get_n_channels()
                     return sum(pixels[offset : offset + 3]) / 3
 

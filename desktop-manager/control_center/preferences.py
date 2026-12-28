@@ -18,7 +18,7 @@ class Preferences:
             self.general(rows)
         actions = box(spacing=8)
         if model is Interface:
-            actions.add(button("Minimal", lambda: self.load(Interface.minimal())))
+            actions.add(button("Show all", lambda: self.load(Interface.show_all())))
         actions.add(button("Defaults", lambda: self.load(model())))
         actions.pack_end(button("Apply settings", self.apply, style="primary"), False, False, 0)
         actions.pack_end(button("Undo edits", lambda: self.load(model.load())), False, False, 0)
@@ -54,7 +54,7 @@ class Preferences:
             rows.add(line)
         self.switch(rows, "settings", "Settings gear")
         note = label(
-            "Minimal turns off only these switches. Keyboard shortcuts, favourites "
+            "These extras are off by default. Keyboard shortcuts, favourites "
             "and other settings stay the same. Apply to save.",
             "muted",
         )

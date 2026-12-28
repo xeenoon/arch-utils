@@ -6,7 +6,7 @@ together.
 
 ## Desktop controls
 
-Hold **Super** to reveal Waybar. Use **Apps** for the gallery, **★** for quick apps and the **gear** for settings. Right-click the gear to arrange monitors. **Super + I** opens settings directly. See [shortcuts, customisation and recovery](docs/control-center.md).
+Press **Super + I** for Settings, **Super + Shift + G** for App gallery or **Super + Q** for Quick apps. To add their buttons to Waybar, open **Settings → UI/UX** and apply your choices. See [shortcuts, customisation and recovery](docs/control-center.md).
 
 ## What lives here
 
@@ -105,13 +105,14 @@ over the top.
 - Click a neighbour to bring it round, a window to focus it, the backdrop to dismiss.
 
 Click the window title in Waybar or right-click **+** to open the same overview.
-Hover over a window for **×** or press **Delete** to review closing it.
-**Super + Shift + Q** keeps its direct close behaviour. Open **⋮** or press
-**F10** to remove a workspace or desktop. The review offers to move windows
-on each screen and asks separately before closing them. Desktop 1 is protected.
+Press **Delete** to review closing the selected window.
+**Super + Shift + Q** keeps its direct close behaviour. Press **F10** to
+remove a workspace or desktop. The review offers to move windows on each
+screen and asks separately before closing them. Desktop 1 is protected.
 
-In **Settings → UI/UX**, hide overview buttons, navigation hints or individual
-Waybar shortcuts including App gallery. **Minimal** only changes these switches.
+The **×** and **⋮** buttons, navigation hints and five optional Waybar buttons
+are off by default. Enable them individually in **Settings → UI/UX**. Saved
+choices survive updates.
 See the [controls guide](docs/control-center.md#uiux) for shortcuts and recovery.
 
 ### Desktops

@@ -113,22 +113,22 @@ BAR_ITEMS = ("gallery", "quick", "settings", "phone", "tablet")
 class Interface:
     """Appearance only. Never reapply input, gap or bar-mode settings here."""
 
-    close_button: bool = True
-    manage_button: bool = True
-    hints: bool = True
-    gallery: bool = True
-    quick: bool = True
-    settings: bool = True
-    phone: bool = True
-    tablet: bool = True
+    close_button: bool = False
+    manage_button: bool = False
+    hints: bool = False
+    gallery: bool = False
+    quick: bool = False
+    settings: bool = False
+    phone: bool = False
+    tablet: bool = False
 
     def __post_init__(self):
         if any(type(value) is not bool for value in asdict(self).values()):
             raise ValueError("UI/UX switches must be true or false")
 
     @classmethod
-    def minimal(cls):
-        return cls(**{field.name: False for field in fields(cls)})
+    def show_all(cls):
+        return cls(**{field.name: True for field in fields(cls)})
 
     @classmethod
     def load(cls):
