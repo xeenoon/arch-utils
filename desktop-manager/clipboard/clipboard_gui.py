@@ -1,11 +1,14 @@
 """GTK side of clipboard-popup. Imported only by the daemon process so the
-toggle/capture CLI paths never pay the GTK import cost."""
+toggle CLI path never pays the GTK import cost."""
 
+import json
 import os
 import socket
 import subprocess
+import sys
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 
 import cairo
@@ -609,6 +612,7 @@ class PopupWindow(Gtk.Window):
         self.backend = backend
         self.links = links
         self.logical_visible = False
+        self.device = None
         self.popup_width = POPUP_WIDTH
         self.popup_height = POPUP_DEFAULT_HEIGHT
         self.frame_pos: tuple[int, int] | None = None
@@ -716,7 +720,13 @@ class PopupWindow(Gtk.Window):
             outer.pack_start(self.tab_bar, False, False, 0)
         else:
             self.tab_bar.set_no_show_all(True)
-        outer.pack_start(self.stack, True, True, 0)
+        # Keep gallery buttons parented during a drag. Device mode adds its
+        # messages beside the very same grid used by Win+V.
+        self.body = Gtk.Box()
+        self.column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.column.pack_start(self.stack, True, True, 0)
+        self.body.pack_start(self.column, True, True, 0)
+        outer.pack_start(self.body, True, True, 0)
 
         self.search = Gtk.SearchEntry()
         self.search.set_placeholder_text("Search clipboard")
@@ -758,7 +768,7 @@ class PopupWindow(Gtk.Window):
         if term != view.search_term:
             view.set_search(term)
         log(f"tab selected {view.title}")
-        GLib.idle_add(self.search.grab_focus)
+        GLib.idle_add(self._focus_input)
 
     def _install_css(self) -> None:
         css = b"""
@@ -924,7 +934,7 @@ class PopupWindow(Gtk.Window):
             # Warm-up map at daemon start: stay mapped but inert.
             self._set_inert(True)
             return False
-        GLib.idle_add(self.search.grab_focus)
+        GLib.idle_add(self._focus_input)
         # Sway only sends pointer-enter to a freshly mapped surface once the
         # cursor moves; jiggle it immediately so the enter event (and with it
         # the cursor position) arrives even when the mouse is stationary. The
@@ -965,6 +975,8 @@ class PopupWindow(Gtk.Window):
             log("popup escape")
             self.hide_popup("escape")
             return True
+        if self.device:
+            return False
         ctrl = event.state & Gdk.ModifierType.CONTROL_MASK
         if ctrl and event.keyval in (Gdk.KEY_Tab, Gdk.KEY_Page_Down):
             self.select_view(self.active_index + 1)
@@ -981,6 +993,8 @@ class PopupWindow(Gtk.Window):
         return False
 
     def _on_window_scroll(self, _widget, event):
+        if self.device:
+            return False  # Photos and messages scroll independently.
         # Wheel events that miss the list (frame border, search box, the
         # transparent overlay) still scroll it, so scrolling never depends
         # on which exact pixel the cursor sits on.
@@ -1001,6 +1015,8 @@ class PopupWindow(Gtk.Window):
         if not inside:
             self.hide_popup("click outside")
             return True
+        if self.device:
+            return False
         # Fallback activation: GTK can mis-route the first press on a freshly
         # realized widget tree, in which case the press bubbles up here
         # unhandled. Hit-test it against the entries so one click always works.
@@ -1031,6 +1047,8 @@ class PopupWindow(Gtk.Window):
                 affected = link.store is not None and view.store is link.store
             if affected:
                 view.refresh()
+                if self.device and self.device.gallery is view:
+                    self.device.update_gallery()
         return False
 
     def _activate_entry(self, entry: ClipEntry, store: HistoryStore) -> None:
@@ -1120,20 +1138,27 @@ class PopupWindow(Gtk.Window):
     def _place_frame(self, x: int, y: int) -> None:
         total_w = self.get_allocated_width()
         total_h = self.get_allocated_height()
-        width = min(POPUP_WIDTH, max(160, total_w - POPUP_EDGE_GAP * 2))
-        height = max(
-            160,
-            min(total_h // POPUP_VERTICAL_FRACTION, total_h - POPUP_EDGE_GAP * 2),
-        )
-        self.popup_width = width
-        self.popup_height = height
-        scroller_height = max(80, height - 44)
-        if len(self.views) > 1:
-            scroller_height = max(80, scroller_height - len(self.tab_bar.get_children()) * TAB_ROW_HEIGHT)
+        if self.device:
+            width = min(620, max(320, total_w - 24))
+            height = min(478, max(220, total_h - 60))
+            x = max(0, min(x - width // 2, total_w - width - 12))
+            y = min(42, max(0, total_h - height))
+        else:
+            width = min(POPUP_WIDTH, max(160, total_w - POPUP_EDGE_GAP * 2))
+            height = max(
+                160,
+                min(total_h // POPUP_VERTICAL_FRACTION, total_h - POPUP_EDGE_GAP * 2),
+            )
+            scroller_height = max(80, height - 44)
+            if len(self.views) > 1:
+                rows = len(self.tab_bar.get_children())
+                scroller_height = max(80, scroller_height - rows * TAB_ROW_HEIGHT)
+            for view in self.views:
+                view.scroller.set_max_content_height(scroller_height)
+                view.scroller.set_size_request(-1, scroller_height)
+
+        self.popup_width, self.popup_height = width, height
         self.frame.set_size_request(width, height)
-        for view in self.views:
-            view.scroller.set_max_content_height(scroller_height)
-            view.scroller.set_size_request(-1, scroller_height)
 
         # A corner of the box sits exactly on the cursor: down-right of the
         # cursor by default, flipping left/up only when the box would not fit.
@@ -1180,6 +1205,9 @@ class PopupWindow(Gtk.Window):
         else:
             self.hide()
         self.logical_visible = False
+        if self.device:
+            self.device.stop()
+            self.device = None
         self.awaiting_position = False
         self._pending_first_frame = False
         self._pending_placed_frame = False
@@ -1187,7 +1215,7 @@ class PopupWindow(Gtk.Window):
         visibility_path().write_text("hidden")
         log(f"popup hidden reason={reason}")
 
-    def show_popup(self) -> None:
+    def show_popup(self, kind=None) -> None:
         self._show_started = time.monotonic()
         self._pending_first_frame = True
         log("popup show requested")
@@ -1201,12 +1229,25 @@ class PopupWindow(Gtk.Window):
         ).start()
         if self.search.get_text():
             self.search.set_text("")
-        # Every open starts on the Computer tab, like it starts on page 1.
-        if self.active_index != 0:
-            self.select_view(0)
-        self.active_view.reset_page()
-        self.refresh()
-        self.scroller.get_vadjustment().set_value(0)
+        if kind:
+            # The daemon is launched by filename from the clipboard directory.
+            repo = str(Path(__file__).resolve().parents[1])
+            if repo not in sys.path:
+                sys.path.insert(0, repo)
+            from control_center.device_panel import DevicePanel
+
+            gallery = next(
+                (v for v in self.views if isinstance(v, GalleryView) and v.link.slug == kind),
+                None,
+            )
+            self.device = DevicePanel(self, kind, gallery)
+        else:
+            # Every Win+V open starts on the Computer tab and page 1.
+            if self.active_index != 0:
+                self.select_view(0)
+            self.active_view.reset_page()
+            self.refresh()
+            self.scroller.get_vadjustment().set_value(0)
         self.frame_pos = None
         self.awaiting_position = True
         self.frame.set_opacity(0)
@@ -1235,9 +1276,13 @@ class PopupWindow(Gtk.Window):
             self.present()
         visibility_path().write_text("visible")
         log(f"popup shown +{(time.monotonic() - self._show_started) * 1000:.1f}ms")
-        GLib.idle_add(self.search.grab_focus)
-        GLib.timeout_add(POSITION_FALLBACK_MS, self._fallback_position)
+        GLib.idle_add(self._focus_input)
+        GLib.timeout_add(24 if self.device else POSITION_FALLBACK_MS, self._fallback_position)
         GLib.timeout_add(250, self._log_focus_state)
+
+    def _focus_input(self):
+        if self.logical_visible:
+            (self.device.browse if self.device else self.search).grab_focus()
 
     def _fetch_target_window(self, token: int) -> None:
         info = focused_window_info()
@@ -1286,12 +1331,51 @@ class PopupWindow(Gtk.Window):
 
         GLib.timeout_add(150, park)
 
-    def toggle(self) -> None:
+    def toggle(self, kind=None) -> None:
         log(f"popup toggle visible={self.logical_visible}")
         if self.logical_visible:
+            current = self.device.kind if self.device else None
             self.hide_popup("toggle")
+            if kind == current:
+                return
+        # The warmed layer surface stays on the output where it was first
+        # mapped. Resolve the focused output before exposing private previews,
+        # including on empty workspaces with no target application.
+        monitors = self.get_display().get_n_monitors()
+        if monitors > 1 or (kind and not monitors):
+            self._target_token += 1
+            threading.Thread(
+                target=self._locate_output, args=(kind, self._target_token), daemon=True
+            ).start()
+        else:
+            self.show_popup(kind)
+
+    def _locate_output(self, kind, token):
+        try:
+            outputs = subprocess.check_output(["swaymsg", "-rt", "get_outputs"], timeout=0.4)
+            name = next((item["name"] for item in json.loads(outputs) if item.get("focused")), None)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            name = None
+        GLib.idle_add(self._open_on_output, kind, token, name)
+
+    def _open_on_output(self, kind, token, name):
+        if token != self._target_token:
             return
-        self.show_popup()
+        display = self.get_display()
+        for index in range(display.get_n_monitors()):
+            if name and self.get_screen().get_monitor_plug_name(index) == name:
+                monitor = display.get_monitor(index)
+                if monitor is None:
+                    continue
+                surface = self.get_window()
+                if not surface or display.get_monitor_at_window(surface) != monitor:
+                    GtkLayerShell.set_monitor(self, monitor)
+                break
+        else:
+            if kind:
+                notify_drop("Could not identify the active display. Try opening the device again.")
+                return
+        self.show_popup(kind)
 
     def is_popup_visible(self) -> bool:
         return self.logical_visible
@@ -1301,6 +1385,8 @@ class ControlServer:
     def __init__(self, sock_path: Path, on_command) -> None:
         self.sock_path = sock_path
         self.on_command = on_command
+        self.version = clipboard_popup.capture_version()
+        self.watcher = None
         self.thread = threading.Thread(target=self._serve, daemon=True)
 
     def start(self) -> None:
@@ -1316,9 +1402,14 @@ class ControlServer:
         log(f"control server listening at {self.sock_path}")
         while True:
             conn, _addr = server.accept()
-            with conn:
+            with conn, suppress(OSError, UnicodeDecodeError):
+                conn.settimeout(1.0)
                 data = conn.recv(4096).decode("utf-8").strip()
                 if data:
+                    if data == "capture-version":
+                        active = self.watcher is not None and self.watcher.poll() is None
+                        conn.sendall(self.version if active else b"offer stopped")
+                        continue
                     if data == "ping":
                         conn.sendall(b"ok\n")
                         continue
@@ -1332,13 +1423,17 @@ class ControlServer:
                         continue
                     log(f"control command {data}")
                     GLib.idle_add(self.on_command, data)
-                    conn.sendall(b"ok\n")
+                    reply = b"panel\n" if data in DEVICE_COMMANDS else b"ok\n"
+                    conn.sendall(reply)
+
+
+DEVICE_COMMANDS = {"device phone": "phone", "device tablet": "tablet"}
 
 
 class ClipboardApp:
     def __init__(self) -> None:
         self.store = HistoryStore(state_dir())
-        self.backend = ClipboardBackend(Path(clipboard_popup.__file__).resolve())
+        self.backend = ClipboardBackend()
         self.links = load_links(self._on_link_changed)
         self.window = PopupWindow(self.store, self.backend, self.links)
         self.control = ControlServer(socket_path(), self._handle_command)
@@ -1346,9 +1441,11 @@ class ClipboardApp:
 
     def start(self) -> None:
         log("daemon starting")
+        self.watch_process = self.backend.start_watch(
+            self.store, lambda: GLib.idle_add(self.window.refresh)
+        )
+        self.control.watcher = self.watch_process
         self.control.start()
-        self.watch_process = self.backend.start_watch()
-        self.backend.capture_current(self.store)
         visibility_path().write_text("hidden")
         # Pre-build the entry widgets so the first open reuses a warm,
         # already-constructed tree just like every later open, then map once
@@ -1370,11 +1467,6 @@ class ClipboardApp:
             return False
         if command == "toggle":
             self.window.toggle()
-        elif command == "capture":
-            changed = self.backend.capture_current(self.store)
-            if changed:
-                # Refresh even while hidden: paying the (now incremental)
-                # widget update at capture time keeps the tree warm so the
-                # next open never rebuilds anything.
-                self.window.refresh()
+        elif command in DEVICE_COMMANDS:
+            self.window.toggle(DEVICE_COMMANDS[command])
         return False

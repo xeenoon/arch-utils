@@ -6,6 +6,7 @@ from pathlib import Path
 
 from gi.repository import Gio, GLib
 
+from . import shortcuts
 from .library import Library
 from .monitors import Arrangement, display_page
 from .preferences import Preferences
@@ -16,31 +17,37 @@ PAGES = {
     "settings": (
         "Settings",
         "preferences-system-symbolic",
-        "Win + I",
+        "Mod4+i",
         "Hold the Windows key to reveal hidden bars.",
     ),
     "ui": (
         "UI/UX",
         "view-dual-symbolic",
-        "Win + I",
+        "Mod4+i",
         "Choose what appears in the overview and on the top bar.",
+    ),
+    "shortcuts": (
+        "Shortcuts",
+        "input-keyboard-symbolic",
+        "Mod4+i",
+        "Choose an action to change its key or mouse button. Apply to save your edits.",
     ),
     "gallery": (
         "App gallery",
         "view-grid-symbolic",
-        "Win + Shift + G",
+        "Mod4+Shift+g",
         "Click an app to open it or star it for quick access.",
     ),
     "quick": (
         "Quick apps",
         "starred-symbolic",
-        "Win + Q",
+        "Mod4+q",
         "The first six apps have shortcuts. Use the arrows to reorder them.",
     ),
     "displays": (
         "Displays",
         "video-display-symbolic",
-        "Win + P",
+        "Mod4+p",
         "Choose a scale to preview it. Higher percentages make text and apps larger.",
     ),
 }
@@ -56,6 +63,8 @@ class Window(Gtk.ApplicationWindow):
         self.connect("key-press-event", self.key_press)
         self.display_preview = None
         self.preferences = {}
+        self.editor = None
+        self.section = None
         self.library = None
         self.timeout = None
         self.nav = {}
@@ -67,10 +76,8 @@ class Window(Gtk.ApplicationWindow):
         branding.add(icon("computer-symbolic", 23))
         branding.add(label("Desktop", "brand"))
         sidebar.add(branding)
-        for key, (title, symbol, shortcut, _) in PAGES.items():
-            nav = button(
-                title, lambda k=key: self.show_page(k), symbol, "nav", f"{title}  ·  {shortcut}"
-            )
+        for key, (title, symbol, _, _) in PAGES.items():
+            nav = button(title, lambda k=key: self.show_page(k), symbol, "nav")
             sidebar.add(nav)
             self.nav[key] = nav
         body = box(True, 16, "body")
@@ -95,16 +102,31 @@ class Window(Gtk.ApplicationWindow):
         self.content = box(True)
         self.content.set_vexpand(True)
         body.add(self.content)
+        try:
+            self.update_shortcuts(shortcuts.load())
+        except (OSError, ValueError):
+            self.update_shortcuts({})
         self.show_all()
         self.connect("destroy", self.clean_up)
+
+    def update_shortcuts(self, changes):
+        self.remaps = changes
+        for key, (title, _, default, _) in PAGES.items():
+            chord = shortcuts.display(changes.get(default, default))
+            self.nav[key].set_tooltip_text(f"{title}  ·  {chord}")
+            if self.section == key:
+                self.shortcut.set_text(chord)
 
     def clean_up(self, *_):
         if self.timeout:
             GLib.source_remove(self.timeout)
-        self.library = self.preferences = None
+        self.library = self.preferences = self.editor = None
 
     def key_press(self, _, event):
         if event.keyval == Gdk.KEY_Escape:
+            if self.section == "shortcuts" and self.editor and self.editor.editing:
+                self.editor.cancel()
+                return True
             self.close()
             return True
         return False
@@ -132,12 +154,13 @@ class Window(Gtk.ApplicationWindow):
         ):
             return
         section = "displays" if page == "arrange" else page
+        self.section = section
         title, _, shortcut, hint = PAGES[section]
         if page == "arrange":
             title = "Arrange displays"
             hint = "Drag screens to match your desk, or enter exact positions below."
         self.heading.set_text(title)
-        self.shortcut.set_text(shortcut)
+        self.shortcut.set_text(shortcuts.display(self.remaps.get(shortcut, shortcut)))
         self.hint.set_text(hint)
         self.notice.hide()
         for key, nav in self.nav.items():
@@ -153,6 +176,12 @@ class Window(Gtk.ApplicationWindow):
                 model = Interface if page == "ui" else Settings
                 self.preferences[page] = Preferences(self, model)
             widget = self.preferences[page].widget
+        elif page == "shortcuts":
+            if self.editor is None:
+                from .shortcut_editor import ShortcutEditor
+
+                self.editor = ShortcutEditor(self)
+            widget = self.editor.widget
         elif page == "arrange":
             widget = Arrangement(self).widget
         elif page == "displays":
@@ -165,6 +194,11 @@ class Window(Gtk.ApplicationWindow):
         self.content.show_all()
         if page == "gallery":
             self.library.search.grab_focus()
+        elif page == "shortcuts":
+            if self.editor.editing:
+                self.editor.focus_input()
+            else:
+                self.editor.search.grab_focus()
         elif section == "displays":
             widget.child_focus(Gtk.DirectionType.TAB_FORWARD)
         elif page in self.preferences:

@@ -2,7 +2,7 @@
 
 A small Wayland-first clipboard history popup. Its main entry points are:
 
-- [clipboard_popup.py](clipboard_popup.py) — CLI entry point, daemon plumbing, history store. Deliberately GTK-free so the `toggle` keybinding and the per-copy `capture-hook` start in ~15 ms instead of paying the ~120 ms GTK import.
+- [clipboard_popup.py](clipboard_popup.py) — CLI entry point, daemon plumbing, history store. Deliberately GTK-free so the `toggle` keybinding starts in ~15 ms instead of paying the ~120 ms GTK import.
 - [clipboard_gui.py](clipboard_gui.py) — all GTK code; imported only by the long-running daemon.
 
 What it does:
@@ -15,6 +15,12 @@ What it does:
 - restores the chosen item to the clipboard on click
 - pastes immediately on click if `wtype` or `ydotool` is installed
 - targets a 50 ms open time from the keybind. The toggle client is a pure socket send, the daemon pre-builds the widget tree, and the overlay surface stays mapped (inert: no input region, no keyboard grab) so a show never pays a compositor map/configure round trip
+
+## Capture and privacy
+
+The native [clipboard watcher](offer_watch.c) uses Wayland’s `ext-data-control-v1` protocol on Sway. It ignores primary selections and offers marked sensitive before requesting any data. Each transfer uses a private pipe bound to that exact selection, so copying a [phone code](../docs/phone-messages.md) cannot replace the contents of a pending history entry. Win+V cannot identify passwords copied as ordinary text.
+
+When an app offers multiple formats, the watcher requests PNG first, then plain text. It never treats an arbitrary binary format as text. History accepts UTF-8 text up to 4 MiB and PNG images up to 64 MiB. It skips empty, oversized or stalled transfers after at most five seconds of reading. The watcher exits with the clipboard daemon or compositor.
 
 The Sway binding uses [toggle](toggle), a short Unix socket client. With OpenBSD netcat installed it sends the command directly. It falls back to the Python CLI if netcat or the daemon is missing.
 
@@ -36,9 +42,14 @@ The simplest workable approach is:
 
 Run these commands from `desktop-manager/clipboard` in the arch-utils checkout.
 
-Start the daemon:
+The desktop build installs the watcher in `$XDG_DATA_HOME/desktop-manager/clipboard/` (normally `~/.local/share/desktop-manager/clipboard/`). It can build from a read-only checkout.
+
+Reloading Sway can replace an older clipboard daemon on the same display when its script resolves to the same path. Existing history is retained. Migration between different checkouts is unverified. A daemon whose script resolves to a different path is left running.
+
+For a standalone build, install `gcc`, `make`, `pkgconf`, `wayland` and `wayland-protocols` first. Then build the watcher and start the daemon.
 
 ```bash
+make
 python3 clipboard_popup.py daemon
 ```
 

@@ -189,7 +189,7 @@ def main() -> int:
         for i in range(args.iterations):
             if args.after_copy:
                 subprocess.run(["wl-copy", f"perf after-copy payload {uuid.uuid4().hex}"], check=True)
-                time.sleep(0.6)  # wl-paste --watch -> capture-hook -> daemon refresh
+                time.sleep(0.6)  # Wayland offer -> history worker -> daemon refresh
             total_ms, _client_ms, daemon_ms = toggle_once(args.script, env)
             results.append(total_ms)
             flag = "" if total_ms <= args.budget_ms else "  <-- OVER BUDGET"

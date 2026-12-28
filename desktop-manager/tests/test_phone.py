@@ -15,6 +15,35 @@ class PhoneTests(unittest.TestCase):
         self.enterContext(patch.object(phone, "ROOT", self.root))
         self.call = self.enterContext(patch.object(phone, "call"))
 
+    @patch("clipboard.clipboard_popup.request_command", return_value=(0, "panel"))
+    @patch("clipboard.clipboard_popup.ensure_daemon", return_value=0)
+    def test_top_bar_opens_device_panel_without_mounting_storage(self, ensure, request):
+        for kind in ("phone", "tablet"):
+            self.assertEqual(phone.run(kind), 0)
+            request.assert_called_with(f"device {kind}")
+        self.assertEqual(ensure.call_count, 2)
+        self.call.assert_not_called()
+
+    @patch("control_center.phone.subprocess.run")
+    @patch("clipboard.clipboard_popup.request_command", return_value=(0, "ok"))
+    @patch("clipboard.clipboard_popup.ensure_daemon", return_value=0)
+    def test_old_daemon_does_not_silently_swallow_the_panel_command(self, ensure, request, notify):
+        self.assertEqual(phone.run("phone"), 1)
+        self.assertIn("Restart the clipboard daemon", notify.call_args.args[0][-1])
+        self.call.assert_not_called()
+
+    @patch("control_center.phone.os.execlp")
+    @patch("control_center.phone.gallery")
+    def test_browse_files_keeps_the_selected_tablet_and_opens_a_new_window(self, gallery, launch):
+        (self.root / "tablet-id").write_text("b")
+        self.call.return_value = ["a", "b"]
+        gallery.return_value = self.root / "Camera folder"
+        self.assertEqual(phone.run("tablet-files"), 0)
+        gallery.assert_called_once_with("b", "tablet")
+        launch.assert_called_once_with(
+            "dolphin", "dolphin", "--new-window", str(gallery.return_value)
+        )
+
     def test_selected_phone_never_falls_back_to_another_device(self):
         (self.root / "phone-id").write_text("my_phone\n")
         self.call.return_value = ["someone_else"]

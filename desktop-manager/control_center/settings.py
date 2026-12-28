@@ -48,7 +48,11 @@ def sway(*args):
     if not result.stdout:
         raise RuntimeError(result.stderr.strip() or "No response from Sway")
     replies = json.loads(result.stdout)
-    for reply in replies:
+    if replies == [] and args[:1] != ("-t",):
+        raise RuntimeError("Sway did not acknowledge the command")
+    for reply in replies if isinstance(replies, list) else [replies]:
+        if not reply or not isinstance(reply, dict):
+            raise RuntimeError("Unexpected reply from Sway")
         if not reply.get("success", True):
             raise RuntimeError(reply.get("error", "Sway rejected a command"))
     if result.returncode:

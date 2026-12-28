@@ -47,7 +47,7 @@
       "on-click": "__REPO_DIR__/control-center phone",
       "on-click-middle": "__REPO_DIR__/control-center phone-clipboard",
       "on-click-right": "kdeconnect-app",
-      "tooltip-format": "Open phone photos · Middle-click to send clipboard · Right-click for KDE Connect",
+      "tooltip-format": "Phone photos and messages · Middle-click to send clipboard · Right-click for KDE Connect",
       "signal": 10
     },
     "custom/tablet": {
@@ -57,13 +57,13 @@
       "on-click": "__REPO_DIR__/control-center tablet",
       "on-click-middle": "__REPO_DIR__/control-center tablet-clipboard",
       "on-click-right": "kdeconnect-app",
-      "tooltip-format": "Open tablet photos · Middle-click to send clipboard · Right-click for KDE Connect",
+      "tooltip-format": "Tablet photos and messages · Middle-click to send clipboard · Right-click for KDE Connect",
       "signal": 10
     },
     "custom/gallery": {
       "format": "{}",
       "on-click": "__REPO_DIR__/control-center gallery",
-      "tooltip-format": "App gallery · Win + Shift + G",
+      "tooltip-format": "App gallery · Browse installed apps",
       "exec": "__REPO_DIR__/control-center --bar-item gallery && echo '󰀻  Apps'",
       "interval": "once",
       "signal": 10
@@ -71,7 +71,7 @@
     "custom/quick": {
       "format": "{}",
       "on-click": "__REPO_DIR__/control-center quick",
-      "tooltip-format": "Quick apps · Win + Q",
+      "tooltip-format": "Quick apps · Open or reorder favourites",
       "exec": "__REPO_DIR__/control-center --bar-item quick && echo '★'",
       "interval": "once",
       "signal": 10
@@ -80,7 +80,7 @@
       "format": "{}",
       "on-click": "__REPO_DIR__/control-center settings",
       "on-click-right": "__REPO_DIR__/control-center displays",
-      "tooltip-format": "Settings · Win + I\nRight-click for displays · Win + P",
+      "tooltip-format": "Settings · Right-click for displays",
       "exec": "__REPO_DIR__/control-center --bar-item settings && echo ''",
       "interval": "once",
       "signal": 10
@@ -97,7 +97,7 @@
       "restart-interval": 3,
       "align": 0.5,
       "on-click": "__REPO_DIR__/popupctl toggle overview",
-      "tooltip-format": "Window overview · Super + Tab\nClose a window from its preview or press Super + Shift + Q"
+      "tooltip-format": "Window overview · Close a window from its preview"
     },
     "custom/sandbox": {
       "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-sandbox.json",

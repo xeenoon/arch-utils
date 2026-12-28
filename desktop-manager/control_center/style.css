@@ -48,12 +48,15 @@ entry { padding: 7px 11px; }
 entry image { color: @soft; }
 scale { padding: 4px 8px; }
 scale trough, switch { background: #484b4e; border: none; }
-scale highlight, switch:checked { background: @accent; }
+scale highlight { background: @accent; }
 scale slider, switch slider { background: @text; border: none; box-shadow: none; }
-switch:checked slider { background: @base; }
 scale trough, scale highlight { min-height: 5px; border-radius: 3px; }
 scale slider { min-width: 16px; min-height: 16px; margin: -6px; }
-switch:focus { box-shadow: 0 0 0 2px @base, 0 0 0 3px @accent; }
+switch { padding: 3px; border-radius: 12px; box-shadow: none; }
+switch slider { min-width: 18px; min-height: 18px; margin: 0; border-radius: 50%; outline: none; }
+switch:checked { background: #4386b2; }
+switch:disabled { opacity: 0.45; }
+switch:focus { box-shadow: 0 0 0 3px @accent, 0 0 0 2px @base; }
 .notice { color: #9be0b3; font-weight: bold; }
 #error { color: #ffa4a4; }
 .display-card, .scale-preview { padding: 15px 17px; }
@@ -71,3 +74,8 @@ spinbutton { padding: 0; }
 spinbutton entry, spinbutton button { background: transparent; padding: 5px 7px; border: none; }
 spinbutton button:hover { background: @hover; }
 spinbutton entry:focus, button.star:focus, button.close:focus { box-shadow: inset 0 0 0 1px @accent; }
+button.shortcut-row { padding: 7px 12px; }
+button.shortcut-row image { color: @soft; }
+.custom-key, #preview { color: @accent; }
+.shortcuts button.toggle:checked { background: #c0e2f8; color: @base; border-color: @accent; }
+.shortcuts button.toggle:checked:focus { box-shadow: inset 0 0 0 2px #477791; }

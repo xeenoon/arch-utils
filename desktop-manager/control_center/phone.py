@@ -31,8 +31,12 @@ def call(path, interface, method, args=None):
 
 
 def select_device(kind):
-    preference = ROOT / f"{kind}-id"
     online = call(DAEMON, "daemon", "devices", GLib.Variant("(bb)", (True, True)))
+    return choose_device(kind, online)
+
+
+def choose_device(kind, online):
+    preference = ROOT / f"{kind}-id"
     if preference.exists():
         device = preference.read_text().strip()
         if device not in online:
@@ -86,9 +90,23 @@ def gallery(device, kind="phone"):
 def run(action):
     try:
         kind, _, operation = action.partition("-")
+        if not operation:
+            # Photos are already synced by Win+V. An offline KDE Connect device
+            # should not prevent showing cached photos or the setup guidance.
+            from clipboard.clipboard_popup import ensure_daemon, request_command
+
+            if ensure_daemon() or request_command(f"device {kind}") != (0, "panel"):
+                raise RuntimeError(
+                    "Device panel unavailable. Restart the clipboard daemon or sign in again."
+                )
+            return 0
         device = select_device(kind)
         if operation == "clipboard":
-            call(f"{DAEMON}/devices/{device}/clipboard", "device.clipboard", "sendClipboard")
+            call(
+                f"{DAEMON}/devices/{device}/clipboard",
+                "device.clipboard",
+                "sendClipboard",
+            )
         else:
             os.execlp("dolphin", "dolphin", "--new-window", str(gallery(device, kind)))
     except (GLib.Error, OSError, RuntimeError) as error:

@@ -38,7 +38,7 @@ class Preferences:
         self.slider(rows, "scroll", "Scroll speed", 10, 200, 5, "%")
 
     def interface(self, rows):
-        rows.add(label("OVERVIEW   ·   SUPER + TAB", "section"))
+        rows.add(label("OVERVIEW", "section"))
         self.switch(rows, "close_button", "Close button on window previews")
         self.switch(rows, "manage_button", "Workspace and desktop menu button")
         self.switch(rows, "hints", "Navigation hints")

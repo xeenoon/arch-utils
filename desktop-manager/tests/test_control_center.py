@@ -188,6 +188,44 @@ class WindowActivationTests(TestCase):
 
 
 class IntegrationTests(TestCase):
+    def test_switch_knob_is_light_and_inside_the_track_in_both_states(self):
+        import cairo
+
+        from control_center.ui import Gdk, Gtk
+
+        if not Gtk.init_check()[0]:
+            self.skipTest("GTK display required")
+        css = Gtk.CssProvider()
+        css.load_from_path(str(ROOT / "control_center/style.css"))
+        screen = Gdk.Screen.get_default()
+        Gtk.StyleContext.add_provider_for_screen(
+            screen, css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+        )
+        self.addCleanup(Gtk.StyleContext.remove_provider_for_screen, screen, css)
+        for active in (False, True):
+            with self.subTest(active=active):
+                window = Gtk.OffscreenWindow()
+                self.addCleanup(window.destroy)
+                switch = Gtk.Switch(active=active)
+                switch.set_direction(Gtk.TextDirection.LTR)
+                window.add(switch)
+                window.show_all()
+                window.draw(cairo.Context(window.get_surface()))
+                image = window.get_pixbuf()
+                pixels = image.get_pixels()
+                width, height = image.get_width(), image.get_height()
+
+                def brightness(x, y):
+                    offset = y * image.get_rowstride() + x * image.get_n_channels()
+                    return sum(pixels[offset : offset + 3]) / 3
+
+                # The track should remain visible above, below and beyond the knob.
+                x = 3 * width // 4 if active else width // 4
+                edge = width - 2 if active else 1
+                knob = brightness(x, height // 2)
+                for px, py in ((x, 1), (x, height - 2), (edge, height // 2)):
+                    self.assertGreater(knob, brightness(px, py) + 50)
+
     def test_overview_and_optional_bar_buttons(self):
         config = (ROOT / "config/sway/config").read_text()
         bar = json.loads((ROOT / "config/waybar/config").read_text())[0]

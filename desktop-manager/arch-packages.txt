@@ -9,6 +9,11 @@ chromium
 dunst
 wmenu
 wl-clipboard
+make
+gcc
+pkgconf
+wayland
+wayland-protocols
 wtype
 grim
 slurp

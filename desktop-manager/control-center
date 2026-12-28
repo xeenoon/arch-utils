@@ -6,7 +6,14 @@ import sys
 
 from control_center.settings import BAR_ITEMS, SETTINGS, SLOTS, Interface, Settings
 
-DEVICE_ACTIONS = ("phone", "phone-clipboard", "tablet", "tablet-clipboard")
+DEVICE_ACTIONS = (
+    "phone",
+    "phone-clipboard",
+    "phone-files",
+    "tablet",
+    "tablet-clipboard",
+    "tablet-files",
+)
 
 
 def main():
@@ -15,7 +22,16 @@ def main():
         "page",
         nargs="?",
         default="settings",
-        choices=("settings", "ui", "gallery", "quick", "displays", "restore", *DEVICE_ACTIONS),
+        choices=(
+            "settings",
+            "ui",
+            "shortcuts",
+            "gallery",
+            "quick",
+            "displays",
+            "restore",
+            *DEVICE_ACTIONS,
+        ),
     )
     parser.add_argument("--slot", type=int, choices=range(1, SLOTS + 1))
     parser.add_argument("--bar-item", choices=BAR_ITEMS)

@@ -1,0 +1,30 @@
+.window-shell.devices {
+    color: #f3f4f5;
+    background: linear-gradient(135deg, rgba(24,25,27,0.985), rgba(13,14,16,0.985));
+    border: 1px solid #424448;
+    border-radius: 18px;
+    padding: 18px 20px 20px;
+    font: 14px "Adwaita Sans";
+}
+.devices label { color: inherit; }
+.devices .device-header { padding-bottom: 14px; margin-bottom: 12px; border-bottom: 1px solid #343639; }
+.devices .device-title { font-size: 21px; font-weight: bold; }
+.devices .device-heading { font-size: 16px; font-weight: bold; }
+.devices .device-muted, .devices .device-time { color: #afb5bb; font-size: 12px; }
+.devices .device-subhead { padding-bottom: 11px; }
+.devices .device-inbox { padding-left: 20px; margin-left: 20px; border-left: 1px solid #343639; }
+.devices .device-row { padding: 13px 4px 13px 0; border-bottom: 1px solid #303235; }
+.devices .device-notice { margin-top: 14px; color: #b8bdc3; font-size: 13px; }
+.devices .device-sender { font-size: 14px; font-weight: bold; }
+.devices .device-text { font-size: 13px; color: #c5c9ce; }
+.devices scrolledwindow, .devices viewport, .devices flowbox { background: transparent; border: 0; }
+.devices button {
+    box-shadow: none; text-shadow: none; color: #eef1f5; background: #26282c;
+    border: 1px solid #3d4146; border-radius: 9px; min-height: 0; min-width: 0;
+    padding: 8px 11px; font-size: 13px;
+}
+.devices button.device-copy { color: #bce3ff; padding: 4px 10px; margin-top: 4px; }
+.devices button.device-close { border-color: transparent; background: transparent; padding: 6px; }
+.devices button.gallery-button { padding: 2px; border-color: transparent; background: transparent; }
+.devices button:hover { background: #34383c; }
+.devices button:focus, .devices button.gallery-button:hover { border-color: #bce3ff; }

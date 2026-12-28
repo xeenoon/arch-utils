@@ -4,7 +4,7 @@ import threading
 
 from gi.repository import Gio, GLib
 
-from . import apps
+from . import apps, shortcuts
 from .settings import SLOTS, load_pins, save_pins
 from .ui import Gtk, Pango, box, button, label, scroll
 
@@ -211,7 +211,9 @@ class Library:
             content.add(label(title, expand=True))
             run.get_accessible().set_name(title)
             if i < SLOTS:
-                content.add(label(f"Win + F{i + 1}", "key"))
+                default = f"Mod4+F{i + 1}"
+                chord = self.window.remaps.get(default, default)
+                content.add(label(shortcuts.display(chord), "key"))
             run.add(content)
             row.add(run)
             for direction, symbol, text in [

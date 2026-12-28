@@ -243,6 +243,10 @@ validate_sources() {
   if [[ -d proof ]]; then
     PYTHONPYCACHEPREFIX="$pycache_prefix" python3 -m compileall -q proof -x '(^|/)artifacts/'
   fi
+  if ((CHECK_ONLY)); then
+    echo "==> Building the Wayland clipboard watcher in a temporary directory"
+    make -s -C clipboard BUILD_DIR="$pycache_prefix/clipboard-watch"
+  fi
   rm -rf "$pycache_prefix"
 
   echo "==> Validating shell wrappers"
@@ -291,6 +295,8 @@ install_desktop() {
   fi
 
   build_popup_gpu
+  echo "==> Building the Wayland clipboard watcher"
+  make -s -C "$REPO_DIR/clipboard" BUILD_DIR="$DATA_ROOT/clipboard"
 
   refresh_install_root
 
