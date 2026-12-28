@@ -9,6 +9,9 @@
     "height": 36,
     "spacing": 0,
     "modules-left": [
+      "custom/gallery",
+      "custom/quick",
+      "custom/settings",
       "custom/ws1",
       "custom/ws2",
       "custom/ws3",
@@ -25,6 +28,8 @@
       "custom/focused-window"
     ],
     "modules-right": [
+      "custom/phone",
+      "custom/tablet",
       "custom/keepass",
       "custom/processes",
       "custom/sandbox",
@@ -35,17 +40,64 @@
       "custom/battery",
       "custom/power"
     ],
+    "custom/phone": {
+      "exec": "__REPO_DIR__/control-center --bar-item phone && command -v kdeconnect-cli >/dev/null && echo '  Phone'",
+      "interval": "once",
+      "format": "{}",
+      "on-click": "__REPO_DIR__/control-center phone",
+      "on-click-middle": "__REPO_DIR__/control-center phone-clipboard",
+      "on-click-right": "kdeconnect-app",
+      "tooltip-format": "Phone photos and messages · Middle-click to send clipboard · Right-click for KDE Connect",
+      "signal": 10
+    },
+    "custom/tablet": {
+      "exec": "__REPO_DIR__/control-center --bar-item tablet && test -s \"${XDG_CONFIG_HOME:-$HOME/.config}/desktop-manager/tablet-id\" && command -v kdeconnect-cli >/dev/null && echo '  Tablet'",
+      "interval": "once",
+      "format": "{}",
+      "on-click": "__REPO_DIR__/control-center tablet",
+      "on-click-middle": "__REPO_DIR__/control-center tablet-clipboard",
+      "on-click-right": "kdeconnect-app",
+      "tooltip-format": "Tablet photos and messages · Middle-click to send clipboard · Right-click for KDE Connect",
+      "signal": 10
+    },
+    "custom/gallery": {
+      "format": "{}",
+      "on-click": "__REPO_DIR__/control-center gallery",
+      "tooltip-format": "App gallery · Browse installed apps",
+      "exec": "__REPO_DIR__/control-center --bar-item gallery && echo '󰀻  Apps'",
+      "interval": "once",
+      "signal": 10
+    },
+    "custom/quick": {
+      "format": "{}",
+      "on-click": "__REPO_DIR__/control-center quick",
+      "tooltip-format": "Quick apps · Open or reorder favourites",
+      "exec": "__REPO_DIR__/control-center --bar-item quick && echo '★'",
+      "interval": "once",
+      "signal": 10
+    },
+    "custom/settings": {
+      "format": "{}",
+      "on-click": "__REPO_DIR__/control-center settings",
+      "on-click-right": "__REPO_DIR__/control-center displays",
+      "tooltip-format": "Settings · Right-click for displays",
+      "exec": "__REPO_DIR__/control-center --bar-item settings && echo ''",
+      "interval": "once",
+      "signal": 10
+    },
     "custom/add-workspace": {
       "format": "+",
       "on-click": "python3 __REPO_DIR__/new_workspace.py",
-      "tooltip": false
+      "on-click-right": "__REPO_DIR__/popupctl toggle overview",
+      "tooltip-format": "New workspace · Right-click for overview"
     },
     "custom/focused-window": {
       "exec": "python3 __REPO_DIR__/focused_window_stream.py",
       "max-length": 22,
       "restart-interval": 3,
-      "tooltip": false,
-      "align": 0.5
+      "align": 0.5,
+      "on-click": "__REPO_DIR__/popupctl toggle overview",
+      "tooltip-format": "Window overview · Close a window from its preview"
     },
     "custom/sandbox": {
       "exec": "cat ${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/waybar-mod-sandbox.json",

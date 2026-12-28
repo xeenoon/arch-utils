@@ -49,6 +49,10 @@ output eDP-1 scale 1.5
 output HDMI-A-1 scale 1.0
 output * bg ~/.img/wallpapers/catppuccin_wallpaper_1.png fill
 
+# Display layout and optional workspace assignments.
+include ~/.config/sway/outputs
+include ~/.config/sway/workspaces
+
 ### Idle configuration
 #
 # Example:
@@ -76,10 +80,24 @@ input type:touchpad {
     # Kill focused window
     bindsym $mod+Shift+q kill
 
+    # Independent of popupd, so settings are available during popup recovery.
+    set $center __REPO_DIR__/control-center
+    bindsym --no-repeat $mod+i exec $center settings
+    bindsym --no-repeat $mod+Shift+g exec $center gallery
+    bindsym --no-repeat $mod+q exec $center quick
+    bindsym --no-repeat $mod+p exec $center displays
+    bindsym --no-repeat $mod+F1 exec $center --slot 1
+    bindsym --no-repeat $mod+F2 exec $center --slot 2
+    bindsym --no-repeat $mod+F3 exec $center --slot 3
+    bindsym --no-repeat $mod+F4 exec $center --slot 4
+    bindsym --no-repeat $mod+F5 exec $center --slot 5
+    bindsym --no-repeat $mod+F6 exec $center --slot 6
+    for_window [app_id="^io[.]github[.]archutils[.]Desktop$"] floating enable, move position center
+
     # Start your launcher
     bindsym $mod+d exec $menu
     bindsym --no-repeat $mod+space exec __REPO_DIR__/popupctl toggle launcher
-    bindsym --no-repeat $mod+v exec python3 __REPO_DIR__/clipboard/clipboard_popup.py toggle
+    bindsym --no-repeat $mod+v exec __REPO_DIR__/clipboard/toggle
 
     # Overview: every window on every workspace, as a grid of previews
     bindsym --no-repeat $mod+Tab exec __REPO_DIR__/popupctl toggle overview
@@ -241,14 +259,19 @@ bindsym $mod+r mode "resize"
     # Screenshot
     bindsym Print exec grim
 
+# Remap desktop defaults first. Machine and personal bindings still take priority.
+set $desktop_manager __REPO_DIR__
+include ~/.config/desktop-manager/shortcuts.conf
+
 include /etc/sway/config.d/*
 
 #
 # Background services:
 #
 exec_always dunst
+exec_always command -v kdeconnect-cli >/dev/null && exec /usr/bin/python3 '__REPO_DIR__/phone_messages.py'
 exec_always sh -c 'pkill -x poweralertd; exec poweralertd -s -i usb'
-exec_always python3 __REPO_DIR__/clipboard/clipboard_popup.py daemon >/dev/null 2>&1
+exec_always python3 '__REPO_DIR__/clipboard/clipboard_popup.py' daemon >/dev/null 2>&1
 exec_always sh __REPO_DIR__/workspace_compactor_ctl
 exec_always ~/.config/sway/scripts/waybar-reveal.sh listen
 exec_always python3 __REPO_DIR__/ytmcli_workspace.py
@@ -287,14 +310,17 @@ bar {
     modifier Mod4
 }
 
-# Bottom bar: just the date at the bottom-right. Same mode/modifier as the top
-# bar, so holding Mod4 reveals both together. sway launches `waybar -b bottombar`
-# which renders the "bottombar" object from waybar/config.
+# Waybar reads both objects and uses their explicit IPC IDs even with -b.
+# Keep the bottom bar's independent Sway mode without drawing both twice.
 bar {
     id bottombar
-    swaybar_command waybar
+    swaybar_command /usr/bin/true
     position bottom
     mode hide
     hidden_state hide
     modifier Mod4
 }
+
+# Keep personal shortcuts and settings outside the installed templates.
+include ~/.config/sway/local.conf
+exec_always $center restore

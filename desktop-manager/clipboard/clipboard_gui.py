@@ -1,14 +1,15 @@
-#!/usr/bin/env python3
 """GTK side of clipboard-popup. Imported only by the daemon process so the
-toggle/capture CLI paths never pay the GTK import cost."""
+toggle CLI path never pays the GTK import cost."""
 
+import json
 import os
 import socket
 import subprocess
+import sys
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
-from typing import Optional
 
 import cairo
 import gi
@@ -19,11 +20,9 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("GtkLayerShell", "0.1")
 gi.require_version("Pango", "1.0")
 
-from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, GtkLayerShell, Pango  # noqa: E402
-
-import clipboard_popup  # noqa: E402
-from clipboard_links import GalleryItem, Link, load_links  # noqa: E402
-from clipboard_popup import (  # noqa: E402
+import clipboard_popup
+from clipboard_links import GalleryItem, Link, load_links
+from clipboard_popup import (
     FOCUS_RESTORE_DELAY_MS,
     IMAGE_PREVIEW_MAX_HEIGHT,
     PAGE_SIZE,
@@ -34,6 +33,7 @@ from clipboard_popup import (  # noqa: E402
     POSITION_FALLBACK_MS,
     ClipboardBackend,
     ClipEntry,
+    FocusedWindow,
     HistoryStore,
     focused_window_info,
     format_timestamp,
@@ -43,6 +43,9 @@ from clipboard_popup import (  # noqa: E402
     text_preview,
     visibility_path,
 )
+from gallery_drag import GalleryDrag, deliver_x11, notify_drop
+from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, GtkLayerShell, Pango
+
 
 class EntryButton(Gtk.Button):
     def __init__(self, entry: ClipEntry, store: HistoryStore, on_activate, on_delete) -> None:
@@ -153,7 +156,8 @@ class EntryButton(Gtk.Button):
 
 GALLERY_COLUMNS = 3
 GALLERY_SPACING = 4
-TAB_BAR_HEIGHT = 26
+TAB_ROW_HEIGHT = 26
+TABS_PER_ROW = 3
 
 
 def _scroll_delta(adjustment: Gtk.Adjustment, event) -> float:
@@ -176,7 +180,7 @@ def _hit(widget: Gtk.Widget, window: Gtk.Widget, x: float, y: float) -> bool:
     return bx <= x <= bx + alloc.width and by <= y <= by + alloc.height
 
 
-def _to_png(data: bytes) -> Optional[bytes]:
+def _to_png(data: bytes) -> bytes | None:
     # Phone photos are JPEG/HEIF/WebP; the clipboard offers image/png, which
     # is what every paste target understands. Runs on a worker thread.
     try:
@@ -377,13 +381,16 @@ class HistoryView:
             self.refresh()
 
 
+CHAT_CLIENTS = {"chatgpt", "codex", "chromium", "google-chrome", "brave-browser"}
+
+
 class GalleryButton(Gtk.Button):
-    def __init__(self, item: GalleryItem, size: int, on_activate) -> None:
+    def __init__(self, item: GalleryItem, size: int, on_activate, link: Link) -> None:
         super().__init__()
         self.item = item
         self.size = size
         self.on_activate = on_activate
-        self.thumb_path: Optional[Path] = None
+        self.thumb_path: Path | None = None
         self.search_text = item.name.lower()
         self.set_relief(Gtk.ReliefStyle.NONE)
         self.set_tooltip_text(item.name)
@@ -393,9 +400,65 @@ class GalleryButton(Gtk.Button):
         self.image.set_size_request(size, size)
         self.add(self.image)
         self.connect("clicked", lambda *_: self.on_activate(self.item))
+        self.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, [], Gdk.DragAction.COPY)
+        self.drag_source_add_uri_targets()
+        self._retry: GalleryDrag | None = None
+        self.connect("drag-begin", self._begin_drag, link)
+        self.connect("drag-data-get", self._provide_photo)
+        self.connect("drag-end", self._finish_drag)
         self.update(item)
 
+    def _begin_drag(self, _widget, context, link):
+        photo, self._retry = self._retry, None
+        if not photo or (photo.finished and not photo.uri):
+            photo = GalleryDrag(link, self.item)
+        context.photo = photo
+        popup = self.get_toplevel()
+        popup.hide_popup("photo drag")
+        target = popup.target_window
+        if target and target.xid:
+            popup._route_x11_drop(self, target, context)
+
+        pixbuf = self.image.get_pixbuf()
+        if pixbuf is None:
+            return
+        if target and not target.xid and not photo.finished:
+            # Native browsers request the URI on entry and can discard the
+            # gesture if released before the original is available.
+            icon = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            icon.add(Gtk.Image.new_from_pixbuf(pixbuf))
+            label = Gtk.Label(label="Hold to load…")
+            label.get_style_context().add_class("gallery-drag-status")
+            icon.add(label)
+            icon.show_all()
+            Gtk.drag_set_icon_widget(context, icon, 8, 8)
+            photo.when_ready(lambda uri: label.set_text("Ready" if uri else "Unavailable"))
+        else:
+            Gtk.drag_set_icon_pixbuf(context, pixbuf, 8, 8)
+
+    def _finish_drag(self, _widget, context):
+        photo = context.photo
+        if photo.awaiting_uri and context.get_selected_action():
+            self._retry = photo
+            photo.when_ready(self._retry_ready)
+
+    def _retry_ready(self, uri):
+        if uri and self._retry and self._retry.uri == uri:
+            notify_drop("Photo loaded. Drag it again from Win+V to attach it.")
+
+    def _provide_photo(self, _widget, context, selection, _info, _timestamp):
+        photo = context.photo
+        uri = photo.get_uri()
+        if uri:
+            selection.set_uris([uri])
+        else:
+            notify_drop("Unable to fetch photo. Check the device connection.")
+
     def update(self, item: GalleryItem) -> None:
+        if item != self.item:
+            self._retry = None
+            self.search_text = item.name.lower()
+            self.set_tooltip_text(item.name)
         self.item = item
         if item.thumb_path == self.thumb_path and self.thumb_path is not None:
             return
@@ -479,7 +542,7 @@ class GalleryView:
         for index, item in enumerate(items):
             button = self.buttons.get(item.media_id)
             if button is None:
-                button = GalleryButton(item, self.thumb_size, self._activate)
+                button = GalleryButton(item, self.thumb_size, self._activate, self.link)
                 self.buttons[item.media_id] = button
                 self.grid.insert(button, index)
                 created += 1
@@ -549,11 +612,12 @@ class PopupWindow(Gtk.Window):
         self.backend = backend
         self.links = links
         self.logical_visible = False
+        self.device = None
         self.popup_width = POPUP_WIDTH
         self.popup_height = POPUP_DEFAULT_HEIGHT
-        self.frame_pos: Optional[tuple[int, int]] = None
+        self.frame_pos: tuple[int, int] | None = None
         self.awaiting_position = False
-        self.target_window: Optional[tuple[int, str]] = None
+        self.target_window: FocusedWindow | None = None
         self._target_token = 0
         self._show_started = 0.0
         self._pending_first_frame = False
@@ -637,21 +701,32 @@ class PopupWindow(Gtk.Window):
             self.stack.add_named(view.widget, str(index))
 
         self.tab_buttons: list[Gtk.Button] = []
-        self.tab_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
-        self.tab_bar.set_homogeneous(True)
-        self.tab_bar.set_size_request(-1, TAB_BAR_HEIGHT - 4)
+        self.tab_bar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         for index, view in enumerate(self.views):
+            if index % TABS_PER_ROW == 0:
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+                row.set_homogeneous(True)
+                row.set_size_request(-1, TAB_ROW_HEIGHT - 4)
+                self.tab_bar.pack_start(row, False, False, 0)
             tab = Gtk.Button(label=view.title)
+            tab.get_child().set_ellipsize(Pango.EllipsizeMode.END)
+            tab.set_tooltip_text(view.title)
             tab.set_focus_on_click(False)
             tab.get_style_context().add_class("tab-button")
             tab.connect("clicked", lambda _b, i=index: self.select_view(i))
-            self.tab_bar.pack_start(tab, True, True, 0)
+            row.pack_start(tab, True, True, 0)
             self.tab_buttons.append(tab)
         if len(self.views) > 1:
             outer.pack_start(self.tab_bar, False, False, 0)
         else:
             self.tab_bar.set_no_show_all(True)
-        outer.pack_start(self.stack, True, True, 0)
+        # Keep gallery buttons parented during a drag. Device mode adds its
+        # messages beside the very same grid used by Win+V.
+        self.body = Gtk.Box()
+        self.column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.column.pack_start(self.stack, True, True, 0)
+        self.body.pack_start(self.column, True, True, 0)
+        outer.pack_start(self.body, True, True, 0)
 
         self.search = Gtk.SearchEntry()
         self.search.set_placeholder_text("Search clipboard")
@@ -693,7 +768,7 @@ class PopupWindow(Gtk.Window):
         if term != view.search_term:
             view.set_search(term)
         log(f"tab selected {view.title}")
-        GLib.idle_add(self.search.grab_focus)
+        GLib.idle_add(self._focus_input)
 
     def _install_css(self) -> None:
         css = b"""
@@ -741,6 +816,8 @@ class PopupWindow(Gtk.Window):
         }
         .tab-button {
             background: transparent;
+            box-shadow: none;
+            text-shadow: none;
             border: 1px solid transparent;
             border-radius: 6px;
             color: #b3b3b3;
@@ -756,6 +833,13 @@ class PopupWindow(Gtk.Window):
             background: #2b2b2b;
             border-color: #3c3c3c;
             color: #f5f5f5;
+        }
+        .gallery-drag-status {
+            background: #222222;
+            color: #f5f5f5;
+            font: 12px "Adwaita Sans";
+            border-radius: 5px;
+            padding: 3px 6px;
         }
         .gallery-button {
             background: #222222;
@@ -850,7 +934,7 @@ class PopupWindow(Gtk.Window):
             # Warm-up map at daemon start: stay mapped but inert.
             self._set_inert(True)
             return False
-        GLib.idle_add(self.search.grab_focus)
+        GLib.idle_add(self._focus_input)
         # Sway only sends pointer-enter to a freshly mapped surface once the
         # cursor moves; jiggle it immediately so the enter event (and with it
         # the cursor position) arrives even when the mouse is stationary. The
@@ -891,6 +975,8 @@ class PopupWindow(Gtk.Window):
             log("popup escape")
             self.hide_popup("escape")
             return True
+        if self.device:
+            return False
         ctrl = event.state & Gdk.ModifierType.CONTROL_MASK
         if ctrl and event.keyval in (Gdk.KEY_Tab, Gdk.KEY_Page_Down):
             self.select_view(self.active_index + 1)
@@ -907,6 +993,8 @@ class PopupWindow(Gtk.Window):
         return False
 
     def _on_window_scroll(self, _widget, event):
+        if self.device:
+            return False  # Photos and messages scroll independently.
         # Wheel events that miss the list (frame border, search box, the
         # transparent overlay) still scroll it, so scrolling never depends
         # on which exact pixel the cursor sits on.
@@ -927,6 +1015,8 @@ class PopupWindow(Gtk.Window):
         if not inside:
             self.hide_popup("click outside")
             return True
+        if self.device:
+            return False
         # Fallback activation: GTK can mis-route the first press on a freshly
         # realized widget tree, in which case the press bubbles up here
         # unhandled. Hit-test it against the entries so one click always works.
@@ -957,6 +1047,8 @@ class PopupWindow(Gtk.Window):
                 affected = link.store is not None and view.store is link.store
             if affected:
                 view.refresh()
+                if self.device and self.device.gallery is view:
+                    self.device.update_gallery()
         return False
 
     def _activate_entry(self, entry: ClipEntry, store: HistoryStore) -> None:
@@ -966,10 +1058,47 @@ class PopupWindow(Gtk.Window):
         self.hide_popup("entry activated")
         GLib.timeout_add(FOCUS_RESTORE_DELAY_MS, self._paste_into_target, entry.kind, target)
 
+    def _route_x11_drop(self, button, target: FocusedWindow, source_context) -> None:
+        """Intercept only the focused XWayland editor for this one drag."""
+        if target.app.lower() not in CHAT_CLIENTS or not os.getenv("DISPLAY"):
+            return
+
+        # Keep other windows on the compositor's normal drag path. Only our
+        # own gallery button can drop onto this temporary input region.
+        region = cairo.Region(cairo.RectangleInt(*target.bounds))
+        self.get_window().input_shape_combine_region(region, 0, 0)
+        files = Gtk.TargetEntry.new("text/uri-list", Gtk.TargetFlags.SAME_APP, 0)
+        self.drag_dest_set(Gtk.DestDefaults.MOTION, [files], Gdk.DragAction.COPY)
+
+        point = None
+
+        def dropped(_widget, context, x, y, timestamp):
+            nonlocal point
+            if Gtk.drag_get_source_widget(context) is not button or not region.contains_point(x, y):
+                return False
+            point = x + target.output_origin[0], y + target.output_origin[1]
+            Gtk.drag_finish(context, True, False, timestamp)
+            return True
+
+        def end(*_):
+            self.disconnect(drop_handler)
+            button.disconnect(end_handler)
+            self.drag_dest_unset()
+            if not self.logical_visible:
+                # There may be no subsequent frame to commit the empty region.
+                self._set_inert(True)
+                self.queue_draw()
+                self.get_window().process_updates(True)
+            if point is not None:
+                source_context.photo.when_ready(lambda uri: deliver_x11(target, point, uri))
+
+        drop_handler = self.connect("drag-drop", dropped)
+        end_handler = button.connect("drag-end", end)
+
     def _activate_gallery_item(self, link: Link, item: GalleryItem) -> None:
         # The full photo has to come over from the device first (a few MB,
         # seconds over Wi-Fi), so close now and paste once it has landed.
-        log(f"gallery activated link={link.name} id={item.media_id} name={item.name}")
+        log(f"gallery activated link={link.name}")
         target = self.target_window
         self.hide_popup("gallery activated")
 
@@ -989,8 +1118,8 @@ class PopupWindow(Gtk.Window):
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _paste_into_target(self, kind: str, target: Optional[tuple[int, str]]) -> bool:
-        con_id, app = target if target else (None, "")
+    def _paste_into_target(self, kind: str, target: FocusedWindow | None) -> bool:
+        con_id, app = (target.con_id, target.app) if target else (None, "")
         if con_id is not None:
             subprocess.run(
                 ["swaymsg", f"[con_id={con_id}] focus"],
@@ -1009,20 +1138,27 @@ class PopupWindow(Gtk.Window):
     def _place_frame(self, x: int, y: int) -> None:
         total_w = self.get_allocated_width()
         total_h = self.get_allocated_height()
-        width = min(POPUP_WIDTH, max(160, total_w - POPUP_EDGE_GAP * 2))
-        height = max(
-            160,
-            min(total_h // POPUP_VERTICAL_FRACTION, total_h - POPUP_EDGE_GAP * 2),
-        )
-        self.popup_width = width
-        self.popup_height = height
-        scroller_height = max(80, height - 44)
-        if len(self.views) > 1:
-            scroller_height = max(80, scroller_height - TAB_BAR_HEIGHT)
+        if self.device:
+            width = min(620, max(320, total_w - 24))
+            height = min(478, max(220, total_h - 60))
+            x = max(0, min(x - width // 2, total_w - width - 12))
+            y = min(42, max(0, total_h - height))
+        else:
+            width = min(POPUP_WIDTH, max(160, total_w - POPUP_EDGE_GAP * 2))
+            height = max(
+                160,
+                min(total_h // POPUP_VERTICAL_FRACTION, total_h - POPUP_EDGE_GAP * 2),
+            )
+            scroller_height = max(80, height - 44)
+            if len(self.views) > 1:
+                rows = len(self.tab_bar.get_children())
+                scroller_height = max(80, scroller_height - rows * TAB_ROW_HEIGHT)
+            for view in self.views:
+                view.scroller.set_max_content_height(scroller_height)
+                view.scroller.set_size_request(-1, scroller_height)
+
+        self.popup_width, self.popup_height = width, height
         self.frame.set_size_request(width, height)
-        for view in self.views:
-            view.scroller.set_max_content_height(scroller_height)
-            view.scroller.set_size_request(-1, scroller_height)
 
         # A corner of the box sits exactly on the cursor: down-right of the
         # cursor by default, flipping left/up only when the box would not fit.
@@ -1069,6 +1205,9 @@ class PopupWindow(Gtk.Window):
         else:
             self.hide()
         self.logical_visible = False
+        if self.device:
+            self.device.stop()
+            self.device = None
         self.awaiting_position = False
         self._pending_first_frame = False
         self._pending_placed_frame = False
@@ -1076,7 +1215,7 @@ class PopupWindow(Gtk.Window):
         visibility_path().write_text("hidden")
         log(f"popup hidden reason={reason}")
 
-    def show_popup(self) -> None:
+    def show_popup(self, kind=None) -> None:
         self._show_started = time.monotonic()
         self._pending_first_frame = True
         log("popup show requested")
@@ -1090,12 +1229,25 @@ class PopupWindow(Gtk.Window):
         ).start()
         if self.search.get_text():
             self.search.set_text("")
-        # Every open starts on the Computer tab, like it starts on page 1.
-        if self.active_index != 0:
-            self.select_view(0)
-        self.active_view.reset_page()
-        self.refresh()
-        self.scroller.get_vadjustment().set_value(0)
+        if kind:
+            # The daemon is launched by filename from the clipboard directory.
+            repo = str(Path(__file__).resolve().parents[1])
+            if repo not in sys.path:
+                sys.path.insert(0, repo)
+            from control_center.device_panel import DevicePanel
+
+            gallery = next(
+                (v for v in self.views if isinstance(v, GalleryView) and v.link.slug == kind),
+                None,
+            )
+            self.device = DevicePanel(self, kind, gallery)
+        else:
+            # Every Win+V open starts on the Computer tab and page 1.
+            if self.active_index != 0:
+                self.select_view(0)
+            self.active_view.reset_page()
+            self.refresh()
+            self.scroller.get_vadjustment().set_value(0)
         self.frame_pos = None
         self.awaiting_position = True
         self.frame.set_opacity(0)
@@ -1124,9 +1276,13 @@ class PopupWindow(Gtk.Window):
             self.present()
         visibility_path().write_text("visible")
         log(f"popup shown +{(time.monotonic() - self._show_started) * 1000:.1f}ms")
-        GLib.idle_add(self.search.grab_focus)
-        GLib.timeout_add(POSITION_FALLBACK_MS, self._fallback_position)
+        GLib.idle_add(self._focus_input)
+        GLib.timeout_add(24 if self.device else POSITION_FALLBACK_MS, self._fallback_position)
         GLib.timeout_add(250, self._log_focus_state)
+
+    def _focus_input(self):
+        if self.logical_visible:
+            (self.device.browse if self.device else self.search).grab_focus()
 
     def _fetch_target_window(self, token: int) -> None:
         info = focused_window_info()
@@ -1175,12 +1331,51 @@ class PopupWindow(Gtk.Window):
 
         GLib.timeout_add(150, park)
 
-    def toggle(self) -> None:
+    def toggle(self, kind=None) -> None:
         log(f"popup toggle visible={self.logical_visible}")
         if self.logical_visible:
+            current = self.device.kind if self.device else None
             self.hide_popup("toggle")
+            if kind == current:
+                return
+        # The warmed layer surface stays on the output where it was first
+        # mapped. Resolve the focused output before exposing private previews,
+        # including on empty workspaces with no target application.
+        monitors = self.get_display().get_n_monitors()
+        if monitors > 1 or (kind and not monitors):
+            self._target_token += 1
+            threading.Thread(
+                target=self._locate_output, args=(kind, self._target_token), daemon=True
+            ).start()
+        else:
+            self.show_popup(kind)
+
+    def _locate_output(self, kind, token):
+        try:
+            outputs = subprocess.check_output(["swaymsg", "-rt", "get_outputs"], timeout=0.4)
+            name = next((item["name"] for item in json.loads(outputs) if item.get("focused")), None)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            name = None
+        GLib.idle_add(self._open_on_output, kind, token, name)
+
+    def _open_on_output(self, kind, token, name):
+        if token != self._target_token:
             return
-        self.show_popup()
+        display = self.get_display()
+        for index in range(display.get_n_monitors()):
+            if name and self.get_screen().get_monitor_plug_name(index) == name:
+                monitor = display.get_monitor(index)
+                if monitor is None:
+                    continue
+                surface = self.get_window()
+                if not surface or display.get_monitor_at_window(surface) != monitor:
+                    GtkLayerShell.set_monitor(self, monitor)
+                break
+        else:
+            if kind:
+                notify_drop("Could not identify the active display. Try opening the device again.")
+                return
+        self.show_popup(kind)
 
     def is_popup_visible(self) -> bool:
         return self.logical_visible
@@ -1190,6 +1385,8 @@ class ControlServer:
     def __init__(self, sock_path: Path, on_command) -> None:
         self.sock_path = sock_path
         self.on_command = on_command
+        self.version = clipboard_popup.capture_version()
+        self.watcher = None
         self.thread = threading.Thread(target=self._serve, daemon=True)
 
     def start(self) -> None:
@@ -1205,9 +1402,14 @@ class ControlServer:
         log(f"control server listening at {self.sock_path}")
         while True:
             conn, _addr = server.accept()
-            with conn:
+            with conn, suppress(OSError, UnicodeDecodeError):
+                conn.settimeout(1.0)
                 data = conn.recv(4096).decode("utf-8").strip()
                 if data:
+                    if data == "capture-version":
+                        active = self.watcher is not None and self.watcher.poll() is None
+                        conn.sendall(self.version if active else b"offer stopped")
+                        continue
                     if data == "ping":
                         conn.sendall(b"ok\n")
                         continue
@@ -1221,23 +1423,29 @@ class ControlServer:
                         continue
                     log(f"control command {data}")
                     GLib.idle_add(self.on_command, data)
-                    conn.sendall(b"ok\n")
+                    reply = b"panel\n" if data in DEVICE_COMMANDS else b"ok\n"
+                    conn.sendall(reply)
+
+
+DEVICE_COMMANDS = {"device phone": "phone", "device tablet": "tablet"}
 
 
 class ClipboardApp:
     def __init__(self) -> None:
         self.store = HistoryStore(state_dir())
-        self.backend = ClipboardBackend(Path(clipboard_popup.__file__).resolve())
+        self.backend = ClipboardBackend()
         self.links = load_links(self._on_link_changed)
         self.window = PopupWindow(self.store, self.backend, self.links)
         self.control = ControlServer(socket_path(), self._handle_command)
-        self.watch_process: Optional[subprocess.Popen] = None
+        self.watch_process: subprocess.Popen | None = None
 
     def start(self) -> None:
         log("daemon starting")
+        self.watch_process = self.backend.start_watch(
+            self.store, lambda: GLib.idle_add(self.window.refresh)
+        )
+        self.control.watcher = self.watch_process
         self.control.start()
-        self.watch_process = self.backend.start_watch()
-        self.backend.capture_current(self.store)
         visibility_path().write_text("hidden")
         # Pre-build the entry widgets so the first open reuses a warm,
         # already-constructed tree just like every later open, then map once
@@ -1259,11 +1467,6 @@ class ClipboardApp:
             return False
         if command == "toggle":
             self.window.toggle()
-        elif command == "capture":
-            changed = self.backend.capture_current(self.store)
-            if changed:
-                # Refresh even while hidden: paying the (now incremental)
-                # widget update at capture time keeps the tree warm so the
-                # next open never rebuilds anything.
-                self.window.refresh()
+        elif command in DEVICE_COMMANDS:
+            self.window.toggle(DEVICE_COMMANDS[command])
         return False

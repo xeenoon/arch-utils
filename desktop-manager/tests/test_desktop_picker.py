@@ -119,6 +119,18 @@ class PickerTeardownTests(PickerHarness):
                 exit_path()
                 self.assertIsNone(popupd.desktop_selection)
 
+    def test_review_disarms_the_chord_before_switching_to_overview(self):
+        overview = mock.Mock()
+        with mock.patch.dict(popupd.windows, {"overview": overview}), \
+                mock.patch.object(popupd, "show_popup") as show:
+            popupd.set_desktop_picker(2)
+            popupd.manage_desktop_target(2, None)
+            popupd.desktop_release()
+            show.assert_called_once_with("overview", flash=False)
+            overview.review_target.assert_called_once_with(2, None)
+            self.assertIsNone(popupd.desktop_selection)
+            self.assertEqual(self.switches, [])
+
     def test_a_stale_picker_never_swallows_the_next_digit(self) -> None:
         """Whatever closed the picker, the next Ctrl+$mod+N is a fresh
         desktop pick and not the tab of a desktop nobody is looking at."""

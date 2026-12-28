@@ -1,11 +1,34 @@
-#!/usr/bin/env python3
-"""Regression coverage for launcher popup sizing."""
+"""Regression coverage for launcher processes and popup sizing."""
 
 from __future__ import annotations
 
+import subprocess
 import unittest
+from unittest.mock import patch
 
-from launcher_popup import WrappingTextView, set_scroller_content_height
+from launcher_popup import (
+    DesktopApp,
+    WrappingTextView,
+    launch_desktop_app,
+    set_scroller_content_height,
+)
+
+
+class LauncherProcessTests(unittest.TestCase):
+    app = DesktopApp("sample.desktop", "Sample", "", "sample", ())
+
+    @patch("launcher_popup.subprocess.run")
+    def test_gui_children_cannot_hold_capture_pipes_open(self, run):
+        run.return_value.returncode = 0
+        self.assertEqual(launch_desktop_app(self.app), (True, ""))
+        self.assertIs(run.call_args.kwargs["stdout"], subprocess.DEVNULL)
+        self.assertIs(run.call_args.kwargs["stderr"], subprocess.DEVNULL)
+
+    @patch("launcher_popup.subprocess.Popen")
+    @patch("launcher_popup.subprocess.run", side_effect=subprocess.TimeoutExpired("gtk-launch", 3))
+    def test_timeout_does_not_launch_a_second_copy(self, run, popen):
+        self.assertFalse(launch_desktop_app(self.app)[0])
+        popen.assert_not_called()
 
 
 class ConstraintCheckingScroller:

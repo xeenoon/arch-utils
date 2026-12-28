@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""CLI and daemon plumbing for clipboard-popup. Deliberately free of GTK
-imports: the toggle keybinding and the per-copy capture hook run this file,
-and importing GTK costs ~10x the whole socket round-trip. The daemon lazily
-imports clipboard_gui, which holds all GTK code."""
+"""CLI and daemon plumbing for clipboard-popup.
+
+The toggle keybinding uses this module without paying the GTK import cost.
+Only the daemon imports clipboard_gui.
+"""
 
 import os
 import socket
@@ -34,32 +35,32 @@ def _fast_send(command: str) -> bool:
         return False
 
 
-# toggle is bound to a key and capture-hook runs on every copy; both are pure
-# socket sends when the daemon is up. Handle them before the imports below,
-# which triple interpreter startup time (~15ms vs ~50ms). Falls through to
-# the full CLI (which can spawn the daemon) only when the send fails.
-if __name__ == "__main__" and len(sys.argv) == 2 and sys.argv[1] in ("toggle", "capture-hook"):
-    if _fast_send("toggle" if sys.argv[1] == "toggle" else "capture"):
-        os._exit(0)
-    if sys.argv[1] == "capture-hook":
-        os._exit(0)
+# Keep the toggle keybinding on the fast path when the daemon is up.
+if __name__ == "__main__" and sys.argv[1:] == ["toggle"] and _fast_send("toggle"):
+    os._exit(0)
 
 import argparse
 import fcntl
 import hashlib
 import json
+import select
 import shutil
+import signal
+import struct
 import subprocess
 import threading
 import time
 import uuid
+from contextlib import suppress
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
-
 
 MAX_ENTRIES = 200
+MAX_TEXT_BYTES = 4 * 1024 * 1024
+MAX_IMAGE_BYTES = 64 * 1024 * 1024
+OFFER_TIMEOUT = 5
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 PAGE_SIZE = 50
 POPUP_WIDTH = 252
 POPUP_DEFAULT_HEIGHT = 260
@@ -99,7 +100,7 @@ SANDBOX_MANAGER_DIR = Path(os.environ.get(
 ))
 
 
-def is_terminal_app(app: Optional[str]) -> bool:
+def is_terminal_app(app: str | None) -> bool:
     if not app:
         return False
     lowered = app.lower()
@@ -135,23 +136,110 @@ def log(message: str) -> None:
         stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
         with log_path().open("a") as handle:
             handle.write(f"{stamp} {message}\n")
-    except Exception:
-        pass
+    except (OSError, UnicodeError):
+        return
 
 
 def acquire_daemon_lock():
     path = state_dir() / "daemon.lock"
     path.parent.mkdir(parents=True, exist_ok=True)
-    lock_file = path.open("w")
+    lock_file = path.open("a+")
     try:
         fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         lock_file.close()
         return None
-    lock_file.write(str(os.getpid()))
+    lock_file.seek(0)
     lock_file.truncate()
+    lock_file.write(str(os.getpid()))
     lock_file.flush()
     return lock_file
+
+
+def watcher_path() -> Path:
+    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
+    return data / "desktop-manager/clipboard/offer-watch"
+
+
+def capture_version() -> bytes:
+    files = (Path(__file__), Path(__file__).with_name("clipboard_gui.py"), watcher_path())
+    try:
+        return b"offer " + b" ".join(str(path.stat().st_mtime_ns).encode() for path in files)
+    except OSError:
+        return b"offer unavailable"
+
+
+def _argv(pid: int) -> list[str]:
+    args = Path(f"/proc/{pid}/cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+    return [os.fsdecode(arg) for arg in args]
+
+
+def _stop_owned(fd: int) -> bool:
+    poller = select.poll()
+    poller.register(fd, select.POLLIN)
+    try:
+        signal.pidfd_send_signal(fd, signal.SIGTERM)
+    except ProcessLookupError:
+        return True
+    return bool(poller.poll(1200))
+
+
+def _stop_legacy_watch(proc, script):
+    # Old wl-paste --watch has no parent-death signal. Match its full command
+    # and parent. Leave clipboard owners and other watches alone.
+    children = proc / "task" / proc.name / "children"
+    for child in children.read_text().split():
+        with suppress(ProcessLookupError, FileNotFoundError):
+            child_fd = os.pidfd_open(int(child))
+            try:
+                argv = _argv(int(child))
+                if (len(argv) == 5 and Path(argv[0]).name == "wl-paste"
+                        and argv[1] == "--watch" and Path(argv[2]).samefile(sys.executable)
+                        and Path(argv[3]).resolve() == script and argv[4] == "capture-hook"
+                        and not _stop_owned(child_fd)):
+                    return False
+            finally:
+                os.close(child_fd)
+    return True
+
+
+def migrate_daemon() -> bool:
+    """On reload, replace only our older daemon on this display."""
+    if not os.environ.get("WAYLAND_DISPLAY") or not os.access(watcher_path(), os.X_OK):
+        return False
+    try:
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(1)
+            client.connect(str(socket_path()))
+            creds = client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+            pid, uid, _ = struct.unpack("3i", creds)
+            if uid != os.getuid() or pid <= 1:
+                return False
+            owner = os.pidfd_open(pid)
+            try:
+                proc = Path(f"/proc/{pid}")
+                args = _argv(pid)
+                script = Path(__file__).resolve()
+                if (len(args) != 3 or args[2] != "daemon"
+                        or (proc / "cwd" / args[1]).resolve() != script
+                        or not (proc / "exe").samefile(sys.executable)
+                        or b"WAYLAND_DISPLAY=" + os.environb[b"WAYLAND_DISPLAY"]
+                        not in (proc / "environ").read_bytes().split(b"\0")):
+                    return False
+                client.sendall(b"capture-version")
+                client.shutdown(socket.SHUT_WR)
+                version = client.recv(256).strip()
+                # The original control server replies 'ok' to every unknown command.
+                if version == b"ok":
+                    if not _stop_legacy_watch(proc, script):
+                        return False
+                elif not version.startswith(b"offer ") or version == capture_version():
+                    return False
+                return _stop_owned(owner)
+            finally:
+                os.close(owner)
+    except OSError:
+        return False
 
 
 @dataclass
@@ -160,8 +248,8 @@ class ClipEntry:
     kind: str
     mime: str
     created_at: float
-    text: Optional[str] = None
-    image_path: Optional[str] = None
+    text: str | None = None
+    image_path: str | None = None
     sha256: str = ""
 
 
@@ -182,7 +270,7 @@ class HistoryStore:
         try:
             data = json.loads(self.index_path.read_text())
             return [ClipEntry(**item) for item in data]
-        except Exception:
+        except (OSError, ValueError, TypeError):
             return []
 
     def _save(self) -> None:
@@ -205,10 +293,8 @@ class HistoryStore:
             self.entries = self.entries[:MAX_ENTRIES]
             for item in stale:
                 if item.image_path:
-                    try:
+                    with suppress(OSError):
                         (self.root / item.image_path).unlink(missing_ok=True)
-                    except Exception:
-                        pass
             self._save()
             self.version += 1
             return True
@@ -220,10 +306,8 @@ class HistoryStore:
                     continue
                 removed = self.entries.pop(index)
                 if removed.image_path and not any(item.image_path == removed.image_path for item in self.entries):
-                    try:
+                    with suppress(OSError):
                         (self.root / removed.image_path).unlink(missing_ok=True)
-                    except Exception:
-                        pass
                 self._save()
                 self.version += 1
                 return True
@@ -233,30 +317,42 @@ class HistoryStore:
         with self.lock:
             return list(self.entries)
 
-    def resolve_image_path(self, entry: ClipEntry) -> Optional[Path]:
+    def resolve_image_path(self, entry: ClipEntry) -> Path | None:
         if not entry.image_path:
             return None
         return self.root / entry.image_path
 
 
 class ClipboardBackend:
-    def __init__(self, script_path: Path) -> None:
-        self.script_path = script_path
+    def __init__(self, watcher: Path | None = None) -> None:
+        self.watcher = watcher or watcher_path()
 
-    def list_types(self) -> list[str]:
-        proc = subprocess.run(["wl-paste", "--list-types"], capture_output=True, text=True)
-        if proc.returncode != 0:
-            return []
-        return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    @staticmethod
+    def read_offer(fd: int, limit: int) -> bytes | None:
+        deadline = time.monotonic() + OFFER_TIMEOUT
+        data = bytearray()
+        os.set_inheritable(fd, False)
+        os.set_blocking(fd, False)
+        poller = select.poll()
+        poller.register(fd, select.POLLIN)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not poller.poll(remaining * 1000):
+                return None
+            try:
+                chunk = os.read(fd, 65536)
+            except BlockingIOError:
+                continue
+            if not chunk:
+                return bytes(data)
+            data.extend(chunk)
+            if len(data) > limit:
+                return None
 
-    def capture_current(self, store: HistoryStore) -> bool:
-        types = self.list_types()
-        if not types:
-            return False
-
-        if "image/png" in types:
-            data = subprocess.run(["wl-paste", "--type", "image/png"], capture_output=True).stdout
-            if not data:
+    @staticmethod
+    def capture_offer(store: HistoryStore, kind: bytes, data: bytes) -> bool:
+        if kind == b"i":
+            if not data.startswith(PNG_SIGNATURE):
                 return False
             digest = hashlib.sha256(data).hexdigest()
             filename = store.images_dir / f"{digest}.png"
@@ -272,25 +368,49 @@ class ClipboardBackend:
             )
             return store.add(entry)
 
-        preferred = next((mime for mime in ("text/plain;charset=utf-8", "UTF8_STRING", "STRING", "TEXT", "text/plain") if mime in types), None)
-        if not preferred:
+        if kind != b"t" or b"\0" in data:
             return False
-        proc = subprocess.run(["wl-paste", "--no-newline", "--type", preferred], capture_output=True, text=True)
-        if proc.returncode != 0:
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
             return False
-        text = proc.stdout
         if not text.strip():
             return False
-        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
         entry = ClipEntry(
             entry_id=uuid.uuid4().hex,
             kind="text",
-            mime=preferred,
+            mime="text/plain;charset=utf-8",
             created_at=time.time(),
             text=text,
-            sha256=digest,
+            sha256=hashlib.sha256(data).hexdigest(),
         )
         return store.add(entry)
+
+    def _receive_offers(self, channel, store, changed):
+        with channel:
+            while True:
+                kind, descriptors, _, _ = socket.recv_fds(channel, 1, 1)
+                if not descriptors:
+                    return
+                with os.fdopen(descriptors[0], "rb") as offer, suppress(OSError):
+                    self._capture_pipe(offer.fileno(), store, changed, kind)
+
+    def _capture_pipe(self, fd, store, changed, kind):
+        limit = MAX_IMAGE_BYTES if kind == b"i" else MAX_TEXT_BYTES
+        data = self.read_offer(fd, limit)
+        if data and self.capture_offer(store, kind, data):
+            changed()
+
+    def _watch_worker(self, proc, channel, store, changed):
+        try:
+            self._receive_offers(channel, store, changed)
+        finally:
+            try:
+                status = proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                status = proc.wait(timeout=1)
+            log(f"Clipboard watcher stopped ({status}). Check Wayland ext-data-control-v1 and reload Sway.")
 
     def restore(self, entry: ClipEntry, store: HistoryStore) -> None:
         if entry.kind == "image":
@@ -300,14 +420,27 @@ class ClipboardBackend:
             return
         subprocess.run(["wl-copy"], input=(entry.text or "").encode("utf-8"), check=False)
 
-    def start_watch(self) -> subprocess.Popen:
-        return subprocess.Popen(
-            ["wl-paste", "--watch", sys.executable, str(self.script_path), "capture-hook"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+    def start_watch(self, store: HistoryStore, changed) -> subprocess.Popen | None:
+        # Only the worker reads payloads and writes history. GTK receives a
+        # change signal. Never fall back to querying a later selection.
+        reader, writer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        try:
+            with writer:
+                proc = subprocess.Popen(
+                    [str(self.watcher), str(os.getpid())],
+                    stdout=writer,
+                    stderr=subprocess.DEVNULL,
+                )
+        except OSError:
+            reader.close()
+            log("Clipboard capture unavailable. Run make -C clipboard.")
+            return None
+        threading.Thread(
+            target=self._watch_worker, args=(proc, reader, store, changed), daemon=True
+        ).start()
+        return proc
 
-    def paste_command(self, kind: str, app: Optional[str]) -> Optional[list[str]]:
+    def paste_command(self, kind: str, app: str | None) -> list[str] | None:
         if (app or "").lower() == "wlroots":
             # Host virtual-keyboard events are re-encoded by the nested
             # compositor. Inject the paste chord on the sandbox's own seat.
@@ -347,34 +480,48 @@ def text_preview(text: str, limit: int = 160) -> str:
     return compact[: limit - 1] + "…"
 
 
-def focused_window_info() -> Optional[tuple[int, str]]:
-    result = subprocess.run(
-        ["swaymsg", "-t", "get_tree"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if result.returncode != 0:
-        return None
-    try:
-        tree = json.loads(result.stdout)
-    except json.JSONDecodeError:
-        return None
+@dataclass(frozen=True)
+class FocusedWindow:
+    con_id: int
+    app: str
+    xid: int | None
+    # The popup spans one output. X11 uses global desktop coordinates.
+    output_origin: tuple[int, int]
+    bounds: tuple[int, int, int, int]
 
-    def walk(node):
+
+def focused_window(tree: dict) -> FocusedWindow | None:
+    def walk(node, origin):
+        rect = node.get("rect", {})
+        if node.get("type") == "output":
+            origin = rect["x"], rect["y"]
         if node.get("focused") and node.get("type") in ("con", "floating_con"):
-            return node
+            app = node.get("app_id") or (node.get("window_properties") or {}).get("class") or ""
+            client = node["window_rect"]
+            bounds = (
+                rect["x"] + client["x"] - origin[0],
+                rect["y"] + client["y"] - origin[1],
+                client["width"],
+                client["height"],
+            )
+            return FocusedWindow(node["id"], app, node.get("window"), origin, bounds)
         for child in node.get("nodes", []) + node.get("floating_nodes", []):
-            found = walk(child)
+            found = walk(child, origin)
             if found is not None:
                 return found
         return None
 
-    node = walk(tree)
-    if node is None or node.get("id") is None:
+    return walk(tree, (0, 0))
+
+
+def focused_window_info() -> FocusedWindow | None:
+    try:
+        result = subprocess.run(
+            ["swaymsg", "-rt", "get_tree"], capture_output=True, timeout=1, check=True
+        )
+        return focused_window(json.loads(result.stdout))
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
         return None
-    app = node.get("app_id") or (node.get("window_properties") or {}).get("class") or ""
-    return int(node["id"]), app
 
 
 def request_command(command: str) -> tuple[int, str]:
@@ -422,13 +569,10 @@ def ensure_daemon() -> int:
     return 1
 
 
-def cmd_capture_hook(_args) -> int:
-    send_command("capture")
-    return 0
-
-
 def cmd_daemon(_args) -> int:
     lock_file = acquire_daemon_lock()
+    if lock_file is None and migrate_daemon():
+        lock_file = acquire_daemon_lock()
     if lock_file is None:
         log("daemon already running, exiting")
         return 0
@@ -449,7 +593,7 @@ def cmd_toggle(_args) -> int:
 
 
 def cmd_copy_debug(_args) -> int:
-    data = subprocess.run(["wl-paste", "--list-types"], capture_output=True, text=True)
+    data = subprocess.run(["wl-paste", "--list-types"], capture_output=True, text=True, check=False)
     print(data.stdout)
     return data.returncode
 
@@ -468,7 +612,6 @@ def main() -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("daemon")
     sub.add_parser("toggle")
-    sub.add_parser("capture-hook")
     sub.add_parser("copy-debug")
     sub.add_parser("status")
     args = parser.parse_args()
@@ -476,7 +619,6 @@ def main() -> int:
     commands = {
         "daemon": cmd_daemon,
         "toggle": cmd_toggle,
-        "capture-hook": cmd_capture_hook,
         "copy-debug": cmd_copy_debug,
         "status": cmd_status,
     }

@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 import argparse
 import ast
-import configparser
 import difflib
 import json
 import math
 import os
-import shlex
 import signal
 import subprocess
 import threading
@@ -24,8 +22,9 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("GtkLayerShell", "0.1")
 gi.require_version("Pango", "1.0")
 
-from gi.repository import Gdk, GLib, Gtk, GtkLayerShell, Pango
+from gi.repository import Gdk, Gio, GioUnix, GLib, Gtk, GtkLayerShell, Pango
 
+from control_center import apps as desktop_apps
 from popup_theme import BAR_HEIGHT, BAR_OVERLAP, JOIN_MASK_HEIGHT, center_popup, draw_attached_shell, themed_css
 
 GLib.set_prgname("waybar-launcher")
@@ -55,27 +54,6 @@ POPUP_NAME = "launcher"
 WINDOW_TITLE = "searchbar"
 DAEMON_PID_FILE = f"{os.environ.get('XDG_RUNTIME_DIR', f'/run/user/{os.getuid()}')}/launcher-popup-daemon.pid"
 GOOGLE_SEARCH = "https://www.google.com/search?q="
-APP_DIR = os.path.dirname(os.path.abspath(__file__))
-# The session-checkpoint Chromium wrapper is only used when the experimental
-# session-restore stack was opted into at build time (./build.sh
-# --session-restore writes this sentinel). Otherwise launch plain Chromium so
-# the launcher does not load the checkpoint extension or accumulate captures.
-_STATE_ROOT = os.path.join(
-    os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
-    "desktop-manager",
-)
-_SESSION_RESTORE_FLAG = os.path.join(_STATE_ROOT, "session-restore.enabled")
-if os.path.exists(_SESSION_RESTORE_FLAG):
-    CHROMIUM_SESSION_LAUNCHER = os.path.join(
-        APP_DIR, "chromium_session", "bin", "chromium-with-session"
-    )
-else:
-    CHROMIUM_SESSION_LAUNCHER = "chromium"
-ICON_SEARCH_PATHS = [
-    os.path.expanduser("~/.local/share/applications"),
-    "/usr/local/share/applications",
-    "/usr/share/applications",
-]
 
 
 @dataclass(frozen=True)
@@ -256,59 +234,16 @@ def normalize_alias(value: str) -> str:
 
 
 def load_desktop_apps():
-    apps: dict[str, DesktopApp] = {}
-    for base in ICON_SEARCH_PATHS:
-        if not os.path.isdir(base):
-            continue
-        for root, _dirs, files in os.walk(base):
-            for filename in files:
-                if not filename.endswith(".desktop"):
-                    continue
-                desktop_id = filename
-                path = os.path.join(root, filename)
-                parser = configparser.ConfigParser(interpolation=None, strict=False)
-                try:
-                    parser.read(path, encoding="utf-8")
-                except Exception:
-                    continue
-                if "Desktop Entry" not in parser:
-                    continue
-                entry = parser["Desktop Entry"]
-                if entry.get("Type", "Application") != "Application":
-                    continue
-                if entry.get("Hidden", "").lower() == "true":
-                    continue
-                if entry.get("NoDisplay", "").lower() == "true":
-                    continue
-                name = entry.get("Name", "").strip()
-                if not name:
-                    continue
-                icon = entry.get("Icon", "").strip()
-                exec_line = entry.get("Exec", "").strip()
-                stem = os.path.splitext(filename)[0]
-                aliases = {
-                    normalize_alias(name),
-                    normalize_alias(stem),
-                }
-                generic_name = entry.get("GenericName", "").strip()
-                if generic_name:
-                    aliases.add(normalize_alias(generic_name))
-                if exec_line:
-                    try:
-                        exec_first = shlex.split(exec_line)[0]
-                        aliases.add(normalize_alias(os.path.basename(exec_first)))
-                    except Exception:
-                        pass
-                aliases = tuple(sorted(alias for alias in aliases if alias))
-                if not aliases:
-                    continue
-                apps[desktop_id] = DesktopApp(
-                    desktop_id=desktop_id,
-                    name=name,
-                    icon=icon,
-                    exec_line=exec_line,
-                    aliases=aliases,
-                )
+    # Use the same XDG precedence, Flatpak exports and localized names as the gallery.
+    apps = {}
+    for key, info in desktop_apps.catalog().items():
+        aliases = {normalize_alias(value) for value in desktop_apps.aliases(info, key)}
+        aliases.discard("")
+        if aliases:
+            apps[key] = DesktopApp(
+                key, info.get_display_name(), info.get_string("Icon") or "",
+                info.get_commandline() or "", tuple(sorted(aliases)),
+            )
     return apps
 
 
@@ -334,43 +269,41 @@ def app_rank(app: DesktopApp, query: str):
     )
 
 
+def launch_with_gio(desktop_id):
+    try:
+        info = GioUnix.DesktopAppInfo.new(desktop_id)
+        if info is None:
+            return False, "Application is no longer installed"
+        desktop_apps.launch(info)
+        return True, ""
+    except (GLib.Error, RuntimeError, OSError, TypeError) as exc:
+        return False, str(exc)
+
+
 def launch_desktop_app(app: DesktopApp):
-    # gtk-launch would bypass the checkpoint extension for Chromium. Preserve
-    # the desktop entry's arguments but replace only its executable.
-    if "chromium" in app.desktop_id.casefold() or "chromium" in app.exec_line.casefold():
-        try:
-            parts = [part for part in shlex.split(app.exec_line) if not part.startswith("%")]
-            cmd = [CHROMIUM_SESSION_LAUNCHER, *parts[1:]]
-            subprocess.Popen(
-                cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            return True, ""
-        except Exception as exc:
-            return False, str(exc)
-    result = subprocess.run(
-        ["gtk-launch", app.desktop_id],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    if app.desktop_id == "chromium.desktop":
+        return launch_with_gio(app.desktop_id)
+    # Apps may inherit gtk-launch's output descriptors for their entire
+    # lifetime. Captured pipes would block the shared popup event loop.
+    try:
+        result = subprocess.run(
+            ["gtk-launch", app.desktop_id],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return False, "gtk-launch timed out"
+    except FileNotFoundError:
+        # Do not run raw Exec tokens. GIO handles field codes, D-Bus activation,
+        # terminal apps and Flatpak file-forwarding markers.
+        return launch_with_gio(app.desktop_id)
+    except OSError as exc:
+        return False, str(exc)
     if result.returncode == 0:
         return True, ""
-    if app.exec_line:
-        try:
-            cmd = [part for part in shlex.split(app.exec_line) if not part.startswith("%")]
-            subprocess.Popen(
-                cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            return True, ""
-        except Exception as exc:
-            return False, str(exc)
-    return False, result.stderr.strip() or result.stdout.strip() or "launch failed"
+    return False, f"gtk-launch exited with status {result.returncode}"
 
 
 def open_google_search(query: str):
@@ -380,7 +313,7 @@ def open_google_search(query: str):
     # popup and waybar stuck on screen the whole time.
     try:
         subprocess.Popen(
-            [CHROMIUM_SESSION_LAUNCHER, "--new-window", url],
+            [desktop_apps.chromium_executable(), "--new-window", url],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
@@ -480,6 +413,7 @@ class LauncherPopup(Gtk.Window):
         self._hosted = bool(args.hosted)
         self._daemon = bool(args.daemon)
         self._closing = False
+        self._launch_request = None
         self._loading = False
         self._loading_tick = 0
         self._loading_timeout_id = None
@@ -493,6 +427,10 @@ class LauncherPopup(Gtk.Window):
         self._shell_height = MIN_WINDOW_HEIGHT
         self.apps = load_desktop_apps()
         self.trie = build_trie(self.apps)
+        self.apps_dirty = False
+        monitor = Gio.AppInfoMonitor.get()
+        handler = monitor.connect("changed", self.invalidate_apps)
+        self.connect("destroy", lambda *_: monitor.disconnect(handler))
         self.pending_suggestion: DesktopApp | None = None
 
         self.set_decorated(False)
@@ -674,7 +612,14 @@ class LauncherPopup(Gtk.Window):
         GtkLayerShell.set_margin(self, GtkLayerShell.Edge.LEFT, max(x, 0))
         GtkLayerShell.set_margin(self, GtkLayerShell.Edge.TOP, max(y, 0))
 
+    def invalidate_apps(self, *_):
+        self.apps_dirty = True
+
     def show_window(self):
+        if self.apps_dirty:
+            self.apps = load_desktop_apps()
+            self.trie = build_trie(self.apps)
+            self.apps_dirty = False
         # We also show the waybar so the launcher isn't stranded alone; the
         # daemon owns bar visibility because only it knows which side of the
         # toggle we're on (popupctl can't tell over a stateless SIGUSR1).
@@ -693,6 +638,7 @@ class LauncherPopup(Gtk.Window):
         return False
 
     def hide_window(self, hide_bar=True):
+        self._launch_request = None
         # Reset transient state so a re-show starts clean, then hide the
         # window. Bar visibility depends on WHY we're hiding:
         #   hide_bar=True (default): Escape / focus-out / launch-successful /
@@ -1130,11 +1076,23 @@ class LauncherPopup(Gtk.Window):
         return None
 
     def launch_app(self, app: DesktopApp):
-        ok, message = launch_desktop_app(app)
-        if ok:
-            self.dismiss()
-        else:
-            self.set_status(f"Failed to launch {app.name}: {message}")
+        if self._launch_request is not None:
+            return
+        request = self._launch_request = object()
+
+        def finish(ok, message):
+            if not self._closing and self._launch_request is request:
+                self._launch_request = None
+                if ok:
+                    self.dismiss()
+                else:
+                    self.set_status(f"Failed to launch {app.name}: {message}")
+            return False
+
+        def launch():
+            GLib.idle_add(finish, *launch_desktop_app(app))
+
+        threading.Thread(target=launch, daemon=True).start()
 
     def submit_query(self, text: str | None = None):
         if self._loading:

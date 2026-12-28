@@ -3,8 +3,8 @@
 
 Each item on the wheel is one workspace drawn as its actual tiling grid —
 every window a tile in its real split geometry, nested splits and floating
-windows included. The carousel steps between desktops; the windows inside
-the centred desktop are picked with up/down.
+windows included. Up and down select desktops. Shift and left or right
+select a window on the centred workspace.
 
 Opening it does not cut to a new screen. The workspace you are on is
 already filling it, 1:1, and then scales down into the centre of the wheel
@@ -56,6 +56,7 @@ from gi.repository import (Gdk, GdkPixbuf, Gio, GLib, Gtk, GtkLayerShell,
                            Pango, PangoCairo)
 
 import desktops as desktops_model
+import overview_controls
 import sphere_gl
 import workspace_shots
 from workspace_shots import ShotCache, Window, Workspace
@@ -880,35 +881,6 @@ def rounded_rect(cr, x, y, w, h, r) -> None:
     cr.close_path()
 
 
-def text_surface(text: str, size: float, rgb: tuple, bold: bool = False,
-                 scale: float = 1.0):
-    """One line of text on its own little surface, ready to be a texture.
-
-    Drawn at the device scale so it stays crisp when the GPU blits it
-    back at logical size."""
-    if not text:
-        return None
-    probe = cairo.Context(cairo.ImageSurface(cairo.FORMAT_ARGB32, 1, 1))
-    font = Pango.FontDescription(
-        f"Adwaita Sans {'Bold ' if bold else ''}{size * scale:.1f}px")
-    layout = PangoCairo.create_layout(probe)
-    layout.set_font_description(font)
-    layout.set_text(text, -1)
-    width, height = layout.get_pixel_size()
-    if width < 1 or height < 1:
-        return None
-    surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
-    cr = cairo.Context(surface)
-    layout = PangoCairo.create_layout(cr)
-    layout.set_font_description(font)
-    layout.set_text(text, -1)
-    cr.set_source_rgb(*rgb)
-    cr.move_to(0, 0)
-    PangoCairo.show_layout(cr, layout)
-    surface.flush()
-    return surface, width / scale, height / scale
-
-
 def draw_text(cr, text, x, y, w, size, rgb, alpha=1.0, bold=False, center=False):
     """One ellipsized line, clipped to w. Returns the drawn width."""
     if w <= 0 or not text or alpha <= 0.01:
@@ -992,7 +964,6 @@ class OverviewPopup(Gtk.Window):
         self._pixbufs = {}
         self._faces = {}
         self._textures = {}
-        self._text_cache = {}
         self._stale_textures = []
         self._face_budget = 0
         self._face_pending = False
@@ -1056,11 +1027,14 @@ class OverviewPopup(Gtk.Window):
         self.canvas.connect("motion-notify-event", self.on_motion)
         self.canvas.connect("scroll-event", self.on_scroll)
         self.canvas.connect("enter-notify-event", self.on_pointer_entered)
-        self.add(self.canvas)
-
+        self.overlay = Gtk.Overlay()
+        self.overlay.add(self.canvas)
+        self.add(self.overlay)
+        self.controls = overview_controls.Controls(self, self.overlay)
+        self.canvas.connect("size-allocate", self.on_canvas_size)
         self.apply_css()
         self.start_decoding()
-        self.canvas.add_tick_callback(self.on_tick)
+        self._tick = self.canvas.add_tick_callback(self.on_tick)
 
     # -- model -----------------------------------------------------------
 
@@ -1070,6 +1044,7 @@ class OverviewPopup(Gtk.Window):
         Everything here is per-opening; the caches and the GL context are
         deliberately left alone, which is the whole point of the window
         staying alive between opens."""
+        self._cards = []
         self.workspaces = self.load_workspaces()
         self.load_layout()
         self.locate_current()
@@ -1095,10 +1070,42 @@ class OverviewPopup(Gtk.Window):
         trace_begin()
         trace("reopen:start", shots=len(_shot_cache), faces=len(_face_cache))
         self.reload()
+        self.controls.reset()
         trace("reopen:reloaded")
         self.start_decoding()
         trace("reopen:decoding-started")
         self.redraw()
+
+    def review_target(self, desktop, local):
+        for row, band in enumerate(self.rows):
+            for col, slot in enumerate(band):
+                if slot.desktop == desktop and (local is None or local == slot.local):
+                    self.go_to(row, col)
+                    self.controls.review_group(local is None or not slot.workspace)
+                    return
+        self.controls.notice("That workspace is no longer available.")
+
+    def refresh_after_action(self, live):
+        # Never capture the overview itself. Keep only unchanged previews.
+        unchanged = {ws.name for ws in live if ws in self.workspaces}
+        self._pixbufs = {k: v for k, v in self._pixbufs.items() if k in unchanged}
+        self._cards = []
+        self._hover = None
+        self._hover_add = False
+        self.workspaces = live
+        self.load_layout()
+        self.locate_current()
+        self.open_t = 1.0
+        self.drop_textures()
+        self.redraw()
+
+    def on_canvas_size(self, *_):
+        self.controls.update()
+
+    def preview_rect(self, win):
+        rect = sphere_slot(0, 0, *self.output_size(), self.card_frac())[:4]
+        picture, _ = self.split_face(rect)
+        return map_rect(win.rect, self.current_slot().workspace.rect, picture)
 
     def load_workspaces(self) -> list:
         trace("load_workspaces:start")
@@ -1125,6 +1132,7 @@ class OverviewPopup(Gtk.Window):
         """Which desktops have rows: those holding workspaces, plus any
         reserved while still empty."""
         self.reserved = [] if self.args.dummy else desktops_model.load()
+        self._existing_reservations = set(self.reserved)
         self.rows = build_rows(self.workspaces, self.reserved)
 
     def desktop_rows(self) -> int:
@@ -1141,14 +1149,10 @@ class OverviewPopup(Gtk.Window):
         """Centre the sphere on the workspace that is actually on screen,
         so frame one lines up with the live desktop. If you are somewhere
         the overview does not list, there is nothing to zoom out of."""
-        here = None
-        for r, row in enumerate(self.rows):
-            for c, slot in enumerate(row):
-                if slot.visible:
-                    here = (r, c)
-                    break
-            if here:
-                break
+        visible = [(r, c) for r, row in enumerate(self.rows)
+                   for c, slot in enumerate(row) if slot.visible]
+        here = next(((r, c) for r, c in visible if self.rows[r][c].workspace.focused),
+                    visible[0] if visible else None)
         self._from_desktop = here is not None
         self.row, self.col = here or (0, 0)
         self.row = min(self.row, len(self.rows) - 1)
@@ -1188,7 +1192,8 @@ class OverviewPopup(Gtk.Window):
         if alloc.width > 1 and alloc.height > 1:
             return alloc.width, alloc.height
         if self.workspaces:
-            _x, _y, w, h = self.workspaces[0].rect
+            focused = next((ws for ws in self.workspaces if ws.focused), self.workspaces[0])
+            _x, _y, w, h = focused.rect
             if w and h:
                 return w, h
         screen = self.get_screen()
@@ -1366,7 +1371,7 @@ class OverviewPopup(Gtk.Window):
 
     def apply_css(self):
         provider = Gtk.CssProvider()
-        provider.load_from_data(b"window { background: transparent; }")
+        provider.load_from_data(overview_controls.CSS)
         self.css_provider = provider
         Gtk.StyleContext.add_provider_for_screen(
             Gdk.Screen.get_default(), provider,
@@ -1402,7 +1407,10 @@ class OverviewPopup(Gtk.Window):
                 moved = True
         if moved:
             self.redraw()
-        return GLib.SOURCE_CONTINUE
+            return GLib.SOURCE_CONTINUE
+        self._tick = None
+        self._last_tick = None
+        return GLib.SOURCE_REMOVE
 
     def row_center(self, row: int) -> float:
         """The column a row is centred on.
@@ -1463,6 +1471,7 @@ class OverviewPopup(Gtk.Window):
         area.make_current()
         if area.get_error() is not None:
             self.gl = None
+            GLib.idle_add(self.fall_back_to_cpu)
             return
         try:
             self.gl = sphere_gl.SphereRenderer()
@@ -1486,7 +1495,7 @@ class OverviewPopup(Gtk.Window):
         print("overview: no GL context, drawing on the CPU",
               file=sys.stderr, flush=True)
         events = self.canvas.get_events()
-        self.remove(self.canvas)
+        self.overlay.remove(self.canvas)
         self.canvas = Gtk.DrawingArea()
         self.canvas.add_events(events)
         self.canvas.connect("draw", self.on_draw)
@@ -1494,9 +1503,10 @@ class OverviewPopup(Gtk.Window):
         self.canvas.connect("motion-notify-event", self.on_motion)
         self.canvas.connect("scroll-event", self.on_scroll)
         self.canvas.connect("enter-notify-event", self.on_pointer_entered)
-        self.add(self.canvas)
+        self.overlay.add(self.canvas)
+        self.canvas.connect("size-allocate", self.on_canvas_size)
         self.canvas.show_all()
-        self.canvas.add_tick_callback(self.on_tick)
+        self._tick = self.canvas.add_tick_callback(self.on_tick)
         return GLib.SOURCE_REMOVE
 
     def on_gl_unrealize(self, area):
@@ -1512,8 +1522,6 @@ class OverviewPopup(Gtk.Window):
             if area.get_error() is None:
                 from OpenGL import GL
                 doomed = [v[1] for v in self._textures.values() if v and v[1]]
-                doomed += [t for t, _w, _h in self._text_cache.values()
-                           if isinstance(t, int) and t]
                 doomed += self._stale_textures
                 if doomed:
                     GL.glDeleteTextures(doomed)
@@ -1522,7 +1530,6 @@ class OverviewPopup(Gtk.Window):
         self._stale_textures = []
         self.gl = None
         self._textures.clear()
-        self._text_cache.clear()
 
     def drop_textures(self, name: str = None) -> None:
         """Retire cached faces. Deleting a texture needs a current GL
@@ -1545,6 +1552,10 @@ class OverviewPopup(Gtk.Window):
     def redraw(self) -> None:
         """One entry point, because a GLArea wants queue_render and a
         DrawingArea wants queue_draw."""
+        if self._tick is None and (self.open_t < 1 or self.target_x != self.off_x
+                                   or self.target_y != self.off_y):
+            self._tick = self.canvas.add_tick_callback(self.on_tick)
+        self.controls.update()
         if self.gl is not None:
             self.canvas.queue_render()
         else:
@@ -1654,36 +1665,6 @@ class OverviewPopup(Gtk.Window):
             if held and held[1]:
                 self._stale_textures.append(held[1])
 
-    def text_texture(self, text: str, size: float, rgb: tuple,
-                     bold: bool = False):
-        """(texture, width, height) for a line of text, cached by content.
-        Positions move every frame; the glyphs do not."""
-        key = (text, size, rgb, bold)
-        if key in self._text_cache:
-            return self._text_cache[key]
-        made = text_surface(text, size, rgb, bold, self.device_scale())
-        entry = None
-        if made is not None:
-            surface, width, height = made
-            try:
-                entry = (sphere_gl.upload_surface(surface), width, height)
-            except Exception:
-                entry = None
-        self._text_cache[key] = entry
-        return entry
-
-    def gl_text(self, text: str, x: float, y: float, size: float, rgb: tuple,
-                alpha: float, bold: bool = False, width: float = None):
-        entry = self.text_texture(text, size, rgb, bold)
-        if entry is None or entry[0] is None or alpha <= 0.01:
-            return 0.0
-        texture, tw, th = entry
-        if width is not None and tw > width:
-            return 0.0                 # would not fit; better to say nothing
-        out_w, out_h = self.output_size()
-        self.gl.blit(out_w, out_h, (x, y, tw, th), texture, alpha)
-        return tw
-
     def on_gl_render(self, area, _context):
         if self.gl is None:
             return False
@@ -1742,7 +1723,6 @@ class OverviewPopup(Gtk.Window):
                   f"scale={scale} radius={radius:.0f}",
                   file=sys.stderr, flush=True)
 
-        self.gl_header(out_w, eased)
         now = time.perf_counter()
         trace("frame", open_t=round(self.open_t, 3), cards=len(batch),
               ms=round((now - frame_started) * 1000, 2),
@@ -1757,36 +1737,23 @@ class OverviewPopup(Gtk.Window):
         return True
 
 
-    def gl_header(self, width: int, eased: float):
-        title, subtitle = self.header_text()
-        margin = 36
-        self.gl_text(title, margin, 8, 17, TEXT_RGB, eased, bold=True)
-        self.gl_text(subtitle, margin, 31, 11, MUTED_RGB, eased)
-        hint = ("↹ ← →  workspace    ↑ ↓  desktop    ⇧← →  window"
-                "    ⏎  focus    esc")
-        entry = self.text_texture(hint, 10, MUTED_RGB, False)
-        if entry is not None and entry[0] is not None:
-            self.gl_text(hint, width - margin - entry[1], 20, 10, MUTED_RGB,
-                         eased * 0.8)
-
     def header_text(self) -> tuple:
         slot = self.current_slot()
         if slot is None:
             return "No workspaces", ""
         win = self.current_window()
-        where = f"desktop {slot.desktop}  ·  workspace {slot.local}"
+        where = f"Desktop {slot.desktop}  ›  Workspace {slot.local}"
         if slot.is_add:
             return "New desktop", "⏎ or click to make one and go there"
         if slot.workspace is None:
-            return f"Workspace {slot.local}", f"{where}  ·  not created yet"
+            return where, "Reserved  ·  Enter to open"
         if win is None:
-            return f"Workspace {slot.local}", f"{where}  ·  empty"
-        return (win.title or win.app_id), f"{win.app_id}  ·  {where}"
+            return where, "Empty"
+        return (win.title or win.app_id), f"{where}  ›  {win.app_id}"
 
     # -- CPU drawing (fallback when GL is unavailable) --------------------
 
     def on_draw(self, widget, cr):
-        out_w = widget.get_allocated_width()
         eased = ease_out_cubic(self.open_t)
 
         cr.set_operator(cairo.OPERATOR_SOURCE)
@@ -1794,9 +1761,7 @@ class OverviewPopup(Gtk.Window):
         cr.paint()
         cr.set_operator(cairo.OPERATOR_OVER)
 
-        t_cards = time.perf_counter()
         self._cards = self.cards()
-        t_geom = time.perf_counter()
         for (row, col, slot, rect, alpha, _z, d_col, d_row,
              quad, point) in self._cards:
             self.draw_card(cr, row, col, slot, rect, alpha, eased,
@@ -1804,35 +1769,7 @@ class OverviewPopup(Gtk.Window):
                                    and abs(d_col) < 0.5 and abs(d_row) < 0.5),
                            quad=quad, point=point,
                            distance=max(abs(d_col), abs(d_row)))
-        self.draw_header(cr, out_w, eased)
         return False
-
-    def draw_header(self, cr, width: int, eased: float):
-        slot = self.current_slot()
-        title, subtitle = "No workspaces", ""
-        if slot is not None:
-            win = self.current_window()
-            where = f"desktop {slot.desktop}  ·  workspace {slot.local}"
-            if slot.is_add:
-                title = "New desktop"
-                subtitle = "⏎ or click to make one and go there"
-            elif slot.workspace is None:
-                title = f"Workspace {slot.local}"
-                subtitle = f"{where}  ·  not created yet"
-            elif win is None:
-                title = f"Workspace {slot.local}"
-                subtitle = f"{where}  ·  empty"
-            else:
-                title = win.title or win.app_id
-                subtitle = f"{win.app_id}  ·  {where}"
-        margin = 36
-        inner = max(1, width - 2 * margin)
-        draw_text(cr, title, margin, 8, inner * 0.34, 17, TEXT_RGB, eased, bold=True)
-        draw_text(cr, subtitle, margin, 31, inner * 0.34, 11, MUTED_RGB, eased)
-        hint = ("↹ ← →  workspace    ↑ ↓  desktop    ⇧← →  window"
-                "    ⏎  focus    esc")
-        draw_text(cr, hint, margin + inner * 0.62, 20, inner * 0.38, 10,
-                  MUTED_RGB, eased * 0.8)
 
     def draw_card(self, cr, row: int, col: int, slot: Slot, rect: tuple,
                   alpha: float, eased: float, facing: bool = False,
@@ -1970,7 +1907,6 @@ class OverviewPopup(Gtk.Window):
                    ui: float = 1.0):
         """Everything on a card's surface: ground, window tiles, border,
         and the label band along the bottom."""
-        whole = rect
         rect, band = self.split_face(rect)
         x, y, w, h = rect
         cr.save()
@@ -2006,7 +1942,6 @@ class OverviewPopup(Gtk.Window):
         """The new-desktop seat: a card-shaped dashed outline with a plus,
         so it reads as "a desktop could go here" rather than as a control
         bolted onto the chrome."""
-        whole = rect
         rect, band = self.split_face(rect)
         x, y, w, h = rect
         hovered = self._hover_add
@@ -2161,8 +2096,8 @@ class OverviewPopup(Gtk.Window):
         if not right:
             return
         colour = LIVE_RGB if right == "live" else MUTED_RGB
-        entry = draw_text(cr, right, x + w * 0.60, baseline, w * 0.38 - 6 * ui,
-                          size * 0.86, colour, alpha)
+        draw_text(cr, right, x + w * 0.60, baseline, w * 0.38 - 6 * ui,
+                  size * 0.86, colour, alpha)
 
 
     def step_workspace(self, delta: int):
@@ -2266,7 +2201,10 @@ class OverviewPopup(Gtk.Window):
         existing = [row[0].desktop for row in self.rows if not row[0].is_add]
         fresh = desktops_model.next_desktop(existing)
         self.reserved = sorted(set(self.reserved) | {fresh})
-        desktops_model.save(self.reserved)
+        if not desktops_model.save(self.reserved):
+            self.reserved.remove(fresh)
+            self.controls.notice("Could not save the new desktop.")
+            return
         self.rows = build_rows(self.workspaces, self.reserved)
         self._hover_add = False
         if focus:
@@ -2288,20 +2226,15 @@ class OverviewPopup(Gtk.Window):
             return
         occupied = {desktops_model.desktop_of(ws.num) for ws in self.workspaces
                     if ws.num >= 1 and ws.windows}
+        # Sweep only provisional additions from this opening. Opening the
+        # overview on another monitor must never erase a saved reservation.
+        visible = {desktops_model.desktop_of(ws.num) for ws in self.workspaces if ws.visible}
         kept = desktops_model.surviving_reservations(
-            self.reserved, occupied, keep=(keep or self.landing_desktop(),))
+            self.reserved, occupied, keep=visible | {keep} | self._existing_reservations)
         if kept == self.reserved:
             return
         self.reserved = kept
         desktops_model.save(kept)
-
-    def landing_desktop(self) -> int:
-        """The desktop left showing once the overview goes away."""
-        for row in self.rows:
-            for slot in row:
-                if slot.visible:
-                    return slot.desktop
-        return 0
 
     # -- input -----------------------------------------------------------
 
@@ -2328,7 +2261,8 @@ class OverviewPopup(Gtk.Window):
         `keep` is the desktop being landed on, spared from the sweep of
         blank ones even though it has nothing in it yet."""
         trace_dump("while open")
-        self.sweep_blank_desktops(keep)
+        if not self.controls.busy:
+            self.sweep_blank_desktops(keep)
         if self._hosted:
             self.hide()
             try:
@@ -2343,8 +2277,15 @@ class OverviewPopup(Gtk.Window):
     def on_key_press(self, _widget, event):
         key = event.keyval
         shift = bool(event.state & Gdk.ModifierType.SHIFT_MASK)
+        if self.controls.active:
+            return self.controls.handle_key(key)
+        self._hover = None
         if key == Gdk.KEY_Escape:
             self.dismiss()
+        elif key in (Gdk.KEY_Menu, Gdk.KEY_F10):
+            self.controls.menu()
+        elif key == Gdk.KEY_Delete:
+            self.controls.review_selected()
         elif key in (Gdk.KEY_Right, Gdk.KEY_l):
             self.step_window(1) if shift else self.step_workspace(1)
         elif key in (Gdk.KEY_Left, Gdk.KEY_h):
@@ -2388,6 +2329,9 @@ class OverviewPopup(Gtk.Window):
         """Horizontal scroll runs the equator, vertical the meridian —
         workspaces sideways, desktops up and down. A mouse wheel has only
         the vertical axis, so shift+wheel reaches the workspaces."""
+        if self.controls.active:
+            return True
+        self._hover = None
         direction = event.direction
         now = time.monotonic()
         if direction != Gdk.ScrollDirection.SMOOTH:
@@ -2473,7 +2417,7 @@ class OverviewPopup(Gtk.Window):
                     and abs(d_row) < 0.5 and slot.workspace is not None):
                 for w_index in reversed(range(len(slot.windows))):
                     tile = map_rect(slot.windows[w_index].rect,
-                                    slot.workspace.rect, rect)
+                                    slot.workspace.rect, OverviewPopup.split_face(rect)[0])
                     tx, ty, tw, th = tile
                     if tx <= x <= tx + tw and ty <= y <= ty + th:
                         return (row, col, w_index)
@@ -2485,6 +2429,8 @@ class OverviewPopup(Gtk.Window):
         return False
 
     def on_motion(self, _widget, event):
+        if self.controls.active:
+            return True
         hit = self.hit_test(event.x, event.y)
         hover = hit if (hit is not None and hit[2] is not None) else None
         over_add = (hit is not None
@@ -2495,12 +2441,22 @@ class OverviewPopup(Gtk.Window):
         return False
 
     def on_click(self, _widget, event):
+        if self.controls.active:
+            self.controls.cancel()
+            return True
+        if event.button not in (1, 3) or event.type != Gdk.EventType.BUTTON_PRESS:
+            return True
         hit = self.hit_test(event.x, event.y)
         if hit is None:
             self.dismiss()
             return True
         row, col, w_index = hit
-        if (row, col) != (self.row, self.col):
+        if event.button == 3:
+            self.go_to(row, col)
+            if w_index is not None:
+                self.win_index = w_index
+            self.controls.menu()
+        elif (row, col) != (self.row, self.col):
             self.go_to(row, col)      # off-centre card: bring it round first
         elif w_index is None:
             self.activate()

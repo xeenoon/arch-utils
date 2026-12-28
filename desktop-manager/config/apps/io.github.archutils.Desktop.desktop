@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Desktop Settings
+Comment=Manage Sway displays, apps, bars and touchpad preferences
+Exec="__REPO_DIR__/control-center" settings
+Icon=preferences-system
+Categories=Settings;DesktopSettings;
+Keywords=Waybar;Sway;Gallery;Quick apps;Monitors;
+Terminal=false

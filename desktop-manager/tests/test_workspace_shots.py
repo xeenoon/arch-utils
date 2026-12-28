@@ -297,6 +297,33 @@ class CaptureGateTests(unittest.TestCase):
                                        min_interval=0.0))
 
 
+class ShotWatcherEventTests(unittest.TestCase):
+    def listen(self, lines):
+        listener = mock.Mock()
+        watcher = workspace_shots.ShotWatcher(on_event=listener)
+        with mock.patch("workspace_shots.subprocess.Popen") as popen:
+            proc = popen.return_value
+            proc.stdout = lines
+            proc.wait.side_effect = watcher._stop.set
+            watcher._listen()
+        self.assertTrue(watcher.pending())
+        return listener
+
+    def test_title_burst_dirties_previews_without_layout_callbacks(self):
+        listener = self.listen(['{"change":"title","container":{"name":"Playing"}}\n'] * 100)
+        listener.assert_not_called()
+
+    def test_layout_events_survive_invalid_lines_and_subscription_replies(self):
+        listener = self.listen([
+            '{"success":true}', '{', '[]', '{"change":"title","container":{}}',
+            '{"change":"new","container":{}}', '{"change":"focus","current":{"num":2}}',
+        ])
+        self.assertEqual(listener.call_args_list, [
+            mock.call({"change": "new", "container": {}}),
+            mock.call({"change": "focus", "current": {"num": 2}}),
+        ])
+
+
 class RetryDelayTests(unittest.TestCase):
     def setUp(self) -> None:
         self.cache = workspace_shots.ShotCache.__new__(workspace_shots.ShotCache)

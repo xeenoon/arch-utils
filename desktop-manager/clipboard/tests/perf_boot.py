@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Boot-time perf test: proves the popup reaches its first rendered frame
 within the latency budget, measured from the exact command the sway mod+v
 binding executes (sway `exec` spawns `sh -c "<command>"`; this test does the
@@ -23,11 +22,11 @@ import argparse
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import signal
 import statistics
 import subprocess
-import sys
 import tempfile
 import time
 import uuid
@@ -74,7 +73,10 @@ def wait_for_mark(path: Path, offset: int, mark: str, timeout: float = 5.0) -> t
 
 def keybind_command(script: Path) -> str:
     # What `bindsym $mod+v exec …` actually runs.
-    return f"python3 {script} toggle"
+    client = script.with_name("toggle")
+    if script.name == "clipboard_popup.py" and client.is_file():
+        return shlex.quote(str(client))
+    return f"python3 {shlex.quote(str(script))} toggle"
 
 
 def toggle_once(script: Path, env: dict) -> tuple[float, float, float]:
@@ -187,7 +189,7 @@ def main() -> int:
         for i in range(args.iterations):
             if args.after_copy:
                 subprocess.run(["wl-copy", f"perf after-copy payload {uuid.uuid4().hex}"], check=True)
-                time.sleep(0.6)  # wl-paste --watch -> capture-hook -> daemon refresh
+                time.sleep(0.6)  # Wayland offer -> history worker -> daemon refresh
             total_ms, _client_ms, daemon_ms = toggle_once(args.script, env)
             results.append(total_ms)
             flag = "" if total_ms <= args.budget_ms else "  <-- OVER BUDGET"

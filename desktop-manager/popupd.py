@@ -160,7 +160,7 @@ def build_window(name: str):
         win = overview_popup.OverviewPopup(args)
     elif name == "desktop":
         import desktop_popup
-        win = desktop_popup.DesktopPopup(args, pick_desktop_target)
+        win = desktop_popup.DesktopPopup(args, pick_desktop_target, manage_desktop_target)
     else:
         raise ValueError(f"unknown popup: {name}")
 
@@ -257,7 +257,7 @@ def clear_active() -> None:
 # Esc), and an inotify watch keeps the bar in sync with every path.
 # ---------------------------------------------------------------------------
 
-# Ten workspace slots plus the ytmcli indicator replace waybar's own
+# Ten local workspace slots replace Waybar's built-in
 # sway/workspaces module. waybar cannot filter that module to one band of
 # sway's numbering, nor relabel 11 as 1, so the bar is fed from here like
 # every other sensor: one module per local slot, hidden when unused.
@@ -310,12 +310,17 @@ def module_json_path(name: str) -> str:
     return f"{RUNTIME_DIR}/waybar-mod-{name}.json"
 
 
+def notify_waybar() -> None:
+    # Gio reaps short-lived signal helpers even if the desktop then goes idle.
+    Gio.Subprocess.new(["pkill", "-RTMIN+9", "-x", "waybar"],
+                       Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE)
+
+
 def signal_waybar() -> bool:
     global signal_timer_id, confirm_timer_id
     signal_timer_id = 0
     log("signal waybar")
-    subprocess.Popen(["pkill", "-RTMIN+9", "-x", "waybar"],
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    notify_waybar()
     # waybar re-runs every signal-9 module's `cat` on each signal, and its
     # custom module drops a refresh while one is already in flight. A burst of
     # signals therefore leaves some modules rendering their previous output --
@@ -329,8 +334,7 @@ def signal_waybar() -> bool:
 def confirm_waybar_signal() -> bool:
     global confirm_timer_id
     confirm_timer_id = 0
-    subprocess.Popen(["pkill", "-RTMIN+9", "-x", "waybar"],
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    notify_waybar()
     return GLib.SOURCE_REMOVE
 
 
@@ -485,17 +489,12 @@ def refresh_peripherals() -> bool:
 def refresh_workspaces() -> bool:
     """Publish the current desktop's workspaces to the bar, as local
     numbers. The selection rules live in desktops.bar_slots()."""
-    import json
-
     import desktops
-    import workspace_shots
-    raw = workspace_shots.sway("-t", "get_workspaces", "-r")
-    try:
-        entries = json.loads(raw) if raw else []
-    except ValueError:
-        entries = []
-    if not isinstance(entries, list):
-        entries = []
+
+    entries = workspace_entries()
+    if not entries:
+        # A transient IPC failure is not a signal to clear the whole bar.
+        return GLib.SOURCE_REMOVE
 
     # bar_slots also reports whether the ytmcli workspace exists; the bar
     # deliberately does not show it (it is a background player, not a
@@ -512,6 +511,7 @@ def refresh_workspaces() -> bool:
 def workspace_entries() -> list:
     """Current sway workspace payload, normalised for picker commands."""
     import json
+
     import workspace_shots
     raw = workspace_shots.sway("-t", "get_workspaces", "-r")
     try:
@@ -677,6 +677,16 @@ def pick_desktop_target(desktop: int, local) -> None:
         go_to_workspace(desktops.sway_num(desktop, local))
 
 
+def manage_desktop_target(desktop: int, local) -> None:
+    # Disarm before handing keyboard focus to the overview. Releasing
+    # the picker's chord must never commit a switch behind a review.
+    close_desktop_picker()
+    show_popup("overview", flash=False)
+    overview = windows["overview"]
+    if overview is not None:
+        overview.review_target(desktop, local)
+
+
 def cancel_desktop_picker() -> None:
     close_desktop_picker()
 
@@ -751,13 +761,15 @@ def start_module_feed() -> None:
 # have the popup baked into it).
 # ---------------------------------------------------------------------------
 
-shot_watcher = None
-
-
-def on_workspace_event() -> None:
-    """Workspace events arrive on the preview watcher's thread; the bar
-    must only be written from the main loop."""
-    GLib.idle_add(refresh_workspaces)
+def on_workspace_event(event: dict) -> None:
+    """Route the preview watcher's events without querying Sway for each window."""
+    # Only workspace changes affect the numbered slots. Window events carry
+    # a container instead of a workspace and can change wallpaper visibility.
+    if "container" not in event:
+        GLib.idle_add(refresh_workspaces)
+    if ENABLE_WALLPAPER:
+        import ghost_wallpaper
+        GLib.idle_add(ghost_wallpaper.schedule_recompute)
 
 
 def warm_gl() -> None:
@@ -794,16 +806,17 @@ def on_workspace_captured(workspace) -> None:
         log(f"shot pre-decode skipped: {exc}")
 
 
-def start_shot_watcher() -> None:
-    global shot_watcher
+def start_shot_watcher():
     try:
         import workspace_shots
-        shot_watcher = workspace_shots.ShotWatcher(
+        watcher = workspace_shots.ShotWatcher(
             on_event=on_workspace_event, on_captured=on_workspace_captured)
-        shot_watcher.start()
+        watcher.start()
         log("workspace previews watching")
+        return watcher
     except Exception as exc:  # no sway, no grim — the overview degrades
         log(f"workspace previews unavailable: {exc}")
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -1082,13 +1095,13 @@ def main() -> int:
     for name in PREBUILT:
         ensure_window(name)
 
+    shot_watcher = start_shot_watcher()
     if ENABLE_WALLPAPER:
         import ghost_wallpaper
-        ghost_wallpaper.create()
+        ghost_wallpaper.create(watch_events=shot_watcher is None)
         log("wallpaper up")
 
     start_module_feed()
-    start_shot_watcher()
     GLib.idle_add(lambda: (warm_gl(), GLib.SOURCE_REMOVE)[-1])
 
     with open(PID_FILE, "w", encoding="utf-8") as fh:

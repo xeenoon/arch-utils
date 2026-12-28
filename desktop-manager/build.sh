@@ -51,13 +51,13 @@ done
 
 cd "$REPO_DIR"
 
-python_files=()
+python_files=(control-center control_center/*.py)
 for file in *.py; do
   [[ -f "$file" ]] || continue
   python_files+=("$file")
 done
 
-shell_files=()
+shell_files=(scripts/background-limits.sh)
 for file in *.sh popupctl; do
   [[ -f "$file" ]] || continue
   shell_files+=("$file")
@@ -142,18 +142,17 @@ install_cpu_reserve_units() {
     sed -e "s/__POOL_CPUS__/${pool}/g" \
         -e "s/__TERM_MEM_HIGH__/${term_high}M/g" \
         -e "s/__TERM_MEM_MAX__/${term_max}M/g" \
-        -e "s/__APP_MEM_HIGH__/${app_high}M/g" \
-        -e "s/__APP_MEM_MAX__/${app_max}M/g" \
         "$source" > "$target"
     chmod 644 "$target"
   }
 
   render_cpu_reserve_unit "$REPO_DIR/config/systemd/user/term.slice" \
     "$units/term.slice"
-  render_cpu_reserve_unit "$REPO_DIR/config/systemd/user/app.slice.d/10-cpu-reserve.conf" \
-    "$units/app.slice.d/10-cpu-reserve.conf"
+  # shellcheck source=scripts/background-limits.sh
+  source "$REPO_DIR/scripts/background-limits.sh"
+  install_background_limits "$units" "$pool" "$app_high" "$app_max"
 
-  echo "    terminals: max ${term_max}MiB   background services: max ${app_max}MiB"
+  echo "    terminals: max ${term_max}MiB   background.slice budget: ${app_max}MiB"
 
   if systemctl --user is-system-running >/dev/null 2>&1 || \
      systemctl --user is-system-running 2>/dev/null | grep -q degraded; then
@@ -244,13 +243,17 @@ validate_sources() {
   if [[ -d proof ]]; then
     PYTHONPYCACHEPREFIX="$pycache_prefix" python3 -m compileall -q proof -x '(^|/)artifacts/'
   fi
+  if ((CHECK_ONLY)); then
+    echo "==> Building the Wayland clipboard watcher in a temporary directory"
+    make -s -C clipboard BUILD_DIR="$pycache_prefix/clipboard-watch"
+  fi
   rm -rf "$pycache_prefix"
 
   echo "==> Validating shell wrappers"
-  if ((${#shell_files[@]} > 0)); then
-    bash -n "${shell_files[@]}"
-  fi
-  for wrapper in terminal-launch chromium_session/bin/*; do
+  for wrapper in "${shell_files[@]}"; do
+    bash -n "$wrapper"
+  done
+  for wrapper in clipboard/toggle terminal-launch chromium_session/bin/*; do
     [[ -f "$wrapper" ]] || continue
     bash -n "$wrapper"
   done
@@ -292,6 +295,8 @@ install_desktop() {
   fi
 
   build_popup_gpu
+  echo "==> Building the Wayland clipboard watcher"
+  make -s -C "$REPO_DIR/clipboard" BUILD_DIR="$DATA_ROOT/clipboard"
 
   refresh_install_root
 
@@ -302,6 +307,8 @@ install_desktop() {
     rm -f "$SESSION_RESTORE_FLAG"
   fi
 
+  render_template "$REPO_DIR/config/apps/io.github.archutils.Desktop.desktop" \
+    "${XDG_DATA_HOME:-$HOME/.local/share}/applications/io.github.archutils.Desktop.desktop" 644
   render_template "$REPO_DIR/config/sway/config" "$HOME/.config/sway/config" 644
   install_plain "$REPO_DIR/config/sway/scripts/waybar-reveal.sh" "$HOME/.config/sway/scripts/waybar-reveal.sh" 755
   install_plain "$REPO_DIR/config/sway/scripts/sandbox-bindings.sh" "$HOME/.config/sway/scripts/sandbox-bindings.sh" 755

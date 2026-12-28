@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Launch ytmcli when its persistent Waybar workspace button is selected."""
+"""Launch or focus ytmcli when its dedicated Sway workspace is selected."""
 
 import fcntl
 import json

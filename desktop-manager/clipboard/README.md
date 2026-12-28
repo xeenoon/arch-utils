@@ -2,7 +2,7 @@
 
 A small Wayland-first clipboard history popup. Its main entry points are:
 
-- [clipboard_popup.py](clipboard_popup.py) — CLI entry point, daemon plumbing, history store. Deliberately GTK-free so the `toggle` keybinding and the per-copy `capture-hook` start in ~15 ms instead of paying the ~120 ms GTK import.
+- [clipboard_popup.py](clipboard_popup.py) — CLI entry point, daemon plumbing, history store. Deliberately GTK-free so the `toggle` keybinding starts in ~15 ms instead of paying the ~120 ms GTK import.
 - [clipboard_gui.py](clipboard_gui.py) — all GTK code; imported only by the long-running daemon.
 
 What it does:
@@ -14,7 +14,15 @@ What it does:
 - supports search from a box anchored at the bottom (search results are paged the same way)
 - restores the chosen item to the clipboard on click
 - pastes immediately on click if `wtype` or `ydotool` is installed
-- opens in under 50 ms from the keybind: the toggle client is a pure socket send, the daemon pre-builds the widget tree, and the overlay surface stays mapped (inert: no input region, no keyboard grab) so a show never pays a compositor map/configure round trip
+- targets a 50 ms open time from the keybind. The toggle client is a pure socket send, the daemon pre-builds the widget tree, and the overlay surface stays mapped (inert: no input region, no keyboard grab) so a show never pays a compositor map/configure round trip
+
+## Capture and privacy
+
+The native [clipboard watcher](offer_watch.c) uses Wayland’s `ext-data-control-v1` protocol on Sway. It ignores primary selections and offers marked sensitive before requesting any data. Each transfer uses a private pipe bound to that exact selection, so copying a [phone code](../docs/phone-messages.md) cannot replace the contents of a pending history entry. Win+V cannot identify passwords copied as ordinary text.
+
+When an app offers multiple formats, the watcher requests PNG first, then plain text. It never treats an arbitrary binary format as text. History accepts UTF-8 text up to 4 MiB and PNG images up to 64 MiB. It skips empty, oversized or stalled transfers after at most five seconds of reading. The watcher exits with the clipboard daemon or compositor.
+
+The Sway binding uses [toggle](toggle), a short Unix socket client. With OpenBSD netcat installed it sends the command directly. It falls back to the Python CLI if netcat or the daemon is missing.
 
 ## Why this shape
 
@@ -27,16 +35,21 @@ On Linux Wayland, the Windows behavior you described is not available through on
 The simplest workable approach is:
 
 1. run a daemon that watches the clipboard
-2. bind `Super+V` in the compositor to `python3 ... toggle`
+2. bind `Super+V` in the compositor to the `clipboard/toggle` client
 3. on click, restore the clipboard and optionally inject `Ctrl+V` if an injector exists
 
 ## Run
 
 Run these commands from `desktop-manager/clipboard` in the arch-utils checkout.
 
-Start the daemon:
+The desktop build installs the watcher in `$XDG_DATA_HOME/desktop-manager/clipboard/` (normally `~/.local/share/desktop-manager/clipboard/`). It can build from a read-only checkout.
+
+Reloading Sway can replace an older clipboard daemon on the same display when its script resolves to the same path. Existing history is retained. Migration between different checkouts is unverified. A daemon whose script resolves to a different path is left running.
+
+For a standalone build, install `gcc`, `make`, `pkgconf`, `wayland` and `wayland-protocols` first. Then build the watcher and start the daemon.
 
 ```bash
+make
 python3 clipboard_popup.py daemon
 ```
 
@@ -58,7 +71,7 @@ Add this to your Sway config:
 
 ```conf
 set $clipboard_popup /absolute/path/to/arch-utils/desktop-manager/clipboard/clipboard_popup.py
-bindsym $mod+v exec python3 $clipboard_popup toggle
+bindsym --no-repeat $mod+v exec /absolute/path/to/clipboard/toggle
 exec_always python3 $clipboard_popup daemon >/dev/null 2>&1
 ```
 
@@ -99,7 +112,16 @@ device-specific is in code; links are declared in
     {
       "name": "Phone",
       "type": "adb",
-      "serials": ["my-phone.example.net:5555", "USB_SERIAL"],
+      "serials": ["PHONE_USB_SERIAL"],
+      "wireless": true,
+      "clipboard": true,
+      "gallery": {"limit": 60}
+    },
+    {
+      "name": "Tablet",
+      "type": "adb",
+      "serials": ["TABLET_USB_SERIAL"],
+      "wireless": true,
       "clipboard": true,
       "gallery": {"limit": 60}
     }
@@ -107,36 +129,27 @@ device-specific is in code; links are declared in
 }
 ```
 
-With that file the popup shows `Computer | Phone | Gallery` tabs (Ctrl+Tab /
-Ctrl+Shift+Tab cycle them; every open starts on Computer). Without it the popup
-is unchanged. Each link gets its own history/thumbnail cache under
-`~/.local/state/clipboard-popup/links/<name>/`.
+1. Install `android-tools` and `scrcpy`. On each device, enable USB debugging and approve only a trusted computer. Replace the example serials with the USB entries from `adb devices -l`. Leave out any device you do not use. Restart the clipboard daemon or log in again after editing the file.
+2. For cable-free access, enable **Wireless debugging** on a trusted Wi-Fi network. If required, use Android’s **Pair device with pairing code** and `adb pair HOST:PORT`. With `"wireless": true`, a disconnected link looks for the configured USB serial in Android’s TLS debug services and verifies the hardware serial before use. No fixed IP or legacy TCP port is required. If Android switches off wireless debugging after a reboot or network change, [Desktop Reconnect](../android/reconnect/README.md) can request it again after unlock. Android still controls network approval.
+3. Open **Win+V**. The first row contains Computer, Phone and Tablet histories. The second has each device’s gallery. **Ctrl+Tab** and **Ctrl+Shift+Tab** cycle through them. Clicking an item pastes into the previously focused app.
 
-The `adb` link type tries each serial in order and uses the first authorized
-one, so listing the Tailscale address first and the USB serial second works
-both on Wi-Fi and plugged in.
+The scrcpy control channel requests text once a second while connected. Android can restrict access while locked. The gallery checks MediaStore every minute, caches recent thumbnails and fetches the original on demand for PNG paste.
 
-- **Clipboard**: runs the installed `scrcpy-server` (from the `scrcpy`
-  package; version taken from `scrcpy --version`) in control-only mode (no
-  video/audio, nothing shown on the phone) and polls `GET_CLIPBOARD` once a
-  second. Android only lets the shell user read the clipboard while the phone
-  is **unlocked**, so copies show up the moment you copy, but nothing is read
-  while it is locked. Clicking a phone entry copies it locally and pastes.
-- **Gallery**: newest `limit` images from MediaStore; thumbnails come from
-  Android's own thumbnail cache (`content read …/thumbnail`, ~1s each, 4 in
-  parallel), refreshed every 60s. Clicking one pulls the full photo
-  (1–5s over Tailscale), converts it to PNG, copies and pastes it.
+### Drag photos into a chat
 
-ADB over Tailscale needs adbd listening on TCP. Plug the phone in once and run
-`adb tcpip 5555`. The setting **does not survive a phone reboot**: after one,
-plug it in and run that command again; the USB serial fallback keeps the link
-working in the meantime. Accept the phone's "Allow USB debugging" prompt with
-"Always allow" ticked.
+Focus the message box first. Press **Win+V**, choose **Phone Gallery** or **Tablet Gallery**, then drag a thumbnail into the message box. Dragging shares the original file and leaves your clipboard unchanged. Clicking a thumbnail pastes a PNG instead.
+
+- In the XWayland versions of ChatGPT, Codex and supported Chromium browsers, you can release while the photo loads. Stay in the same window until the attachment appears. Win+V checks the destination again and cancels if the window changed.
+- If the preview says **Hold to load…**, keep holding until it says **Ready**. Some native Wayland browsers decide whether to accept the file before you release. If you release early, a notification lets you know when you can drag the same photo again without downloading it twice.
+
+Win+V downloads only the selected original and keeps a private temporary copy for ten minutes. For videos, other folders or larger transfers, use the [Waybar buttons](../docs/control-center.md#phone-and-tablet-access).
+
+Each link stores history and thumbnails under `~/.local/state/clipboard-popup/links/<name>/`. These can contain sensitive data and remain available offline. Keep unique names and serials for each device. Remove the corresponding cache before reusing a name for different hardware. Keep the link configuration and caches out of Git.
 
 ## Perf test
 
 `tests/perf_boot.py` proves the ≤50 ms boot budget. It spawns the exact
-command the sway binding executes (`sh -c "python3 … toggle"`), and measures
+command the Sway binding executes (`sh -c "…/clipboard/toggle"`), and measures
 until the daemon logs `popup frame-visible` — the frame painted at its final
 on-screen position. Each iteration first injects a real key event (like the
 physical mod+v press) because this machine powers the panel off after 10 s

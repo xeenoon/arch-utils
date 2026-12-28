@@ -25,6 +25,7 @@ gi.require_version("Gdk", "3.0")
 gi.require_version("GtkLayerShell", "0.1")
 from gi.repository import Gdk, Gtk, GtkLayerShell  # noqa: E402
 
+from control_center.settings import Interface
 from desktops import BAND
 from popup_theme import JOIN_MASK_HEIGHT, center_popup, draw_attached_shell, themed_css
 
@@ -94,9 +95,10 @@ def column_count(groups) -> int:
 
 
 class DesktopPopup(Gtk.Window):
-    def __init__(self, args, on_pick):
+    def __init__(self, args, on_pick, on_manage=None):
         super().__init__(title="Desktops")
         self._on_pick = on_pick
+        self._on_manage = on_manage
         self._state = ([], 0, 0, 0)
         self.set_decorated(False)
         self.set_resizable(False)
@@ -139,6 +141,7 @@ class DesktopPopup(Gtk.Window):
 
     def update(self, groups, focused_desktop=0, focused_local=0, selected=0):
         """Redraw the list. `groups` is desktops.desktop_groups() output."""
+        self.options = Interface.load()
         groups = list(groups)
         self._state = (groups, focused_desktop, focused_local, selected)
         for child in self.rows.get_children():
@@ -163,6 +166,24 @@ class DesktopPopup(Gtk.Window):
     def reopen(self):
         self.update(*self._state)
 
+    def _target(self, button, desktop, local=None, removable=True):
+        name = f"Desktop {desktop}"
+        if local is not None:
+            name += f" · Workspace {local}"
+        button.get_accessible().set_name(name)
+        button.connect("clicked", lambda _: self._on_pick(desktop, local))
+        if removable and self._on_manage:
+            def press(_, event):
+                if event.button != 3:
+                    return False
+                self._on_manage(desktop, local)
+                return True
+
+            button.connect("button-press-event", press)
+            if self.options.hints:
+                name += "\nRight-click to review removal"
+        button.set_tooltip_text(name)
+
     def _build_row(self, desktop, locals_here, columns, focused_desktop,
                    focused_local, selected):
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
@@ -177,7 +198,7 @@ class DesktopPopup(Gtk.Window):
 
         badge = Gtk.Button(label=str(desktop))
         badge.get_style_context().add_class("desk-badge")
-        badge.connect("clicked", lambda _b, d=desktop: self._on_pick(d, None))
+        self._target(badge, desktop, removable=desktop != 1)
         row.pack_start(badge, False, False, 0)
 
         here = set(locals_here)
@@ -193,7 +214,6 @@ class DesktopPopup(Gtk.Window):
                 chip_style.add_class("empty")
             elif desktop == focused_desktop and local == focused_local:
                 chip_style.add_class("focused")
-            chip.connect("clicked",
-                         lambda _b, d=desktop, n=local: self._on_pick(d, n))
+            self._target(chip, desktop, local, removable=local in here)
             row.pack_start(chip, False, False, 0)
         return row
