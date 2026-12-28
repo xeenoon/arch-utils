@@ -1,5 +1,9 @@
 """Searchable application tiles and ordered favourites."""
 
+import threading
+
+from gi.repository import Gio, GLib
+
 from . import apps
 from .settings import SLOTS, load_pins, save_pins
 from .ui import Gtk, Pango, box, button, label, scroll
@@ -22,16 +26,59 @@ class Library:
         self.pins = load_pins(self.apps)
         self.gallery_page = None
         self.pin_buttons = {}
+        self.launching = False
+        self.apps_dirty = False
+        self.monitor = Gio.AppInfoMonitor.get()
+        self.monitor_handler = self.monitor.connect("changed", self.invalidate_apps)
+        window.connect("destroy", self.disconnect_monitor)
+
+    def invalidate_apps(self, *_):
+        self.apps_dirty = True
+
+    def disconnect_monitor(self, *_):
+        self.monitor.disconnect(self.monitor_handler)
+
+    def refresh_catalog(self):
+        if not self.apps_dirty:
+            return
+        self.apps = apps.catalog()
+        self.pins = load_pins(self.apps)
+        if self.gallery_page is not None:
+            self.gallery_page.destroy()
+            self.gallery_page = None
+        self.pin_buttons.clear()
+        self.apps_dirty = False
 
     def launch(self, key):
         if key == "io.github.archutils.Desktop.desktop":
             self.window.show_page("settings")
             return
         if key == "nwg-displays.desktop":
-            self.window.open_editor()
+            self.window.show_page("arrange")
             return
-        apps.launch(self.apps[key])
-        self.window.close()
+        if self.launching:
+            return
+        self.launching = True
+        app = self.apps[key]
+
+        def finish(error):
+            self.launching = False
+            if self.window.get_mapped():
+                if error:
+                    self.window.message(error, error=True)
+                else:
+                    self.window.close()
+            return False
+
+        def launch():
+            try:
+                apps.launch(app)
+            except (GLib.Error, OSError, RuntimeError) as error:
+                GLib.idle_add(finish, str(error))
+            else:
+                GLib.idle_add(finish, None)
+
+        threading.Thread(target=launch, daemon=True).start()
 
     def change(self, pins):
         save_pins(pins)
@@ -90,6 +137,7 @@ class Library:
 
     def gallery(self):
         # Keep one grid for this window. Loading every icon again stalls navigation.
+        self.refresh_catalog()
         if self.gallery_page is not None:
             self.search.set_text("")
             return self.gallery_page
@@ -107,7 +155,8 @@ class Library:
         )
         index = {}
         for key, app in self.apps.items():
-            index[key] = f"{app.get_display_name()} {key} {app.get_description() or ''}".casefold()
+            names = " ".join(apps.aliases(app, key))
+            index[key] = f"{names} {key} {app.get_description() or ''}".casefold()
             tile = self.tile(key, app)
             grid.add(tile)
             tile.get_parent().key = key
@@ -145,6 +194,7 @@ class Library:
         self.window.show_page("quick")
 
     def quick(self):
+        self.refresh_catalog()
         page = box(True, 14)
         rows = box(True, 7)
         page.add(scroll(rows))

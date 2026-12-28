@@ -3,7 +3,6 @@ swaybg
 swaylock
 swayidle
 waybar
-nwg-displays
 foot
 tmux
 chromium

@@ -49,7 +49,7 @@ output eDP-1 scale 1.5
 output HDMI-A-1 scale 1.0
 output * bg ~/.img/wallpapers/catppuccin_wallpaper_1.png fill
 
-# Layout and workspace assignments saved by nwg-displays.
+# Display layout and optional workspace assignments.
 include ~/.config/sway/outputs
 include ~/.config/sway/workspaces
 
@@ -305,12 +305,11 @@ bar {
     modifier Mod4
 }
 
-# Bottom bar: just the date at the bottom-right. Same mode/modifier as the top
-# bar, so holding Mod4 reveals both together. sway launches `waybar -b bottombar`
-# which renders the "bottombar" object from waybar/config.
+# Waybar reads both objects and uses their explicit IPC IDs even with -b.
+# Keep the bottom bar's independent Sway mode without drawing both twice.
 bar {
     id bottombar
-    swaybar_command waybar
+    swaybar_command /usr/bin/true
     position bottom
     mode hide
     hidden_state hide

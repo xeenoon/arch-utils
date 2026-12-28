@@ -57,7 +57,7 @@ for file in *.py; do
   python_files+=("$file")
 done
 
-shell_files=()
+shell_files=(scripts/background-limits.sh)
 for file in *.sh popupctl; do
   [[ -f "$file" ]] || continue
   shell_files+=("$file")
@@ -142,18 +142,17 @@ install_cpu_reserve_units() {
     sed -e "s/__POOL_CPUS__/${pool}/g" \
         -e "s/__TERM_MEM_HIGH__/${term_high}M/g" \
         -e "s/__TERM_MEM_MAX__/${term_max}M/g" \
-        -e "s/__APP_MEM_HIGH__/${app_high}M/g" \
-        -e "s/__APP_MEM_MAX__/${app_max}M/g" \
         "$source" > "$target"
     chmod 644 "$target"
   }
 
   render_cpu_reserve_unit "$REPO_DIR/config/systemd/user/term.slice" \
     "$units/term.slice"
-  render_cpu_reserve_unit "$REPO_DIR/config/systemd/user/app.slice.d/10-cpu-reserve.conf" \
-    "$units/app.slice.d/10-cpu-reserve.conf"
+  # shellcheck source=scripts/background-limits.sh
+  source "$REPO_DIR/scripts/background-limits.sh"
+  install_background_limits "$units" "$pool" "$app_high" "$app_max"
 
-  echo "    terminals: max ${term_max}MiB   background services: max ${app_max}MiB"
+  echo "    terminals: max ${term_max}MiB   background.slice budget: ${app_max}MiB"
 
   if systemctl --user is-system-running >/dev/null 2>&1 || \
      systemctl --user is-system-running 2>/dev/null | grep -q degraded; then
@@ -247,9 +246,9 @@ validate_sources() {
   rm -rf "$pycache_prefix"
 
   echo "==> Validating shell wrappers"
-  if ((${#shell_files[@]} > 0)); then
-    bash -n "${shell_files[@]}"
-  fi
+  for wrapper in "${shell_files[@]}"; do
+    bash -n "$wrapper"
+  done
   for wrapper in clipboard/toggle terminal-launch chromium_session/bin/*; do
     [[ -f "$wrapper" ]] || continue
     bash -n "$wrapper"

@@ -6,11 +6,10 @@ from pathlib import Path
 
 from gi.repository import Gio, GLib
 
-from . import displays
 from .library import Library
-from .monitors import display_page
+from .monitors import Arrangement, display_page
 from .preferences import Preferences
-from .settings import sway
+from .settings import Interface, Settings, sway
 from .ui import Gdk, Gtk, box, button, icon, label
 
 PAGES = {
@@ -19,6 +18,12 @@ PAGES = {
         "preferences-system-symbolic",
         "Win + I",
         "Hold the Windows key to reveal hidden bars.",
+    ),
+    "ui": (
+        "UI/UX",
+        "view-dual-symbolic",
+        "Win + I",
+        "Choose what appears in the overview and on the top bar.",
     ),
     "gallery": (
         "App gallery",
@@ -36,7 +41,7 @@ PAGES = {
         "Displays",
         "video-display-symbolic",
         "Win + P",
-        "Choose Arrange displays to drag screens, set resolution, scale or rotate.",
+        "Choose a scale to preview it. Higher percentages make text and apps larger.",
     ),
 }
 
@@ -44,9 +49,13 @@ PAGES = {
 class Window(Gtk.ApplicationWindow):
     def __init__(self, application):
         super().__init__(application=application, title="Desktop settings", decorated=False)
+        visual = self.get_screen().get_rgba_visual()
+        if visual:
+            self.set_visual(visual)
         self.set_default_size(890, 660)
         self.connect("key-press-event", self.key_press)
-        self.preferences = None
+        self.display_preview = None
+        self.preferences = {}
         self.library = None
         self.timeout = None
         self.nav = {}
@@ -64,7 +73,6 @@ class Window(Gtk.ApplicationWindow):
             )
             sidebar.add(nav)
             self.nav[key] = nav
-        sidebar.pack_end(label("Sway  /  Waybar", "footnote"), False, False, 0)
         body = box(True, 16, "body")
         body.set_hexpand(True)
         layout.add(body)
@@ -116,29 +124,37 @@ class Window(Gtk.ApplicationWindow):
         if not error:
             self.timeout = GLib.timeout_add(2000, clear)
 
-    def open_editor(self):
-        # Release the floating window so it cannot cover the tiled editor.
-        displays.edit()
-        self.close()
-
     def show_page(self, page):
-        title, _, shortcut, hint = PAGES[page]
+        if (
+            page in ("displays", "arrange")
+            and self.display_preview
+            and self.display_preview.page.get_mapped()
+        ):
+            return
+        section = "displays" if page == "arrange" else page
+        title, _, shortcut, hint = PAGES[section]
+        if page == "arrange":
+            title = "Arrange displays"
+            hint = "Drag screens to match your desk, or enter exact positions below."
         self.heading.set_text(title)
         self.shortcut.set_text(shortcut)
         self.hint.set_text(hint)
         self.notice.hide()
         for key, nav in self.nav.items():
             context = nav.get_style_context()
-            if key == page:
+            if key == section:
                 context.add_class("selected")
             else:
                 context.remove_class("selected")
         for child in self.content.get_children():
             self.content.remove(child)
-        if page == "settings":
-            if self.preferences is None:
-                self.preferences = Preferences(self)
-            widget = self.preferences.widget
+        if page in ("settings", "ui"):
+            if page not in self.preferences:
+                model = Interface if page == "ui" else Settings
+                self.preferences[page] = Preferences(self, model)
+            widget = self.preferences[page].widget
+        elif page == "arrange":
+            widget = Arrangement(self).widget
         elif page == "displays":
             widget = display_page(self)
         else:
@@ -149,6 +165,10 @@ class Window(Gtk.ApplicationWindow):
         self.content.show_all()
         if page == "gallery":
             self.library.search.grab_focus()
+        elif section == "displays":
+            widget.child_focus(Gtk.DirectionType.TAB_FORWARD)
+        elif page in self.preferences:
+            next(iter(self.preferences[page].controls.values())).grab_focus()
 
 
 class Center(Gtk.Application):

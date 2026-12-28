@@ -2,8 +2,9 @@
 
 import json
 import os
+import re
 import subprocess
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -98,3 +99,56 @@ class Settings:
         except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired):
             previous.apply()
             raise
+
+
+INTERFACE = ROOT / "interface.json"
+BAR_ITEMS = ("gallery", "quick", "settings", "phone", "tablet")
+
+
+@dataclass(frozen=True)
+class Interface:
+    """Appearance only. Never reapply input, gap or bar-mode settings here."""
+
+    close_button: bool = True
+    manage_button: bool = True
+    hints: bool = True
+    gallery: bool = True
+    quick: bool = True
+    settings: bool = True
+    phone: bool = True
+    tablet: bool = True
+
+    def __post_init__(self):
+        if any(type(value) is not bool for value in asdict(self).values()):
+            raise ValueError("UI/UX switches must be true or false")
+
+    @classmethod
+    def minimal(cls):
+        return cls(**{field.name: False for field in fields(cls)})
+
+    @classmethod
+    def load(cls):
+        # A malformed optional file must not disable the picker or Settings.
+        try:
+            return cls(**read_json(INTERFACE, {}))
+        except (OSError, TypeError, ValueError):
+            return cls()
+
+    def save(self):
+        write_atomic(INTERFACE, json.dumps(asdict(self), indent=2) + "\n")
+        self.apply()
+
+    @staticmethod
+    def apply():
+        # Each popup reads the file on open. Wake only this Sway's Waybar
+        # children, on a dedicated signal independent of popupd's sensors.
+        match = re.fullmatch(
+            r"sway-ipc\.\d+\.([1-9]\d*)\.sock", Path(os.getenv("SWAYSOCK", "")).name
+        )
+        if match:
+            from gi.repository import Gio
+
+            Gio.Subprocess.new(
+                ["pkill", "-RTMIN+10", "-P", match[1], "-x", "waybar"],
+                Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE,
+            )

@@ -7,7 +7,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from control_center import apps, displays, settings
-from control_center.settings import Settings
+from control_center.settings import Interface, Settings
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -50,6 +50,38 @@ class UserFilesTests(TestCase):
         ):
             with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
                 Settings(**kwargs)
+
+    @patch("gi.repository.Gio.Subprocess.new")
+    @patch.dict("os.environ", SWAYSOCK="/isolated/sway-ipc.1000.456.sock")
+    def test_interface_minimal_is_scoped_and_restores(self, spawn):
+        path = settings.SETTINGS.with_name("interface.json")
+        with patch.object(settings, "INTERFACE", path):
+            settings.SETTINGS.write_text('{"inner": 7}')
+            settings.save_pins(["missing.desktop"])
+            self.assertEqual(Interface.load(), Interface())
+            self.assertTrue(Interface().gallery)
+            Interface.minimal().save()
+            self.assertFalse(any(json.loads(path.read_text()).values()))
+            self.assertEqual(Interface.load(), Interface.minimal())
+            spawn.assert_called_once()
+            self.assertIn("456", spawn.call_args.args[0])
+            Interface(gallery=False, hints=False).save()
+            self.assertEqual(Interface.load(), Interface(gallery=False, hints=False))
+            self.assertEqual(Settings.load().inner, 7)
+            self.assertEqual(settings.load_pins([]), ["missing.desktop"])
+
+    def test_interface_validates_every_flag_and_survives_bad_files(self):
+        path = settings.SETTINGS.with_name("interface.json")
+        with patch.object(settings, "INTERFACE", path):
+            for key in Interface.__dataclass_fields__:
+                for value in (0, "false", None):
+                    with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                        Interface(**{key: value})
+            for bad in ('{"gallery":1}', '["invalid"]', "{", '{"unknown": false}'):
+                path.write_text(bad)
+                self.assertEqual(Interface.load(), Interface())
+            path.write_text('{"quick":false}')
+            self.assertEqual(Interface.load(), Interface(quick=False))
 
     def test_empty_pins_survive_reload(self):
         available = ["foot.desktop"]
@@ -96,8 +128,10 @@ class UserFilesTests(TestCase):
 
     @patch("control_center.displays.subprocess.Popen")
     @patch("control_center.displays.connected")
-    def test_first_launch_seeds_editor_rollback_only_once(self, connected, popen):
-        connected.return_value = [
+    def test_integrated_editor_snapshots_before_preview_without_writing(self, connected, popen):
+        from control_center import display_layout as layout
+
+        outputs = [
             {
                 "name": "HDMI-A-1",
                 "active": True,
@@ -108,17 +142,19 @@ class UserFilesTests(TestCase):
             },
             {"name": "DP-1", "active": False},
         ]
-        displays.edit()
-        layout = displays.OUTPUTS.read_text()
-        self.assertIn("mode 1920x1200@59.94Hz", layout)
-        self.assertIn("pos -800 10", layout)
-        self.assertIn("transform 90", layout)
-        self.assertIn("scale 1.5", layout)
-        self.assertIn("disable", layout)
+        connected.return_value = outputs
+        state = layout.state(displays.connected())
+        restore = layout.directives({}, state["HDMI-A-1"])
+        self.assertEqual(restore["mode"], "mode 1920x1200@59.94Hz")
+        self.assertEqual(restore["pos"], "pos -800 10")
+        self.assertEqual(restore["transform"], "transform 90")
+        self.assertEqual(restore["scale"], "scale 1.5")
+        self.assertEqual(layout.directives({}, state["DP-1"]), {"active": "disable"})
+        self.assertFalse(displays.OUTPUTS.exists())
         displays.OUTPUTS.write_text("existing layout")
-        displays.edit()
+        self.assertEqual(layout.state(displays.connected()), state)
         self.assertEqual(displays.OUTPUTS.read_text(), "existing layout")
-        self.assertIn(str(displays.OUTPUTS), popen.call_args.args[0])
+        popen.assert_not_called()
 
     @patch("control_center.settings.subprocess.run")
     def test_partial_failure_is_reported(self, run):
@@ -152,6 +188,19 @@ class WindowActivationTests(TestCase):
 
 
 class IntegrationTests(TestCase):
+    def test_overview_and_optional_bar_buttons(self):
+        config = (ROOT / "config/sway/config").read_text()
+        bar = json.loads((ROOT / "config/waybar/config").read_text())[0]
+        self.assertIn("bindsym $mod+Shift+q kill", config)
+        self.assertEqual(config.count("swaybar_command waybar"), 1)
+        route = bar["custom/focused-window"]["on-click"]
+        self.assertEqual(route, bar["custom/add-workspace"]["on-click-right"])
+        self.assertIn(f"$mod+Tab exec {route}", config)
+        for key in settings.BAR_ITEMS:
+            item = bar[f"custom/{key}"]
+            self.assertIn(f"control-center --bar-item {key}", item["exec"])
+            self.assertEqual(item["signal"], 10)
+
     def test_routes_match_installed_controls(self):
         config = (ROOT / "config/sway/config").read_text()
         bar = json.loads((ROOT / "config/waybar/config").read_text())[0]

@@ -160,7 +160,7 @@ def build_window(name: str):
         win = overview_popup.OverviewPopup(args)
     elif name == "desktop":
         import desktop_popup
-        win = desktop_popup.DesktopPopup(args, pick_desktop_target)
+        win = desktop_popup.DesktopPopup(args, pick_desktop_target, manage_desktop_target)
     else:
         raise ValueError(f"unknown popup: {name}")
 
@@ -310,12 +310,17 @@ def module_json_path(name: str) -> str:
     return f"{RUNTIME_DIR}/waybar-mod-{name}.json"
 
 
+def notify_waybar() -> None:
+    # Gio reaps short-lived signal helpers even if the desktop then goes idle.
+    Gio.Subprocess.new(["pkill", "-RTMIN+9", "-x", "waybar"],
+                       Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE)
+
+
 def signal_waybar() -> bool:
     global signal_timer_id, confirm_timer_id
     signal_timer_id = 0
     log("signal waybar")
-    subprocess.Popen(["pkill", "-RTMIN+9", "-x", "waybar"],
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    notify_waybar()
     # waybar re-runs every signal-9 module's `cat` on each signal, and its
     # custom module drops a refresh while one is already in flight. A burst of
     # signals therefore leaves some modules rendering their previous output --
@@ -329,8 +334,7 @@ def signal_waybar() -> bool:
 def confirm_waybar_signal() -> bool:
     global confirm_timer_id
     confirm_timer_id = 0
-    subprocess.Popen(["pkill", "-RTMIN+9", "-x", "waybar"],
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    notify_waybar()
     return GLib.SOURCE_REMOVE
 
 
@@ -675,6 +679,16 @@ def pick_desktop_target(desktop: int, local) -> None:
         jump_to_desktop(desktop)
     else:
         go_to_workspace(desktops.sway_num(desktop, local))
+
+
+def manage_desktop_target(desktop: int, local) -> None:
+    # Disarm before handing keyboard focus to the overview. Releasing
+    # the picker's chord must never commit a switch behind a review.
+    close_desktop_picker()
+    show_popup("overview", flash=False)
+    overview = windows["overview"]
+    if overview is not None:
+        overview.review_target(desktop, local)
 
 
 def cancel_desktop_picker() -> None:

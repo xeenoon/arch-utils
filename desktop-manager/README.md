@@ -101,8 +101,18 @@ over the top.
 - `↹` / `←` `→` workspaces, `↑` `↓` desktops, `⇧`+`←` `→` windows on the facing card.
 - Trackpad scrolls both axes; a mouse wheel does desktops, `⇧`+wheel workspaces.
 - `1`-`9` spin straight to a workspace wherever it lives; same digit again (or `⏎`) focuses it.
-- `+` at the top centre (or `n`) adds a desktop below this one.
+- Select the **New desktop** card to open a new desktop, or press `n` to add one while browsing.
 - Click a neighbour to bring it round, a window to focus it, the backdrop to dismiss.
+
+Click the window title in Waybar or right-click **+** to open the same overview.
+Hover over a window for **×** or press **Delete** to review closing it.
+**Super + Shift + Q** keeps its direct close behaviour. Open **⋮** or press
+**F10** to remove a workspace or desktop. The review offers to move windows
+on each screen and asks separately before closing them. Desktop 1 is protected.
+
+In **Settings → UI/UX**, hide overview buttons, navigation hints or individual
+Waybar shortcuts including App gallery. **Minimal** only changes these switches.
+See the [controls guide](docs/control-center.md#uiux) for shortcuts and recovery.
 
 ### Desktops
 
@@ -126,7 +136,8 @@ desktop and that desktop's tabs beside it. Keep the chord held and press
 `Ctrl`+`Mod`+a number to light up a desktop, then a second `Ctrl`+`Mod`+number
 to land on one of its tabs; releasing either modifier closes the picker and
 goes wherever you got to — the desktop alone if you only pressed one number,
-nowhere if you pressed none. Rows are clickable too.
+nowhere if you pressed none. Right-click a desktop number or workspace chip
+to review removal in the overview. Releasing the chord then has no effect.
 
 The picker is deliberately not a sway mode. A mode would take every other
 binding out of service for as long as it was up, and leave the session with no
@@ -212,9 +223,22 @@ a second pool to sit in. When the pool is not saturated, terminals go straight
 into it and the reserve is never touched.
 
 `build.sh` derives the CPU split and the memory budget from the live machine —
-there is nothing host-specific in the units. Background user services
-(`app.slice`: podman, forgejo, the sandbox cockpit) get the same pool
-restriction and a tighter memory ceiling.
+there is nothing host-specific in the units. Only tasks assigned to
+`background.slice` receive the smaller background memory budget and CPU pool.
+Browsers, Flatpaks and other interactive applications can run in `app.slice`,
+so the installer leaves that shared group uncapped.
+
+On a normal install, the installer backs up and retires the previous
+`app.slice.d/10-cpu-reserve.conf` only if its contents exactly match the
+old template rendered for the current CPU and memory budget. It leaves
+customized files, symlinks and unmatched configurations for manual review.
+`--check-only` makes no changes. Inspect any remaining limits with
+`systemctl --user cat app.slice`.
+
+To opt a background service into this budget, add `Slice=background.slice`
+under `[Service]` in its systemd user drop-in and restart that service when
+convenient. Existing services are not moved automatically. A service that
+starts containers in separate scopes can require separate container limits.
 
 The memory caps matter more than the CPU split. Exceeding a cgroup `MemoryMax`
 triggers an OOM kill *scoped to that cgroup*, so a runaway build dies on its

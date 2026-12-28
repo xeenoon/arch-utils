@@ -102,6 +102,7 @@ class Workspace:
     visible: bool
     focused: bool
     windows: list = field(default_factory=list)
+    con_id: int = 0
 
     @property
     def shot(self) -> Path:
@@ -188,6 +189,7 @@ def parse_tree(tree: dict, states: dict = None) -> list:
                     visible=visible,
                     focused=focused,
                     windows=windows,
+                    con_id=node.get("id", 0),
                 ))
             return
         for child in node.get("nodes", []) + node.get("floating_nodes", []):

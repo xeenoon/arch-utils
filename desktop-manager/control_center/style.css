@@ -1,53 +1,73 @@
-@define-color base #1e1e2e;
-@define-color panel #29293d;
-@define-color hover #37374e;
-@define-color text #e1e4fa;
-@define-color soft #adb2cf;
-@define-color accent #cba6f7;
+@define-color base #101112;
+@define-color panel rgba(255,255,255,0.055);
+@define-color hover rgba(255,255,255,0.10);
+@define-color edge rgba(255,255,255,0.095);
+@define-color text #f3f4f5;
+@define-color soft #b1b5ba;
+@define-color accent #c0e2f8;
 * { font-family: "Adwaita Sans", sans-serif; font-size: 14px; }
-window { background: @base; color: @text; }
+window { background: linear-gradient(120deg, rgba(22,23,24,0.97), rgba(12,13,14,0.98)); color: @text; }
 label { color: inherit; }
-.sidebar { background: #171724; padding: 24px 14px; min-width: 172px; }
-.branding { padding: 4px 12px 22px; color: @accent; }
-.brand { font-size: 19px; font-weight: 800; color: @text; }
+.sidebar { background: rgba(0,0,0,0.35); border-right: 1px solid @edge; padding: 24px 14px; min-width: 172px; }
+.branding { padding: 4px 12px 22px; color: @soft; }
+.brand { font-size: 19px; font-weight: bold; color: @text; }
 .body { padding: 26px 28px; }
-.heading { font-size: 26px; font-weight: 800; }
-.section { color: @accent; font-size: 11px; font-weight: 800; letter-spacing: 1.2px; margin: 6px 0 1px; }
-.muted, .footnote { color: @soft; font-size: 13px; }
-.footnote { padding-left: 12px; }
-button, entry { background: @panel; color: @text; border: none; border-radius: 10px;
-                padding: 10px 14px; box-shadow: none; text-shadow: none; }
+.heading { font-size: 25px; font-weight: bold; }
+.section { color: @soft; font-size: 11px; font-weight: bold; letter-spacing: 1.2px; margin: 6px 0 1px; }
+.muted { color: @soft; font-size: 13px; }
+button, entry, spinbutton {
+    background: @panel; color: @text; border: 1px solid @edge; border-radius: 10px;
+    padding: 9px 13px; box-shadow: none; text-shadow: none;
+}
 button:hover { background: @hover; }
-button:focus, entry:focus { box-shadow: inset 0 0 0 1px @accent; }
-button:disabled { opacity: 0.35; }
-button.nav { background: transparent; padding: 12px 14px; color: @soft; }
-button.nav:hover, button.close:hover { background: @panel; }
-button.selected, button.selected:hover { background: #38304f; color: @accent; font-weight: bold; }
-button.primary { background: @accent; color: @base; font-weight: bold; }
-button.primary:hover { background: #ddc6fc; }
-button.close { padding: 6px; background: transparent; }
-.row, .quick, .layout { background: @panel; border-radius: 10px; }
-.row { padding: 9px 16px; min-height: 26px; }
+button:focus, entry:focus { border-color: @accent; }
+button:disabled { opacity: 0.4; }
+button.nav { background: transparent; padding: 11px 13px; color: @soft; border-color: transparent; transition: none; }
+button.nav:hover, button.close:hover { background: @panel; color: @text; }
+button.selected, button.selected:hover { background: @hover; color: @text; font-weight: bold; border-color: @edge; }
+button.nav:focus { border-color: @accent; }
+button.primary { background: #e7e9eb; color: @base; font-weight: bold; border-color: transparent; }
+button.primary:hover { background: #ffffff; }
+button.primary:focus { box-shadow: inset 0 0 0 2px #477791; }
+button.close { padding: 5px; background: transparent; border-color: transparent; }
+.row, .quick, .display-card, .scale-preview, .layout {
+    background: @panel; border: 1px solid @edge; border-radius: 12px;
+}
+.row { padding: 8px 15px; min-height: 26px; }
 .quick { padding: 4px; }
 .quick button { padding: 8px 12px; }
-.key, .number { background: @hover; border-radius: 7px; padding: 5px 9px; color: @soft; font-size: 12px; }
-.number { color: @accent; font-size: 17px; font-weight: bold; }
-.value { color: @accent; font-weight: bold; }
+.key, .number { background: @panel; border: 1px solid @edge; border-radius: 7px; padding: 4px 8px; color: @soft; font-size: 12px; }
+.number { color: @text; font-size: 16px; font-weight: bold; }
+.value { color: @text; font-weight: bold; }
 viewport, flowbox, flowboxchild, scrolledwindow { background: transparent; border: none; padding: 0; }
-button.tile { padding: 23px 6px 14px; }
+button.tile { padding: 22px 5px 13px; }
 button.tile label { font-size: 13px; }
-button.star { background: transparent; color: @soft; padding: 4px; min-width: 20px; min-height: 20px; }
-button.star:hover, button.pinned { color: #f9d591; }
-entry { padding: 8px 12px; }
+button.star { background: transparent; border-color: transparent; color: @soft; padding: 4px; min-width: 20px; min-height: 20px; }
+button.star:hover, button.pinned { color: #ffdb89; }
+entry { padding: 7px 11px; }
 entry image { color: @soft; }
 scale { padding: 4px 8px; }
-scale trough, switch { background: #535370; border: none; }
+scale trough, switch { background: #484b4e; border: none; }
 scale highlight, switch:checked { background: @accent; }
 scale slider, switch slider { background: @text; border: none; box-shadow: none; }
 switch:checked slider { background: @base; }
-.notice { color: #a6e3a1; font-weight: bold; }
-
 scale trough, scale highlight { min-height: 5px; border-radius: 3px; }
 scale slider { min-width: 16px; min-height: 16px; margin: -6px; }
-#error { color: #f38ba8; }
-button.nav { transition: none; }
+switch:focus { box-shadow: 0 0 0 2px @base, 0 0 0 3px @accent; }
+.notice { color: #9be0b3; font-weight: bold; }
+#error { color: #ffa4a4; }
+.display-card, .scale-preview { padding: 15px 17px; }
+.scale-preview { margin: 0 18px; padding: 24px; }
+.scale-title { font-size: 16px; font-weight: bold; }
+button.scale-choice { background: @panel; padding: 8px 4px; }
+button.scale-choice:hover { background: @hover; }
+button.current-scale:disabled { background: #e7e9eb; color: @base; opacity: 1; font-weight: bold; }
+combobox button { padding: 6px 10px; }
+combobox arrow { color: @soft; }
+menu { background: #202224; color: @text; border: 1px solid @edge; padding: 4px; }
+menuitem { color: @text; padding: 7px; border-radius: 6px; }
+menuitem:hover { background: @hover; }
+spinbutton { padding: 0; }
+spinbutton entry, spinbutton button { background: transparent; padding: 5px 7px; border: none; }
+spinbutton button:hover { background: @hover; }
+spinbutton entry:focus, button.star:focus, button.close:focus { box-shadow: inset 0 0 0 1px @accent; }

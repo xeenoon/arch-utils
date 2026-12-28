@@ -4,7 +4,7 @@
 import argparse
 import sys
 
-from control_center.settings import SETTINGS, SLOTS, Settings
+from control_center.settings import BAR_ITEMS, SETTINGS, SLOTS, Interface, Settings
 
 DEVICE_ACTIONS = ("phone", "phone-clipboard", "tablet", "tablet-clipboard")
 
@@ -15,11 +15,15 @@ def main():
         "page",
         nargs="?",
         default="settings",
-        choices=("settings", "gallery", "quick", "displays", "restore", *DEVICE_ACTIONS),
+        choices=("settings", "ui", "gallery", "quick", "displays", "restore", *DEVICE_ACTIONS),
     )
     parser.add_argument("--slot", type=int, choices=range(1, SLOTS + 1))
+    parser.add_argument("--bar-item", choices=BAR_ITEMS)
     args = parser.parse_args()
+    if args.bar_item:
+        return 0 if getattr(Interface.load(), args.bar_item) else 1
     if args.page == "restore":
+        Interface.load().apply()
         if SETTINGS.is_file():
             Settings.load().apply()
         return 0

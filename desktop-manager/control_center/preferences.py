@@ -1,16 +1,31 @@
 """Desktop and input preferences."""
 
-from .settings import Settings
+from .settings import Interface, Settings
 from .ui import Gtk, box, button, label, scroll
 
 
 class Preferences:
-    def __init__(self, window):
+    def __init__(self, window, model=Settings):
+        self.model = model
         self.window = window
         self.controls = {}
         self.widget = box(True, 14)
         rows = box(True, 8)
         self.widget.add(scroll(rows))
+        if model is Interface:
+            self.interface(rows)
+        else:
+            self.general(rows)
+        actions = box(spacing=8)
+        if model is Interface:
+            actions.add(button("Minimal", lambda: self.load(Interface.minimal())))
+        actions.add(button("Defaults", lambda: self.load(model())))
+        actions.pack_end(button("Apply settings", self.apply, style="primary"), False, False, 0)
+        actions.pack_end(button("Undo edits", lambda: self.load(model.load())), False, False, 0)
+        self.widget.add(actions)
+        self.load(model.load())
+
+    def general(self, rows):
         rows.add(label("WAYBAR", "section"))
         self.switch(rows, "top", "Always show the top bar")
         self.switch(rows, "bottom", "Always show the bottom bar")
@@ -21,12 +36,31 @@ class Preferences:
         self.switch(rows, "tap", "Tap to click")
         self.switch(rows, "natural", "Natural scrolling")
         self.slider(rows, "scroll", "Scroll speed", 10, 200, 5, "%")
-        actions = box(spacing=8)
-        actions.add(button("Defaults", lambda: self.load(Settings())))
-        actions.pack_end(button("Apply settings", self.apply, style="primary"), False, False, 0)
-        actions.pack_end(button("Undo edits", lambda: self.load(Settings.load())), False, False, 0)
-        self.widget.add(actions)
-        self.load(Settings.load())
+
+    def interface(self, rows):
+        rows.add(label("OVERVIEW   ·   SUPER + TAB", "section"))
+        self.switch(rows, "close_button", "Close button on window previews")
+        self.switch(rows, "manage_button", "Workspace and desktop menu button")
+        self.switch(rows, "hints", "Navigation hints")
+        rows.add(label("TOP BAR", "section"))
+        for pair in (
+            (("gallery", "App gallery"), ("quick", "Quick apps")),
+            (("phone", "Phone"), ("tablet", "Tablet")),
+        ):
+            line = box(spacing=8)
+            line.set_homogeneous(True)
+            for key, title in pair:
+                self.switch(line, key, title)
+            rows.add(line)
+        self.switch(rows, "settings", "Settings gear")
+        note = label(
+            "Minimal turns off only these switches. Keyboard shortcuts, favourites "
+            "and other settings stay the same. Apply to save.",
+            "muted",
+        )
+        note.set_line_wrap(True)
+        note.set_max_width_chars(60)
+        rows.add(note)
 
     def row(self, rows, key, title, control):
         row = box(spacing=8, name="row")
@@ -71,5 +105,5 @@ class Preferences:
             else round(control.get_value())
             for key, control in self.controls.items()
         }
-        Settings(**values).save()
+        self.model(**values).save()
         self.window.message("Settings saved")
